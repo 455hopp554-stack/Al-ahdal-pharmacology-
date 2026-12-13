@@ -1,0 +1,475 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  Download,
+  FileSpreadsheet,
+  HardDrive,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import type { Category, DrugFull } from '../types/pharmacology';
+import { clearAllDatabase, mergeAndCleanupDuplicateDrugs } from '../db/database';
+import {
+  downloadJsonBackup,
+  exportDatabaseBackup,
+  exportDrugsCsv,
+  previewBackupMerge,
+  restoreDatabaseBackup,
+  validateBackupFile,
+  type BackupMergePreview,
+  type PharmacologyBackupFile,
+} from '../db/backup';
+import { findExistingDuplicateDrugGroups } from '../utils/drugDeduplication';
+
+interface BackupViewProps {
+  categories: Category[];
+  drugs: DrugFull[];
+  onDataChanged: () => Promise<void>;
+}
+
+export const BackupView: React.FC<BackupViewProps> = ({
+  categories,
+  drugs,
+  onDataChanged,
+}) => {
+  const [storageInfo, setStorageInfo] = useState<{ usageMB: string; quotaMB: string } | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [pendingBackup, setPendingBackup] = useState<PharmacologyBackupFile | null>(null);
+  const [mergePreview, setMergePreview] = useState<BackupMergePreview | null>(null);
+  const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
+  const [restoring, setRestoring] = useState(false);
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetChecked, setResetChecked] = useState(false);
+
+  const duplicateGroups = useMemo(() => findExistingDuplicateDrugGroups(drugs), [drugs]);
+
+  useEffect(() => {
+    if (navigator.storage?.estimate) {
+      navigator.storage
+        .estimate()
+        .then((est) => {
+          const usage = ((est.usage || 0) / (1024 * 1024)).toFixed(2);
+          const quota = ((est.quota || 0) / (1024 * 1024)).toFixed(0);
+          setStorageInfo({ usageMB: usage, quotaMB: quota });
+        })
+        .catch(() => {});
+    }
+  }, [drugs]);
+
+  const totalImages = drugs.reduce((sum, d) => sum + d.images.length, 0);
+
+  const handleExportJson = async () => {
+    setExporting(true);
+    setStatusMsg(null);
+    try {
+      const backup = await exportDatabaseBackup();
+      downloadJsonBackup(backup);
+      setStatusMsg({
+        type: 'success',
+        text: `تم تصدير النسخة الاحتياطية الكاملة بنجاح (${backup.counts.drugs} دواء، ${backup.counts.drugImages} صورة).`,
+      });
+    } catch {
+      setStatusMsg({
+        type: 'error',
+        text: 'حدث خطأ أثناء تصدير النسخة الاحتياطية.',
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setStatusMsg(null);
+    setMergePreview(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!validateBackupFile(parsed)) {
+        setStatusMsg({
+          type: 'error',
+          text: 'ملف النسخة الاحتياطية غير صالح أو لا يطابق صيغة موسوعة Pharmacology.',
+        });
+        return;
+      }
+      setPendingBackup(parsed);
+      try {
+        const preview = await previewBackupMerge(parsed);
+        setMergePreview(preview);
+      } catch {
+        setMergePreview(null);
+      }
+    } catch {
+      setStatusMsg({
+        type: 'error',
+        text: 'تعذر قراءة ملف JSON. تأكد من سلامة الملف المختار.',
+      });
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingBackup) return;
+    setRestoring(true);
+    setStatusMsg(null);
+    try {
+      const report = await restoreDatabaseBackup(pendingBackup, restoreMode);
+      await onDataChanged();
+      setStatusMsg({
+        type: 'success',
+        text:
+          restoreMode === 'replace'
+            ? `تمت استعادة النسخة الاحتياطية واستبدال قاعدة البيانات دون تكرار (${report.restoredDrugs} دواء، ${report.restoredCategories} تصنيف، ${report.restoredImages} صورة).`
+            : `تمت الاستعادة والدمج دون تكرار: أُضيف ${report.restoredDrugs} دواء جديد و${report.restoredCategories} تصنيف و${report.restoredImages} صورة، وتم تخطي ${report.skippedDrugs} دواء و${report.skippedCategories} تصنيف مسجلين مسبقاً.`,
+      });
+      setPendingBackup(null);
+      setMergePreview(null);
+    } catch {
+      setStatusMsg({
+        type: 'error',
+        text: 'حدث خطأ أثناء استعادة البيانات.',
+      });
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleCleanupExistingDuplicates = async () => {
+    if (duplicateGroups.length === 0 || cleaningDuplicates) return;
+    setCleaningDuplicates(true);
+    setStatusMsg(null);
+    try {
+      const result = await mergeAndCleanupDuplicateDrugs(
+        duplicateGroups.map((g) => ({
+          primaryId: g.primary.id,
+          duplicateIds: g.duplicates.map((d) => d.id),
+          displayName: g.primary.brandName || g.primary.genericName || 'دواء',
+        }))
+      );
+      await onDataChanged();
+      setStatusMsg({
+        type: 'success',
+        text: `تم دمج ${result.mergedGroups} مجموعة أدوية مكررة وإزالة ${result.removedDrugs} سجل مكرر مع الاحتفاظ بجميع الصور والبيانات.`,
+      });
+    } catch {
+      setStatusMsg({
+        type: 'error',
+        text: 'حدث خطأ أثناء دمج الأدوية المكررة.',
+      });
+    } finally {
+      setCleaningDuplicates(false);
+    }
+  };
+
+  const handleResetDatabase = async () => {
+    if (!resetChecked) return;
+    await clearAllDatabase();
+    await onDataChanged();
+    setConfirmReset(false);
+    setResetChecked(false);
+    setStatusMsg({
+      type: 'success',
+      text: 'تم مسح جميع البيانات وإعادة قاعدة البيانات إلى الحالة الفارغة الأولية.',
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+          النسخ الاحتياطي واستعادة قاعدة البيانات
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+          بياناتك ملكك بالكامل ومخزنة محلياً على جهازك دون الحاجة للإنترنت — صدّر نسخة احتياطية كاملة في أي وقت
+        </p>
+      </div>
+
+      {statusMsg && (
+        <div
+          className={`p-4 rounded-xl border flex items-center gap-3 text-sm ${
+            statusMsg.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+          }`}
+        >
+          {statusMsg.type === 'success' ? (
+            <CheckCircle2 className="w-5 h-5 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-5 h-5 shrink-0" />
+          )}
+          <span>{statusMsg.text}</span>
+        </div>
+      )}
+
+      {duplicateGroups.length > 0 && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl border-2 border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 space-y-2.5"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs">
+                <div className="font-bold text-sm text-amber-950 dark:text-amber-100">
+                  تم اكتشاف {duplicateGroups.length} دواء مكرر مسجل مسبقاً في قاعدة البيانات
+                </div>
+                <p className="text-amber-900 dark:text-amber-200">
+                  الأدوية المكررة:{' '}
+                  {duplicateGroups
+                    .slice(0, 5)
+                    .map(
+                      (g) =>
+                        `${g.primary.brandName || g.primary.genericName} (×${g.duplicates.length + 1})`
+                    )
+                    .join(' · ')}
+                  {duplicateGroups.length > 5 ? ` · و${duplicateGroups.length - 5} أخرى` : ''}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={cleaningDuplicates}
+              onClick={() => void handleCleanupExistingDuplicates()}
+              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+            >
+              {cleaningDuplicates ? 'جاري الدمج...' : 'دمج السجلات المكررة دون حذف الصور'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Database Summary */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 grid grid-cols-1 sm:grid-cols-4 gap-4">
+        <div className="flex items-center gap-3">
+          <Database className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">التصنيفات</div>
+            <div className="text-lg font-bold font-mono tabular-nums">{categories.length}</div>
+          </div>
+        </div>
+        <div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">الأدوية</div>
+          <div className="text-lg font-bold font-mono tabular-nums">{drugs.length}</div>
+        </div>
+        <div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">الصور المحفوظة</div>
+          <div className="text-lg font-bold font-mono tabular-nums">{totalImages}</div>
+        </div>
+        <div className="flex items-center gap-3">
+          <HardDrive className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">المساحة المستخدمة</div>
+            <div className="text-sm font-bold font-mono tabular-nums">
+              {storageInfo ? `${storageInfo.usageMB} MB` : 'IndexedDB'}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Export & Import Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            تصدير البيانات والنسخ الاحتياطي
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            يشمل ملف النسخة الاحتياطية (JSON) جميع التصنيفات، الأدوية، المواد الفعالة، البدائل، التداخلات، الملاحظات، والصور عالية الجودة لاستعادتها على أي جهاز.
+          </p>
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <button
+              type="button"
+              onClick={handleExportJson}
+              disabled={exporting}
+              className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold disabled:opacity-50"
+            >
+              <Download className="w-4 h-4" />
+              <span>{exporting ? 'جاري التجهيز...' : 'نسخ احتياطي كامل (JSON)'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => exportDrugsCsv(drugs, categories)}
+              disabled={drugs.length === 0}
+              className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold disabled:opacity-40"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>تصدير Excel (CSV)</span>
+            </button>
+          </div>
+        </section>
+
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            استيراد واستعادة نسخة احتياطية
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            اختر ملف نسخة احتياطية بصيغة <code className="font-mono">.json</code> سبق تصديره من التطبيق لمعاينة محتوياته واختيار طريقة الاستعادة.
+          </p>
+
+          <label className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 border-dashed border-sky-400/60 dark:border-sky-600/50 hover:bg-sky-50/50 dark:hover:bg-sky-950/20 text-sky-700 dark:text-sky-400 text-sm font-semibold cursor-pointer">
+            <Upload className="w-4 h-4" />
+            <span>اختيار ملف النسخة الاحتياطية (JSON)</span>
+            <input
+              type="file"
+              accept="application/json,.json"
+              onChange={handleSelectBackupFile}
+              className="hidden"
+            />
+          </label>
+
+          {pendingBackup && (
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                معاينة النسخة الاحتياطية ({new Date(pendingBackup.exportedAt).toLocaleString('ar-EG')}):
+              </div>
+              <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {pendingBackup.counts.categories} تصنيف · {pendingBackup.counts.drugs} دواء ·{' '}
+                {pendingBackup.counts.drugImages} صورة · {pendingBackup.counts.notes} ملاحظة
+                {(pendingBackup.counts.drugBatches || pendingBackup.counts.medicalReferences || pendingBackup.counts.interactionRules || pendingBackup.counts.gpTopics) ? (
+                  <>
+                    {' · '}
+                    {pendingBackup.counts.drugBatches || 0} تشغيلة ·{' '}
+                    {pendingBackup.counts.medicalReferences || 0} مرجع ·{' '}
+                    {pendingBackup.counts.interactionRules || 0} تداخل ·{' '}
+                    {pendingBackup.counts.gpTopics || 0} موضوع مقدمة
+                  </>
+                ) : null}
+              </div>
+
+              {mergePreview && restoreMode === 'merge' && (
+                <div className="p-2.5 rounded-lg bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-[11px] text-sky-900 dark:text-sky-200 space-y-0.5 tabular-nums">
+                  <div className="font-semibold">
+                    معاينة منع التكرار عند الدمج:
+                  </div>
+                  <div>
+                    سيتم استعادة <strong>{mergePreview.newDrugs}</strong> دواء جديد و
+                    <strong>{mergePreview.newCategories}</strong> تصنيف جديد
+                    {mergePreview.newGpTopics ? (
+                      <>
+                        {' '}و<strong>{mergePreview.newGpTopics}</strong> موضوع مقدمة
+                      </>
+                    ) : null}
+                    ، وتخطي{' '}
+                    <strong>{mergePreview.duplicateDrugs}</strong> دواء و
+                    <strong>{mergePreview.duplicateCategories}</strong> تصنيف مسجل مسبقاً دون تكرار.
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2 pt-1 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="restoreMode"
+                    checked={restoreMode === 'merge'}
+                    onChange={() => setRestoreMode('merge')}
+                    className="accent-sky-600"
+                  />
+                  <span>دمج ذكي مع البيانات الحالية (يستعيد الجديد فقط دون تكرار)</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-rose-700 dark:text-rose-400">
+                  <input
+                    type="radio"
+                    name="restoreMode"
+                    checked={restoreMode === 'replace'}
+                    onChange={() => setRestoreMode('replace')}
+                    className="accent-rose-600"
+                  />
+                  <span>استبدال قاعدة البيانات بالكامل بهذه النسخة (مع إزالة التكرارات)</span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingBackup(null);
+                    setMergePreview(null);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmRestore}
+                  disabled={restoring}
+                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${restoring ? 'animate-spin' : ''}`} />
+                  <span>{restoring ? 'جاري الاستعادة...' : 'تنفيذ الاستعادة'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Safe Database Reset */}
+      <section className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/50 rounded-2xl p-6 space-y-3">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold text-rose-700 dark:text-rose-400">
+              تصفير قاعدة البيانات
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+              إعادة الموسوعة إلى حالة البداية الفارغة تماماً. يُنصح بتصدير نسخة احتياطية قبل تنفيذ هذه الخطوة.
+            </p>
+          </div>
+          {!confirmReset && (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-semibold shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>مسح جميع البيانات</span>
+            </button>
+          )}
+        </div>
+
+        {confirmReset && (
+          <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-3">
+            <label className="flex items-center gap-2 text-xs font-medium text-rose-800 dark:text-rose-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={resetChecked}
+                onChange={(e) => setResetChecked(e.target.checked)}
+                className="accent-rose-600"
+              />
+              <span>أدرك أن هذا الإجراء سيحذف جميع التصنيفات والأدوية والصور نهائياً</span>
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetDatabase}
+                disabled={!resetChecked}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-40"
+              >
+                تأكيد التصفير النهائي
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmReset(false);
+                  setResetChecked(false);
+                }}
+                className="px-4 py-2 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

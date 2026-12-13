@@ -1,0 +1,42 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default deny for all storage paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isOwner(userId) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function isValidAssetId(id) {
+      return id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
+    }
+
+    // Scoped drug images folder per authenticated user UID
+    match /users/{userId}/drugImages/{imageFile} {
+      allow read: if isOwner(userId);
+      allow write: if isOwner(userId)
+        && isValidAssetId(imageFile)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if isOwner(userId);
+    }
+
+    // Scoped note attachments folder per authenticated user UID
+    match /users/{userId}/noteAttachments/{attachmentFile} {
+      allow read: if isOwner(userId);
+      allow write: if isOwner(userId)
+        && isValidAssetId(attachmentFile)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024;
+      allow delete: if isOwner(userId);
+    }
+  }
+}

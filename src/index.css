@@ -1,0 +1,401 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "IBM Plex Sans Arabic", "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom scrollbar for clean clinical tables and sidebars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+
+/* Print / PDF Drug Card Styles */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-label-only,
+  .print-emergency-only {
+    display: none !important;
+  }
+
+  body.printing-barcode-label .print-only {
+    display: none !important;
+  }
+
+  body.printing-barcode-label .print-label-only {
+    display: block !important;
+  }
+
+  body.printing-emergency-report .print-only,
+  body.printing-emergency-report .print-label-only,
+  body.printing-emergency-report .app-shell-root {
+    display: none !important;
+  }
+
+  body.printing-emergency-report .print-emergency-only {
+    display: block !important;
+  }
+
+  .print-full-sheet {
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    height: auto !important;
+  }
+
+  .print-break-inside-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+@media screen {
+  .print-only,
+  .print-label-only,
+  .print-emergency-only {
+    display: none;
+  }
+}
+
+/* Rich Text Formatting Tokens (Word-style Bold, Text Color, Highlight Marker) */
+[data-rt-b="1"] {
+  font-weight: 700;
+}
+
+[data-rt-c="red"] {
+  color: #be123c;
+}
+[data-rt-c="blue"] {
+  color: #0369a1;
+}
+[data-rt-c="green"] {
+  color: #047857;
+}
+[data-rt-c="amber"] {
+  color: #b45309;
+}
+[data-rt-c="purple"] {
+  color: #7e22ce;
+}
+[data-rt-c="teal"] {
+  color: #0f766e;
+}
+
+.dark [data-rt-c="red"] {
+  color: #fb7185;
+}
+.dark [data-rt-c="blue"] {
+  color: #38bdf8;
+}
+.dark [data-rt-c="green"] {
+  color: #34d399;
+}
+.dark [data-rt-c="amber"] {
+  color: #fbbf24;
+}
+.dark [data-rt-c="purple"] {
+  color: #c084fc;
+}
+.dark [data-rt-c="teal"] {
+  color: #2dd4bf;
+}
+
+[data-rt-h="yellow"],
+[data-rt-h="green"],
+[data-rt-h="cyan"],
+[data-rt-h="pink"],
+[data-rt-h="amber"],
+[data-rt-h="purple"] {
+  border-radius: 3px;
+  padding: 0 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+[data-rt-h="yellow"] {
+  background-color: #fef08a;
+  color: #0f172a;
+}
+[data-rt-h="green"] {
+  background-color: #bbf7d0;
+  color: #052e16;
+}
+[data-rt-h="cyan"] {
+  background-color: #bae6fd;
+  color: #0c4a6e;
+}
+[data-rt-h="pink"] {
+  background-color: #fecdd3;
+  color: #4c0519;
+}
+[data-rt-h="amber"] {
+  background-color: #fde68a;
+  color: #451a03;
+}
+[data-rt-h="purple"] {
+  background-color: #e9d5ff;
+  color: #3b0764;
+}
+
+.dark [data-rt-h="yellow"] {
+  background-color: rgba(250, 204, 21, 0.34);
+  color: #fef9c3;
+}
+.dark [data-rt-h="green"] {
+  background-color: rgba(52, 211, 153, 0.3);
+  color: #d1fae5;
+}
+.dark [data-rt-h="cyan"] {
+  background-color: rgba(56, 189, 248, 0.3);
+  color: #e0f2fe;
+}
+.dark [data-rt-h="pink"] {
+  background-color: rgba(244, 63, 94, 0.35);
+  color: #ffe4e6;
+}
+.dark [data-rt-h="amber"] {
+  background-color: rgba(245, 158, 11, 0.34);
+  color: #fef3c7;
+}
+.dark [data-rt-h="purple"] {
+  background-color: rgba(168, 85, 247, 0.34);
+  color: #f3e8ff;
+}
+
+/* Preserve readable dark text inside colored highlights even when text color is also set in dark mode */
+[data-rt-h][data-rt-c="red"] {
+  color: #9f1239;
+}
+[data-rt-h][data-rt-c="blue"] {
+  color: #075985;
+}
+[data-rt-h][data-rt-c="green"] {
+  color: #065f46;
+}
+[data-rt-h][data-rt-c="amber"] {
+  color: #92400e;
+}
+[data-rt-h][data-rt-c="purple"] {
+  color: #6b21a8;
+}
+[data-rt-h][data-rt-c="teal"] {
+  color: #115e59;
+}
+
+.dark [data-rt-h][data-rt-c="red"] {
+  color: #fecdd3;
+}
+.dark [data-rt-h][data-rt-c="blue"] {
+  color: #bae6fd;
+}
+.dark [data-rt-h][data-rt-c="green"] {
+  color: #a7f3d0;
+}
+.dark [data-rt-h][data-rt-c="amber"] {
+  color: #fde68a;
+}
+.dark [data-rt-h][data-rt-c="purple"] {
+  color: #e9d5ff;
+}
+.dark [data-rt-h][data-rt-c="teal"] {
+  color: #99f6e4;
+}
+
+.rt-editor-surface:empty::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.dark .rt-editor-surface:empty::before {
+  color: #64748b;
+}
+
+/* Word-like Rich Content Typography, Lists, Tables, Links & Headings */
+.rt-rich-content h1,
+.rt-editor-surface h1 {
+  font-size: 1.35em;
+  font-weight: 800;
+  line-height: 1.35;
+  margin-top: 0.45em;
+  margin-bottom: 0.25em;
+  color: inherit;
+}
+
+.rt-rich-content h2,
+.rt-editor-surface h2 {
+  font-size: 1.18em;
+  font-weight: 700;
+  line-height: 1.4;
+  margin-top: 0.4em;
+  margin-bottom: 0.2em;
+  color: inherit;
+}
+
+.rt-rich-content h3,
+.rt-editor-surface h3 {
+  font-size: 1.06em;
+  font-weight: 700;
+  line-height: 1.45;
+  margin-top: 0.3em;
+  margin-bottom: 0.15em;
+  color: inherit;
+}
+
+.rt-rich-content p,
+.rt-editor-surface p {
+  margin-top: 0.12em;
+  margin-bottom: 0.25em;
+}
+
+.rt-rich-content ul,
+.rt-editor-surface ul {
+  list-style-type: disc;
+  padding-inline-start: 1.4em;
+  margin: 0.3em 0;
+}
+
+.rt-rich-content ul ul,
+.rt-editor-surface ul ul {
+  list-style-type: circle;
+}
+
+.rt-rich-content ul ul ul,
+.rt-editor-surface ul ul ul {
+  list-style-type: square;
+}
+
+.rt-rich-content ol,
+.rt-editor-surface ol {
+  list-style-type: decimal;
+  padding-inline-start: 1.5em;
+  margin: 0.3em 0;
+}
+
+.rt-rich-content ol ol,
+.rt-editor-surface ol ol {
+  list-style-type: lower-alpha;
+}
+
+.rt-rich-content li,
+.rt-editor-surface li {
+  margin: 0.15em 0;
+}
+
+.rt-rich-content blockquote,
+.rt-editor-surface blockquote {
+  border-inline-start: 3px solid #0284c7;
+  padding-inline-start: 0.75em;
+  margin: 0.4em 0;
+  opacity: 0.9;
+}
+
+.rt-rich-content a,
+.rt-editor-surface a {
+  color: #0284c7;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.dark .rt-rich-content a,
+.dark .rt-editor-surface a {
+  color: #38bdf8;
+}
+
+.rt-rich-content table,
+.rt-editor-surface table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5em 0;
+  font-size: 0.92em;
+}
+
+.rt-rich-content th,
+.rt-rich-content td,
+.rt-editor-surface th,
+.rt-editor-surface td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 8px;
+  min-width: 48px;
+  vertical-align: top;
+}
+
+.dark .rt-rich-content th,
+.dark .rt-rich-content td,
+.dark .rt-editor-surface th,
+.dark .rt-editor-surface td {
+  border-color: #334155;
+}
+
+.rt-rich-content th,
+.rt-editor-surface th {
+  background-color: rgba(241, 245, 249, 0.85);
+  font-weight: 700;
+}
+
+.dark .rt-rich-content th,
+.dark .rt-editor-surface th {
+  background-color: rgba(30, 41, 59, 0.85);
+}
+
+
+

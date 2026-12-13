@@ -1,0 +1,6 @@
+{
+  "name": "Pharmacology – Drug Encyclopedia",
+  "description": "موسوعة دوائية شخصية شاملة للصيدلي لإدارة الأدوية والتصنيفات الهرمية والبدائل الذكية والصور دون اتصال بالإنترنت.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
