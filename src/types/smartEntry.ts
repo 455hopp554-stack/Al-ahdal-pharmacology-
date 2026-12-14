@@ -143,6 +143,7 @@ export interface SingleProviderTestResult {
   sampleDrug?: string;
   latencyMs: number;
   messageAr: string;
+  technicalError?: string;
   snapshot?: FreeAiRouterSnapshot;
 }
 

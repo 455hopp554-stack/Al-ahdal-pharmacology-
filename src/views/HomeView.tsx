@@ -24,6 +24,7 @@ import { buildCategoryTree } from '../utils/categoriesTree';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
 import { DrugCard } from '../components/DrugCard';
 import { CategoryIcon } from '../components/CategoryIcon';
+import { CategoryDirectDrugsList } from '../components/CategoryDirectDrugsList';
 import { BarcodeCartIcon } from '../components/BarcodeCartIcon';
 
 interface HomeViewProps {
@@ -426,15 +427,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-start">
                 {tree.map((node) => (
-                  <button
+                  <div
                     key={node.category.id}
-                    type="button"
-                    onClick={() => onOpenCategories(node.category.id)}
                     className="text-right p-4 h-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500/60 dark:hover:border-sky-400/50 transition-colors flex flex-col justify-between gap-3 min-w-0"
                   >
-                    <div className="flex items-start justify-between gap-3 w-full min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCategories(node.category.id)}
+                      className="text-right w-full flex items-start justify-between gap-3 min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-lg"
+                    >
                       <div className="min-w-0 flex-1 text-right">
                         <h3
                           dir="auto"
@@ -456,14 +459,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         name={node.category.icon}
                         className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5"
                       />
-                    </div>
+                    </button>
+
+                    <CategoryDirectDrugsList
+                      categoryId={node.category.id}
+                      drugs={drugs}
+                      onOpenDrug={onOpenDrugDetail}
+                      className="pt-2 border-t border-slate-100 dark:border-slate-800"
+                    />
 
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums w-full">
                       <span>{node.totalDrugCount} دواء</span>
                       <span aria-hidden="true">·</span>
                       <span>{node.children.length} تصنيف فرعي</span>
                     </div>
-                  </button>
+                  </div>
                 ))}
               </div>
             )}

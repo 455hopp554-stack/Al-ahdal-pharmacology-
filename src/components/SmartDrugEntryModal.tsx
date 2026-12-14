@@ -12,6 +12,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardPaste,
+  Copy,
   Cpu,
   Edit3,
   ExternalLink,
@@ -240,8 +241,22 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     quotaLimit?: string;
     retryAfterSeconds?: number | null;
   } | null>(null);
+  const [errorTechnical, setErrorTechnical] = useState('');
+  const [copiedTechError, setCopiedTechError] = useState(false);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [isRequestBusy, setIsRequestBusy] = useState(false);
+
+  const handleCopyTechnicalError = async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setCopiedTechError(true);
+      setTimeout(() => setCopiedTechError(false), 1800);
+    } catch {
+      // Fallback ignored on restricted webviews
+    }
+  };
 
   const [draft, setDraft] = useState<SmartDrugDraft | null>(() =>
     initialSavedSmart?.draft ? { ...initialSavedSmart.draft, images: [] } : null
@@ -314,15 +329,64 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     try {
       const result = await testSingleAiProvider(providerId);
       setProviderTestResults((prev) => ({ ...prev, [providerId]: result }));
+      if (!result.ok && result.technicalError) {
+        setProvidersError(result.technicalError);
+      }
       if (result.snapshot) {
         setProvidersSnapshot(result.snapshot);
       } else {
         await loadProvidersSnapshot(false);
       }
     } catch (err) {
-      setProvidersError(
-        err instanceof Error ? err.message : 'تعذر اختبار المزود المحدد.'
-      );
+      const tech =
+        err instanceof SmartAiRequestError
+          ? err.technicalDetails
+          : err instanceof Error
+            ? `${err.name}: ${err.message}`
+            : String(err);
+      setProvidersError(tech || 'تعذر اختبار المزود المحدد.');
+      const fallbackProvider = providersSnapshot?.providers.find((p) => p.id === providerId) ?? {
+        id: providerId,
+        nameAr: 'Google Gemini (gemini-2.5-flash)',
+        nameEn: 'Google Gemini (Frontend Direct)',
+        envVarName: 'VITE_GEMINI_API_KEY',
+        configured: false,
+        status: 'error' as const,
+        activeModel: 'gemini-2.5-flash',
+        visionModel: 'gemini-2.5-flash',
+        fallbackModels: [],
+        supportsVision: true,
+        supportsSearchGrounding: true,
+        isFreeTier: true,
+        billingTierAr: 'مباشر عبر المتصفح',
+        freeTierBadge: 'Frontend Direct',
+        cooldownRemainingSeconds: 0,
+        quota: {
+          scope: 'unknown' as const,
+          remainingRequests: null,
+          limitRequests: null,
+          remainingTokens: null,
+          limitTokens: null,
+          resetAt: null,
+          noteAr: '',
+        },
+        lastLatencyMs: null,
+        lastCheckedAt: new Date().toISOString(),
+        lastUsedAt: null,
+        successCount: 0,
+        failoverCount: 1,
+        lastError: tech,
+      };
+      setProviderTestResults((prev) => ({
+        ...prev,
+        [providerId]: {
+          ok: false,
+          provider: { ...fallbackProvider, status: 'error', lastError: tech },
+          latencyMs: 0,
+          messageAr: 'تعذر إتمام اختبار الاتصال بـ Gemini.',
+          technicalError: tech,
+        },
+      }));
     } finally {
       setTestingProviderId(null);
     }
@@ -647,6 +711,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         setDraft({ ...cachedDraft, images: currentImages });
         setErrorMessage('');
         setErrorMeta(null);
+        setErrorTechnical('');
         setStep('preview');
         return;
       }
@@ -660,6 +725,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
 
     setErrorMessage('');
     setErrorMeta(null);
+    setErrorTechnical('');
     setAnalysisStage('analyzing');
     setAnalyzingLabel(
       includeClinicalLookup
@@ -739,6 +805,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
       setErrorKind('network');
       if (err instanceof SmartAiRequestError) {
         setErrorMessage(err.message);
+        setErrorTechnical(err.technicalDetails || err.message);
         setErrorMeta({
           code: err.code,
           httpStatus: err.httpStatus,
@@ -752,11 +819,12 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         }
       } else {
         setErrorMeta(null);
-        setErrorMessage(
+        const msg =
           err instanceof Error
             ? err.message
-            : 'تعذر تحليل الصور. تم الاحتفاظ بالصور لتتمكن من إعادة المحاولة.'
-        );
+            : 'تعذر تحليل الصور. تم الاحتفاظ بالصور لتتمكن من إعادة المحاولة.';
+        setErrorMessage(msg);
+        setErrorTechnical(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
       }
       setStep('error-or-unclear');
     } finally {
@@ -1012,6 +1080,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     setLastScannedParsed(parsed || null);
     setErrorMessage('');
     setErrorMeta(null);
+    setErrorTechnical('');
     setAnalysisStage('analyzing');
     setAnalyzingLabel(`جاري التحقق من الباركود (${barcodeValue}) في قواعد البيانات الموثوقة...`);
     setStep('analyzing');
@@ -1056,6 +1125,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
       setErrorKind('network');
       if (err instanceof SmartAiRequestError) {
         setErrorMessage(err.message);
+        setErrorTechnical(err.technicalDetails || err.message);
         setErrorMeta({
           code: err.code,
           httpStatus: err.httpStatus,
@@ -1074,6 +1144,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
             ? err.message
             : 'تعذر التحقق من الباركود حالياً. يمكنك إعادة المحاولة أو التعرف بصورة العبوة.'
         );
+        setErrorTechnical(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
       }
       setStep('error-or-unclear');
     } finally {
@@ -1122,6 +1193,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         setDraft(cached);
         setErrorMessage('');
         setErrorMeta(null);
+        setErrorTechnical('');
         setStep('preview');
         return;
       }
@@ -1137,6 +1209,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     setGenericSearchQuery(query);
     setErrorMessage('');
     setErrorMeta(null);
+    setErrorTechnical('');
     setAnalysisStage('analyzing');
     setAnalyzingLabel(
       `جارٍ البحث الشامل عن "${query}" عبر قواعد البيانات العالمية وجمع الصيغ والأملاح والأسماء التجارية...`
@@ -1180,6 +1253,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
       setErrorKind('network');
       if (err instanceof SmartAiRequestError) {
         setErrorMessage(err.message);
+        setErrorTechnical(err.technicalDetails || err.message);
         setErrorMeta({
           code: err.code,
           httpStatus: err.httpStatus,
@@ -1198,6 +1272,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
             ? err.message
             : 'تعذر إكمال البحث الشامل بالاسم العلمي. يمكنك إعادة المحاولة.'
         );
+        setErrorTechnical(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
       }
       setStep('error-or-unclear');
     } finally {
@@ -1223,6 +1298,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     setMode('pdf_document');
     setErrorMessage('');
     setErrorMeta(null);
+    setErrorTechnical('');
     setBatchSuccessSummary('');
     setAnalysisStage('loading');
     setStep('analyzing');
@@ -1299,6 +1375,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
       setErrorKind('network');
       if (err instanceof SmartAiRequestError) {
         setErrorMessage(err.message);
+        setErrorTechnical(err.technicalDetails || err.message);
         setErrorMeta({
           code: err.code,
           httpStatus: err.httpStatus,
@@ -1312,6 +1389,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         setErrorMessage(
           err instanceof Error ? err.message : 'تعذر تحليل المستند بالذكاء الاصطناعي.'
         );
+        setErrorTechnical(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
       }
       setStep('error-or-unclear');
     } finally {
@@ -1334,6 +1412,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     setMode('paste_content');
     setErrorMessage('');
     setErrorMeta(null);
+    setErrorTechnical('');
     setBatchSuccessSummary('');
     setAnalysisStage('analyzing');
     setAnalyzingLabel('جارٍ تحليل المحتوى الملصوق وتفكيك التصنيفات والأدوية بالذكاء الاصطناعي...');
@@ -1356,6 +1435,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
       setErrorKind('network');
       if (err instanceof SmartAiRequestError) {
         setErrorMessage(err.message);
+        setErrorTechnical(err.technicalDetails || err.message);
         setErrorMeta({
           code: err.code,
           httpStatus: err.httpStatus,
@@ -1369,6 +1449,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         setErrorMessage(
           err instanceof Error ? err.message : 'تعذر تحليل النص الملصوق بالذكاء الاصطناعي.'
         );
+        setErrorTechnical(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
       }
       setStep('error-or-unclear');
     } finally {
@@ -1446,9 +1527,11 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
       setDraft({ ...updated, images: draft.images });
     } catch (err) {
       setRetryMissingError(
-        err instanceof Error
-          ? err.message
-          : 'تعذر جلب الحقول الناقصة حالياً من المصادر الخارجية.'
+        err instanceof SmartAiRequestError
+          ? `${err.message}\n${err.technicalDetails}`
+          : err instanceof Error
+            ? err.message
+            : 'تعذر جلب الحقول الناقصة حالياً من المصادر الخارجية.'
       );
     } finally {
       setRetryingMissing(false);
@@ -1862,19 +1945,17 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
 
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-900/90 dark:text-emerald-200/90">
                     <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold">
-                      المفتاح المعتمد: VITE_GEMINI_API_KEY (على الخادم فقط)
+                      اتصال مباشر من المتصفح (Frontend Direct · @google/genai)
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold">
-                      حظر النماذج غير المصرحة: مفعّل ({providersSnapshot?.blockedPaidAttempts ?? 0} محظور)
+                    <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold font-mono">
+                      Model: gemini-2.5-flash
                     </span>
-                    {providersSnapshot && (
-                      <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold">
-                        النماذج المتاحة: {providersSnapshot.modelsCatalog?.length ?? 2}
-                      </span>
-                    )}
+                    <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold font-mono">
+                      import.meta.env.VITE_GEMINI_API_KEY
+                    </span>
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                    يعمل الذكاء الاصطناعي في التطبيق حصرياً عبر Google Gemini باستخدام مفتاح <span className="font-mono font-semibold">VITE_GEMINI_API_KEY</span> المحفوظ في الخادم فقط (Settings &gt; Secrets)، مع اختيار تلقائي ذكي بين <span className="font-mono">gemini-4-hydrogen</span> و<span className="font-mono">gemini-3.1-flash-lite</span>.
+                    يتصل التطبيق مباشرة من المتصفح بواجهة Google Gemini عبر مكتبة <span className="font-mono font-semibold">@google/genai</span> ونموذج <span className="font-mono font-semibold">gemini-2.5-flash</span> باستخدام متغير البيئة <span className="font-mono font-semibold">VITE_GEMINI_API_KEY</span> دون الاعتماد على مسارات خادم خلفية، لضمان التوافق الكامل مع النشر السحابي مثل Vercel.
                   </p>
                 </div>
 
@@ -1980,8 +2061,24 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                 )}
 
                 {providersError && (
-                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
-                    {providersError}
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[11px]">تفاصيل خطأ الاتصال بـ Gemini:</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyTechnicalError(providersError)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/90 dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{copiedTechError ? 'تم النسخ' : 'نسخ الخطأ'}</span>
+                      </button>
+                    </div>
+                    <pre
+                      dir="ltr"
+                      className="text-[11px] font-mono bg-white/90 dark:bg-slate-950/80 border border-rose-200/80 dark:border-rose-900/70 rounded p-2 whitespace-pre-wrap break-all text-left text-rose-900 dark:text-rose-200 max-h-44 overflow-y-auto"
+                    >
+                      {providersError}
+                    </pre>
                   </div>
                 )}
 
@@ -2004,7 +2101,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                         cls: 'bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300 border-orange-200 dark:border-orange-800',
                       },
                       not_configured: {
-                        label: 'غير مفعّل بالخادم',
+                        label: 'غير مضبوط (VITE_GEMINI_API_KEY)',
                         cls: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700',
                       },
                       auth_error: {
@@ -2094,7 +2191,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                             </span>
                           </div>
                           <div>
-                            متغير الخادم:{' '}
+                            متغير البيئة الأمامي:{' '}
                             <span className="font-mono text-slate-500 dark:text-slate-400">
                               {prov.envVarName}
                             </span>
@@ -2112,14 +2209,61 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
 
                         {testRes && (
                           <div
-                            className={`px-2.5 py-1.5 rounded-lg text-[11px] border ${
+                            className={`px-2.5 py-2 rounded-lg text-[11px] border space-y-1.5 ${
                               testRes.ok
                                 ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-                                : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                                : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
                             }`}
                           >
-                            {testRes.messageAr}
-                            {testRes.ok && testRes.sampleDrug ? ` (نتيجة الاختبار: ${testRes.sampleDrug})` : ''}
+                            <div className="font-semibold">
+                              {testRes.messageAr}
+                              {testRes.ok && testRes.sampleDrug ? ` (نتيجة الاختبار: ${testRes.sampleDrug})` : ''}
+                            </div>
+                            {!testRes.ok && (testRes.technicalError || prov.lastError) && (
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[10px] font-bold">تفاصيل الخطأ التقني:</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleCopyTechnicalError(testRes.technicalError || prov.lastError || '')
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>{copiedTechError ? 'تم النسخ' : 'نسخ الخطأ'}</span>
+                                  </button>
+                                </div>
+                                <pre
+                                  dir="ltr"
+                                  className="text-[10px] font-mono bg-white/90 dark:bg-slate-950/80 border border-rose-200/80 dark:border-rose-900/70 rounded p-2 whitespace-pre-wrap break-all text-left text-rose-900 dark:text-rose-200 max-h-44 overflow-y-auto"
+                                >
+                                  {testRes.technicalError || prov.lastError}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {!testRes && prov.lastError && (
+                          <div className="px-2.5 py-2 rounded-lg text-[11px] border bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold">آخر خطأ تقني مسجّل:</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyTechnicalError(prov.lastError || '')}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold"
+                              >
+                                <Copy className="w-3 h-3" />
+                                <span>{copiedTechError ? 'تم النسخ' : 'نسخ الخطأ'}</span>
+                              </button>
+                            </div>
+                            <pre
+                              dir="ltr"
+                              className="text-[10px] font-mono bg-white/90 dark:bg-slate-950/80 border border-rose-200/80 dark:border-rose-900/70 rounded p-2 whitespace-pre-wrap break-all text-left text-rose-900 dark:text-rose-200 max-h-44 overflow-y-auto"
+                            >
+                              {prov.lastError}
+                            </pre>
                           </div>
                         )}
                       </div>
@@ -2875,6 +3019,29 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                         ) : null}
                       </div>
                     )}
+                    {errorTechnical && (
+                      <div className="pt-2 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                            تفاصيل الخطأ التقني الدقيق (Gemini):
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyTechnicalError(errorTechnical)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/90 dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-white"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>{copiedTechError ? 'تم النسخ' : 'نسخ نص الخطأ التقني'}</span>
+                          </button>
+                        </div>
+                        <pre
+                          dir="ltr"
+                          className="text-[11px] font-mono bg-white/90 dark:bg-slate-950/80 border border-amber-200 dark:border-amber-800/80 rounded-lg p-2.5 whitespace-pre-wrap break-all text-left text-amber-950 dark:text-amber-100 max-h-48 overflow-y-auto"
+                        >
+                          {errorTechnical}
+                        </pre>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -2955,6 +3122,17 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                           <span>تعديل الاسم العلمي</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProvidersOpen(true);
+                          void loadProvidersSnapshot(true);
+                        }}
+                        className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
+                      >
+                        <Settings className="w-4 h-4 shrink-0" />
+                        <span>فحص حالة Gemini وتفاصيل الاتصال</span>
+                      </button>
                     </>
                   )}
 
