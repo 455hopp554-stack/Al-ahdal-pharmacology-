@@ -2,6 +2,10 @@ import dns from 'dns/promises';
 import net from 'net';
 import { GoogleGenAI } from '@google/genai';
 import {
+  CENTRAL_GEMINI_ACTIVE_MODELS,
+  CENTRAL_GEMINI_PRIMARY_MODEL,
+} from './aiModelCatalog.ts';
+import {
   getGeminiFreeClient,
   markGeminiExternalFailure,
   markGeminiExternalSuccess,
@@ -860,13 +864,13 @@ async function resolveArabicNamesToEnglish(
   const t0 = Date.now();
   try {
     const res = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
+      model: CENTRAL_GEMINI_PRIMARY_MODEL,
       contents: `Return JSON with English pharmaceutical names for drug registry lookup:\nBrand: "${brandName}"\nGeneric: "${genericName}"\n{"brandEn":"","genericEn":""}`,
       config: {
         responseMimeType: 'application/json',
       },
     });
-    markGeminiExternalSuccess('gemini-3.1-flash-lite', Date.now() - t0);
+    markGeminiExternalSuccess(CENTRAL_GEMINI_PRIMARY_MODEL, Date.now() - t0);
     const parsed = JSON.parse((res.text || '{}').replace(/```json|```/gi, '').trim()) as {
       brandEn?: string;
       genericEn?: string;
@@ -921,13 +925,13 @@ async function resolveBarcodeIdentityIfNeeded(
     const t0 = Date.now();
     try {
       const res = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
+        model: CENTRAL_GEMINI_PRIMARY_MODEL,
         contents: `Identify the exact medication product for barcode / GTIN "${code}" (check SFDA Saudi Drug Registry or GS1).\nReturn JSON ONLY: {"brandName":"","genericName":"","strength":"","dosageForm":"","registrationNumber":""}`,
         config: {
           tools: [{ googleSearch: {} }],
         },
       });
-      markGeminiExternalSuccess('gemini-3.1-flash-lite', Date.now() - t0);
+      markGeminiExternalSuccess(CENTRAL_GEMINI_PRIMARY_MODEL, Date.now() - t0);
       const raw = (res.text || '').replace(/```json|```/gi, '').trim();
       const match = raw.match(/\{[\s\S]*\}/);
       if (match) {
@@ -1627,7 +1631,7 @@ async function fetchDomainSpecificPharmacyOffers(params: {
     try {
       const res = await Promise.race([
         ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
+          model: CENTRAL_GEMINI_PRIMARY_MODEL,
           contents: `Search site:${domainHost} for the exact Saudi medication:
 Brand: ${input.brandName || ''}
 Generic: ${input.genericName || ''}
@@ -1642,8 +1646,8 @@ Return JSON ONLY:
         }),
         new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 10_000)),
       ]);
-      markGeminiExternalSuccess('gemini-3.1-flash-lite', Date.now() - t0);
-      aiEngineUsed = 'Gemini Google Search (gemini-3.1-flash-lite)';
+      markGeminiExternalSuccess(CENTRAL_GEMINI_PRIMARY_MODEL, Date.now() - t0);
+      aiEngineUsed = `Gemini Google Search (${CENTRAL_GEMINI_PRIMARY_MODEL})`;
 
       const chunks = res.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
       for (const ch of chunks.slice(0, 6)) {
@@ -1835,7 +1839,7 @@ async function fetchGoogleWebOffers(
 
   const geminiPromise = (async () => {
     if (!ai) return { urls: [] as Array<{ url: string; title: string }> };
-    for (const modelId of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const) {
+    for (const modelId of CENTRAL_GEMINI_ACTIVE_MODELS) {
       const t0 = Date.now();
       try {
         const res = await Promise.race([

@@ -1,12 +1,13 @@
 import 'dotenv/config';
 import crypto from 'crypto';
-import express, { type Request, type Response } from 'express';
-import fs from 'fs';
-import http from 'http';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import express, { type Express, type Request, type Response } from 'express';
 import zlib from 'zlib';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  CENTRAL_GEMINI_FALLBACK_MODEL,
+  CENTRAL_GEMINI_PRIMARY_MODEL,
+  getCentralThinkingLevel,
+} from './aiModelCatalog.ts';
 
 import dns from 'dns/promises';
 import net from 'net';
@@ -25,24 +26,57 @@ import {
   type AiExecutionMeta,
   type FreeProviderId,
   type RoutingStrategy,
-} from './server/freeAiRouter.ts';
+} from './freeAiRouter.ts';
 
 function parseEnginePreference(raw: unknown): AiEnginePreference {
-  return raw === 'gemini' || raw === 'chatgpt' || raw === 'combined' || raw === 'auto'
-    ? raw
-    : 'auto';
+  return raw === 'gemini' ? 'gemini' : 'auto';
+}
+
+function parsePreferredModelId(raw: unknown): string | 'auto' | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().slice(0, 120);
+  return clean || undefined;
 }
 import {
   runComprehensiveGenericDrugResearch,
   type GenericResearchCategoryOption,
-} from './server/genericDrugResearch.ts';
+} from './genericDrugResearch.ts';
+import {
+  analyzeDocumentOrPaste,
+  completeDrugProfileWithSources,
+  type DocumentPageImageInput,
+  type ImportExistingCategoryInput,
+} from './smartImportAndCompletion.ts';
+import {
+  analyzeGeneralPharmacologySource,
+  type GpExistingSectionRef,
+  type GpExistingTopicRef,
+} from './generalPharmacologyAi.ts';
+import {
+  runComprehensivePriceLookup,
+  type AllowedPriceOffer,
+  type MatchedPriceSpecs,
+  type PriceLookupStatus,
+  type PriceSearchSourceId,
+  type PriceSourceAuditItem,
+  type PriceSourceKind,
+} from './sfdaPriceEngine.ts';
+import {
+  ChatGptTranslationServiceError,
+  getChatGptTranslationStatus,
+  getFreeAiTranslationConfig,
+  translateMedicalFieldWithChatGpt,
+  translateMedicalFieldWithFreeAi,
+  type ChatGptTranslationDrugContext,
+} from './chatgptTranslator.ts';
+import {
+  autoTranslateDrugFieldsBatch,
+  sanitizeEnglishIdentityField,
+  type AutoTranslationBatchMeta,
+} from './googleCloudTranslator.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const PORT = Number(process.env.PORT || 3000);
-const PRIMARY_MODEL_ID = 'gemini-4-hydrogen';
-const FALLBACK_MODEL_ID = 'gemini-3.1-flash-lite';
+const PRIMARY_MODEL_ID = CENTRAL_GEMINI_PRIMARY_MODEL;
+const FALLBACK_MODEL_ID = CENTRAL_GEMINI_FALLBACK_MODEL;
 const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_IMAGES = 12;
 const MAX_BASE64_LENGTH = 8 * 1024 * 1024; // ~6MB binary per image
@@ -196,24 +230,27 @@ interface CategorySuggestionPayload {
   reason: string;
 }
 
-interface PharmacyPriceRef {
-  pharmacyName: string;
-  price: string;
-  currency: string;
-  url: string;
-}
+type PharmacyPriceRef = AllowedPriceOffer;
 
 interface SfdaPriceLookupPayload {
-  status: 'official_found' | 'not_found';
+  status: PriceLookupStatus;
+  priceType: PriceSourceKind;
+  selectedSource?: PriceSearchSourceId;
   barcode: string;
   officialPrice: string | null;
+  recommendedPrice: string | null;
+  originalPrice?: string | null;
+  discountPrice?: string | null;
+  hasDiscount?: boolean;
   currency: string;
   message: string;
+  failureReason?: string;
   sourceName: string;
   sourceUrl: string;
   updatedAt: string;
   lastCheckedAt: string;
   registrationNumber: string;
+  matchedSpecs?: MatchedPriceSpecs | null;
   product: {
     brandName: string;
     genericName: string;
@@ -225,6 +262,8 @@ interface SfdaPriceLookupPayload {
     countryOfOrigin: string;
   } | null;
   pharmacyPrices: PharmacyPriceRef[];
+  checkedSources?: PriceSourceAuditItem[];
+  aiEngineUsed?: string;
   sources: ExternalSourceRef[];
 }
 
@@ -285,6 +324,7 @@ interface ClinicalEnrichment {
   sources: ExternalSourceRef[];
   fieldsNeedingReview: string[];
   aiMeta?: AiExecutionMeta | null;
+  translationMeta?: AutoTranslationBatchMeta | null;
 }
 
 interface OpenFdaMatch {
@@ -1124,6 +1164,18 @@ async function fetchWikimediaDrugImages(query: string): Promise<ProductImageCand
   }
 }
 
+function normalizePriceSearchSourceId(raw: unknown): PriceSearchSourceId {
+  return raw === 'sfda' ||
+    raw === 'nahdi' ||
+    raw === 'aldawaa' ||
+    raw === 'lemon' ||
+    raw === 'united' ||
+    raw === 'google' ||
+    raw === 'all'
+    ? raw
+    : 'sfda';
+}
+
 async function lookupSfdaOfficialPrice(params: {
   barcode?: string;
   ean13?: string;
@@ -1131,7 +1183,12 @@ async function lookupSfdaOfficialPrice(params: {
   genericName?: string;
   strength?: string;
   dosageForm?: string;
+  packSize?: string;
   manufacturer?: string;
+  registrationNumber?: string;
+  sourceMode?: PriceSearchSourceId;
+  includeCommercialComparison?: boolean;
+  forceRefresh?: boolean;
 }): Promise<SfdaPriceLookupPayload> {
   const barcode = (params.barcode || '').trim().slice(0, 128);
   const ean13 = (params.ean13 || '').trim().slice(0, 32);
@@ -1139,228 +1196,78 @@ async function lookupSfdaOfficialPrice(params: {
   const genericName = (params.genericName || '').trim().slice(0, 120);
   const strength = (params.strength || '').trim().slice(0, 60);
   const dosageForm = (params.dosageForm || '').trim().slice(0, 60);
+  const packSize = (params.packSize || '').trim().slice(0, 80);
   const manufacturer = (params.manufacturer || '').trim().slice(0, 100);
+  const registrationNumber = (params.registrationNumber || '').trim().slice(0, 80);
+  const sourceMode = normalizePriceSearchSourceId(params.sourceMode);
+  const includeCommercialComparison = Boolean(params.includeCommercialComparison);
 
-  const cacheKey = [barcode, ean13, brandName.toLowerCase(), genericName.toLowerCase(), strength.toLowerCase(), dosageForm.toLowerCase()].join('|');
-  const cached = getCachedValue(sfdaPriceCache, cacheKey) as SfdaPriceLookupPayload | null;
-  if (cached) return cached;
+  const cacheKey = [
+    barcode,
+    ean13,
+    brandName.toLowerCase(),
+    genericName.toLowerCase(),
+    strength.toLowerCase(),
+    dosageForm.toLowerCase(),
+    packSize.toLowerCase(),
+    registrationNumber.toLowerCase(),
+    `src=${sourceMode}`,
+    includeCommercialComparison ? 'cmp1' : 'cmp0',
+  ].join('|');
+
+  if (!params.forceRefresh) {
+    const cached = getCachedValue(sfdaPriceCache, cacheKey) as SfdaPriceLookupPayload | null;
+    if (cached) return cached;
+  }
 
   let inflight = inflightSfdaLookups.get(cacheKey) as Promise<SfdaPriceLookupPayload> | undefined;
   if (!inflight) {
     inflight = (async (): Promise<SfdaPriceLookupPayload> => {
-      const checkedAt = new Date().toISOString();
-      const emptyResult = (msg = 'السعر الرسمي غير متاح'): SfdaPriceLookupPayload => ({
-        status: 'not_found',
-        barcode,
-        officialPrice: null,
-        currency: 'SAR',
-        message: msg,
-        sourceName: 'الهيئة العامة للغذاء والدواء السعودية (SFDA)',
-        sourceUrl: '',
-        updatedAt: '',
-        lastCheckedAt: checkedAt,
-        registrationNumber: '',
-        product: null,
-        pharmacyPrices: [],
-        sources: [],
-      });
-
-      const ai = getAiClient();
-      if (!ai) {
-        return emptyResult('السعر الرسمي غير متاح (مطلوب تهيئة محرك البحث المرجعي للتحقق من SFDA)');
-      }
-
-      const identityHints = [
-        barcode ? `Barcode/GTIN: "${barcode}"` : '',
-        ean13 && ean13 !== barcode ? `EAN-13: "${ean13}"` : '',
-        brandName ? `Brand Name: "${brandName}"` : '',
-        genericName ? `Generic/Scientific Name: "${genericName}"` : '',
-        strength ? `Strength: "${strength}"` : '',
-        dosageForm ? `Dosage Form: "${dosageForm}"` : '',
-        manufacturer ? `Manufacturer: "${manufacturer}"` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      if (!identityHints) return emptyResult();
-
-      const prompt = `
-You are a strict Saudi pharmaceutical pricing & SFDA (Saudi Food & Drug Authority) verification specialist.
-Find authoritative data for the medication identified below:
-${identityHints}
-
-CRITICAL ANTI-FABRICATION & SEPARATION RULES:
-1. SEARCH PRIORITY FOR OFFICIAL PRICE: Search Saudi Food and Drug Authority (sfda.gov.sa / sdr.sfda.gov.sa / Saudi Drug List / قائمة الأدوية المسجلة بالهيئة العامة للغذاء والدواء) for the exact matching product (matching barcode/GTIN OR exact brand + strength + dosage form + pack size).
-2. OFFICIAL PRICE RULE: Set "officialSfdaPrice" ONLY if you find an explicitly published official SFDA public price in SAR (ريال سعودي) from an official SFDA page or verified Saudi Drug Registry source.
-   - NEVER guess, estimate, or copy a retail pharmacy price into "officialSfdaPrice"!
-   - If you cannot verify an official SFDA price for this exact product, set "officialSfdaPrice": "" and "officialVerified": false.
-3. NON-OFFICIAL PHARMACY REFERENCE (SEPARATE): Optionally list retail prices from licensed Saudi pharmacies (such as Nahdi / النهدي nahdionline.com, Al-Dawaa / الدواء al-dawaa.com) ONLY inside "pharmacyPrices" array — NEVER mix them with "officialSfdaPrice".
-4. PRODUCT MATCH: Fill "product" fields ONLY from verified registry/product records matching this barcode or medication. Never invent missing fields.
-
-Output ONLY a single JSON object (no markdown):
-{
-  "officialVerified": true/false,
-  "officialSfdaPrice": "numeric string like 24.50 or empty string",
-  "officialCurrency": "SAR",
-  "officialSourceName": "e.g. الهيئة العامة للغذاء والدواء السعودية (SFDA)",
-  "officialSourceUrl": "https://...",
-  "officialUpdatedAt": "YYYY-MM-DD or year if shown, else empty",
-  "registrationNumber": "SFDA registration number if verified, else empty",
-  "product": {
-    "brandName": "",
-    "genericName": "",
-    "activeIngredients": [{ "name": "", "strength": "", "unit": "" }],
-    "strength": "",
-    "dosageForm": "",
-    "packSize": "",
-    "manufacturer": "",
-    "countryOfOrigin": ""
-  },
-  "pharmacyPrices": [
-    {
-      "pharmacyName": "صيدلية النهدي / صيدلية الدواء",
-      "price": "numeric string",
-      "currency": "SAR",
-      "url": "https://..."
-    }
-  ]
-}
-`.trim();
-
       try {
-        const response = await generateWithModelFallback(
-          (modelId) =>
-            ai.models.generateContent({
-              model: modelId,
-              contents: prompt,
-              config: {
-                tools: [{ googleSearch: {} }],
-                thinkingConfig: {
-                  thinkingLevel:
-                    modelId === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
-                },
-              },
-            }),
-          { timeoutMs: 24_000, maxAttempts: 1 }
-        );
-
-        const parsed = parseJsonBlock<{
-          officialVerified?: boolean;
-          officialSfdaPrice?: string | number;
-          officialCurrency?: string;
-          officialSourceName?: string;
-          officialSourceUrl?: string;
-          officialUpdatedAt?: string;
-          registrationNumber?: string;
-          product?: {
-            brandName?: string;
-            genericName?: string;
-            activeIngredients?: ExtractedIngredient[];
-            strength?: string;
-            dosageForm?: string;
-            packSize?: string;
-            manufacturer?: string;
-            countryOfOrigin?: string;
-          };
-          pharmacyPrices?: Array<{
-            pharmacyName?: string;
-            price?: string | number;
-            currency?: string;
-            url?: string;
-          }>;
-        }>(response.text);
-
-        const groundingChunks =
-          response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-        const sources: ExternalSourceRef[] = [];
-        const seen = new Set<string>();
-        let sfdaChunkUrl = '';
-
-        for (const chunk of groundingChunks) {
-          const uri = sanitizeHttpUrl(chunk.web?.uri || '');
-          if (!uri || seen.has(uri)) continue;
-          seen.add(uri);
-          const title = chunk.web?.title?.trim() || 'مرجع تسعير دوائي';
-          if (uri.toLowerCase().includes('sfda.gov.sa') && !sfdaChunkUrl) {
-            sfdaChunkUrl = uri;
-          }
-          sources.push({
-            sourceName: title,
-            sourceType: inferSourceType(uri, title),
-            publicationTitle: title,
-            url: uri,
-            publishedDate: '',
-            supportedSections: ['بيانات التسعير والتسجيل الدوائي'],
-          });
-        }
-
-        const rawPriceStr = String(parsed?.officialSfdaPrice ?? '').replace(/[^\d.]/g, '').trim();
-        const numericOfficial = rawPriceStr ? Number(rawPriceStr) : NaN;
-        const parsedOfficialUrl = sanitizeHttpUrl(parsed?.officialSourceUrl || '') || sfdaChunkUrl;
-        const isOfficial =
-          Boolean(parsed?.officialVerified) &&
-          Number.isFinite(numericOfficial) &&
-          numericOfficial > 0 &&
-          (parsedOfficialUrl.toLowerCase().includes('sfda') ||
-            (parsed?.officialSourceName || '').toLowerCase().includes('sfda') ||
-            (parsed?.officialSourceName || '').includes('الغذاء والدواء'));
-
-        const pharmacyPrices: PharmacyPriceRef[] = (parsed?.pharmacyPrices || [])
-          .map((p) => {
-            const cleanedP = String(p.price ?? '').replace(/[^\d.]/g, '').trim();
-            return {
-              pharmacyName: String(p.pharmacyName || '').trim(),
-              price: cleanedP,
-              currency: String(p.currency || 'SAR').trim() || 'SAR',
-              url: sanitizeHttpUrl(p.url || ''),
-            };
-          })
-          .filter((p) => p.pharmacyName && p.price && Number(p.price) > 0)
-          .slice(0, 4);
-
-        const prod = parsed?.product;
-        const hasProduct =
-          prod && (prod.brandName?.trim() || prod.genericName?.trim() || prod.manufacturer?.trim());
-
-        const payload: SfdaPriceLookupPayload = {
-          status: isOfficial ? 'official_found' : 'not_found',
+        const result = await runComprehensivePriceLookup({
           barcode,
-          officialPrice: isOfficial ? numericOfficial.toFixed(2).replace(/\.00$/, '') : null,
-          currency: String(parsed?.officialCurrency || 'SAR').trim() || 'SAR',
-          message: isOfficial
-            ? 'تم التحقق من السعر الرسمي من الهيئة العامة للغذاء والدواء السعودية (SFDA).'
-            : 'السعر الرسمي غير متاح',
-          sourceName:
-            String(parsed?.officialSourceName || '').trim() ||
-            'الهيئة العامة للغذاء والدواء السعودية (SFDA)',
-          sourceUrl: parsedOfficialUrl,
-          updatedAt: String(parsed?.officialUpdatedAt || '').trim(),
-          lastCheckedAt: checkedAt,
-          registrationNumber: String(parsed?.registrationNumber || '').trim(),
-          product: hasProduct
-            ? {
-                brandName: String(prod?.brandName || '').trim(),
-                genericName: String(prod?.genericName || '').trim(),
-                activeIngredients: (prod?.activeIngredients || []).filter((i) => i?.name?.trim()),
-                strength: String(prod?.strength || '').trim(),
-                dosageForm: String(prod?.dosageForm || '').trim(),
-                packSize: String(prod?.packSize || '').trim(),
-                manufacturer: String(prod?.manufacturer || '').trim(),
-                countryOfOrigin: String(prod?.countryOfOrigin || '').trim(),
-              }
-            : null,
-          pharmacyPrices,
-          sources,
-        };
-
-        setCachedValue(sfdaPriceCache, cacheKey, payload);
-        return payload;
+          ean13,
+          brandName,
+          genericName,
+          strength,
+          dosageForm,
+          packSize,
+          manufacturer,
+          registrationNumber,
+          sourceMode,
+          includeCommercialComparison,
+        });
+        if (result.status !== 'error') {
+          setCachedValue(sfdaPriceCache, cacheKey, result);
+        }
+        return result;
       } catch (err) {
-        console.warn(
-          '[SFDA Price Lookup Warning]:',
-          err instanceof Error ? err.message.slice(0, 180) : String(err)
-        );
-        return emptyResult();
+        const msg = err instanceof Error ? err.message.slice(0, 180) : String(err);
+        console.warn('[SFDA Price Lookup Warning]:', msg);
+        return {
+          status: 'error',
+          priceType: 'none',
+          selectedSource: sourceMode,
+          barcode,
+          officialPrice: null,
+          recommendedPrice: null,
+          originalPrice: null,
+          discountPrice: null,
+          hasDiscount: false,
+          currency: 'SAR',
+          message: 'تعذر إتمام البحث عن السعر حالياً.',
+          failureReason: msg,
+          sourceName: 'الهيئة العامة للغذاء والدواء السعودية (SFDA)',
+          sourceUrl: 'https://www.sfda.gov.sa/en/drugs-list',
+          updatedAt: '',
+          lastCheckedAt: new Date().toISOString(),
+          registrationNumber,
+          matchedSpecs: null,
+          product: null,
+          pharmacyPrices: [],
+          checkedSources: [],
+          sources: [],
+        };
       } finally {
         inflightSfdaLookups.delete(cacheKey);
       }
@@ -1384,6 +1291,7 @@ async function enrichClinicalData(
     medlineSummary?: string;
     pubmedSources?: ExternalSourceRef[];
     enginePreference?: AiEnginePreference;
+    preferredModelId?: string | 'auto';
   }
 ): Promise<ClinicalEnrichment> {
   const ingSummary = activeIngredients
@@ -1494,8 +1402,8 @@ STRICT RULES:
 
 Output ONLY a single JSON object matching this schema:
 {
-  "genericName": "",
-  "excipients": "Arabic or English inactive ingredients list ONLY if present in source/packaging, else empty",
+  "genericName": "STRICT ENGLISH ONLY canonical generic name (e.g. Amoxicillin). NEVER include Arabic text",
+  "excipients": "Arabic inactive ingredients list ONLY if present in source/packaging, else empty",
   "dosage": "Arabic concise general dosage summary",
   "adultDose": "Arabic adult dose",
   "pediatricDose": "Arabic pediatric dose or not recommended / empty",
@@ -1606,6 +1514,8 @@ Output ONLY a single JSON object matching this schema:
         'You are a senior clinical pharmacology reference assistant. Output strictly valid JSON matching the requested schema without fabricating clinical facts.',
       userPrompt: prompt,
       enginePreference: options?.enginePreference,
+      taskComplexity: 'complex',
+      preferredModelId: options?.preferredModelId,
       geminiCaller: async (geminiClient, modelId) => {
         const response = await geminiClient.models.generateContent({
           model: modelId,
@@ -1613,7 +1523,7 @@ Output ONLY a single JSON object matching this schema:
           config: {
             thinkingConfig: {
               thinkingLevel:
-                modelId === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+                getCentralThinkingLevel(modelId, 'standard'),
             },
             responseMimeType: 'application/json',
           },
@@ -1739,9 +1649,14 @@ Output ONLY a single JSON object matching this schema:
       }
     : null;
 
-  return {
-    clinicalOrigin,
-    genericName: parsed?.genericName?.trim() || fdaMatch?.genericName || '',
+  const cleanGenericName = sanitizeEnglishIdentityField(
+    parsed?.genericName?.trim() || fdaMatch?.genericName || '',
+    fdaMatch?.genericName || drugNameQuery
+  );
+
+  // Auto-translate any remaining English/FDA fallback fields to specialist Clinical Arabic
+  // (genericName is strictly protected and NEVER sent to translation APIs)
+  const fieldsToTranslate: Record<string, string | undefined> = {
     excipients: parsed?.excipients?.trim() || fdaMatch?.inactiveIngredientsRaw || '',
     dosage: resolvedDosage,
     adultDose: parsed?.adultDose?.trim() || '',
@@ -1772,13 +1687,94 @@ Output ONLY a single JSON object matching this schema:
     hepaticImpairment: parsed?.hepaticImpairment?.trim() || '',
     overdose: fallbackVal(parsed?.overdose, fdaMatch?.overdosageRaw),
     monitoringParameters: parsed?.monitoringParameters?.trim() || '',
-    interactions,
-    categorySuggestion: catSug,
     suggestedAlternativesNote: parsed?.suggestedAlternativesNote?.trim() || '',
+    cat_matchedPath: catSug?.matchedCategoryPath || '',
+    cat_mainAr: catSug?.suggestedMainAr || '',
+    cat_subAr: catSug?.suggestedSubAr || '',
+    cat_nestedAr: catSug?.suggestedNestedAr || '',
+    cat_reason: catSug?.reason || '',
+  };
+
+  interactions.forEach((ix, idx) => {
+    fieldsToTranslate[`ix_desc_${idx}`] = ix.description;
+    if (ix.mechanism) fieldsToTranslate[`ix_mech_${idx}`] = ix.mechanism;
+    if (ix.effect) fieldsToTranslate[`ix_eff_${idx}`] = ix.effect;
+    if (ix.recommendation) fieldsToTranslate[`ix_rec_${idx}`] = ix.recommendation;
+  });
+
+  const trBatch = await autoTranslateDrugFieldsBatch({
+    fields: fieldsToTranslate,
+    protectedTerms: [
+      cleanGenericName,
+      fdaMatch?.brandName || '',
+      drugNameQuery,
+      ...activeIngredients.map((i) => i.name),
+    ],
+    shortMetadataKeys: ['administration', 'cat_mainAr', 'cat_subAr', 'cat_nestedAr'],
+  });
+  const tr = trBatch.translated;
+  const pickTr = (k: string) => tr[k] ?? fieldsToTranslate[k] ?? '';
+
+  const translatedCategorySuggestion = catSug
+    ? {
+        ...catSug,
+        matchedCategoryPath: pickTr('cat_matchedPath'),
+        suggestedMainAr: pickTr('cat_mainAr'),
+        suggestedSubAr: pickTr('cat_subAr'),
+        suggestedNestedAr: pickTr('cat_nestedAr'),
+        reason: pickTr('cat_reason'),
+      }
+    : null;
+
+  const translatedInteractions = interactions.map((ix, idx) => ({
+    ...ix,
+    description: tr[`ix_desc_${idx}`] ?? ix.description,
+    mechanism: ix.mechanism ? (tr[`ix_mech_${idx}`] ?? ix.mechanism) : undefined,
+    effect: ix.effect ? (tr[`ix_eff_${idx}`] ?? ix.effect) : undefined,
+    recommendation: ix.recommendation ? (tr[`ix_rec_${idx}`] ?? ix.recommendation) : undefined,
+  }));
+
+  return {
+    clinicalOrigin,
+    genericName: cleanGenericName,
+    excipients: pickTr('excipients'),
+    dosage: pickTr('dosage'),
+    adultDose: pickTr('adultDose'),
+    pediatricDose: pickTr('pediatricDose'),
+    weightBasedDose: pickTr('weightBasedDose'),
+    geriatricDose: pickTr('geriatricDose'),
+    renalDose: pickTr('renalDose'),
+    hepaticDose: pickTr('hepaticDose'),
+    dosingFrequency: pickTr('dosingFrequency'),
+    treatmentDuration: pickTr('treatmentDuration'),
+    maxDose: pickTr('maxDose'),
+    administration: pickTr('administration'),
+    administrationInstructions: pickTr('administrationInstructions'),
+    overdoseManagement: pickTr('overdoseManagement'),
+    mechanismOfAction: pickTr('mechanismOfAction'),
+    pharmacodynamics: pickTr('pharmacodynamics'),
+    pharmacokinetics: pickTr('pharmacokinetics'),
+    indications: pickTr('indications'),
+    contraindications: pickTr('contraindications'),
+    warningsAndPrecautions: pickTr('warningsAndPrecautions'),
+    sideEffects: pickTr('sideEffects'),
+    adverseReactions: pickTr('adverseReactions'),
+    pregnancy: pickTr('pregnancy'),
+    lactation: pickTr('lactation'),
+    pediatricUse: pickTr('pediatricUse'),
+    geriatricUse: pickTr('geriatricUse'),
+    renalImpairment: pickTr('renalImpairment'),
+    hepaticImpairment: pickTr('hepaticImpairment'),
+    overdose: pickTr('overdose'),
+    monitoringParameters: pickTr('monitoringParameters'),
+    interactions: translatedInteractions,
+    categorySuggestion: translatedCategorySuggestion,
+    suggestedAlternativesNote: pickTr('suggestedAlternativesNote'),
     englishSections,
     sources,
     fieldsNeedingReview: Array.from(reviewSet),
     aiMeta,
+    translationMeta: trBatch.meta,
   };
 }
 
@@ -1804,10 +1800,10 @@ function handleAiError(err: unknown, res: Response) {
     const isDaily = details.quotaScope === 'daily_exhausted';
     const limitNote = details.quotaLimit ? ` (الحد المجاني: ${details.quotaLimit} طلباً يومياً)` : '';
     const errorMsg = isDaily
-      ? `تم استنفاد الحصة المجانية المتاحة حالياً لجميع محركات الذكاء الاصطناعي المفعّلة (رمز 429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}${limitNote}). يمكنك تفعيل مزود مجاني إضافي (مثل Groq أو OpenRouter :free) في متغيرات الخادم دون أي تكلفة، أو المتابعة بالإدخال اليدوي الآن.`
+      ? `تم استنفاد الحصة المجانية المتاحة حالياً لمحرك Google Gemini (رمز 429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}${limitNote}). يمكنك المحاولة لاحقاً أو المتابعة بالإدخال اليدوي الآن.`
       : retrySec
-        ? `تم تجاوز حد الطلبات المؤقت للخطة المجانية (429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}). يمكنك إعادة المحاولة بعد ${retrySec} ثانية.`
-        : `تم تجاوز حد الطلبات المؤقت للخطة المجانية (429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}). يرجى الانتظار نحو دقيقة وإعادة المحاولة أو الإدخال يدوياً.`;
+        ? `تم تجاوز حد الطلبات المؤقت لـ Google Gemini (429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}). يمكنك إعادة المحاولة بعد ${retrySec} ثانية.`
+        : `تم تجاوز حد الطلبات المؤقت لـ Google Gemini (429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}). يرجى الانتظار نحو دقيقة وإعادة المحاولة أو الإدخال يدوياً.`;
 
     res.status(429).json({
       error: errorMsg,
@@ -1833,7 +1829,8 @@ function handleAiError(err: unknown, res: Response) {
   ) {
     console.warn('[Pharmacology AI Auth]:', sanitizedReason);
     res.status(503).json({
-      error: 'مفتاح مزود الذكاء الاصطناعي غير مفعّل أو غير صالح في إعدادات الخادم (Settings > Secrets). يمكنك التحقق من حالة المزودين في إعدادات المحركات المجانية أو المتابعة بالإدخال اليدوي.',
+      error: 'مفتاح GEMINI_API_KEY غير مفعّل أو غير صالح في إعدادات الخادم (Environment Variables). يمكنك التحقق من حالة Google Gemini أو المتابعة بالإدخال اليدوي.',
+      httpStatus: details.httpCode || 403,
       code: 'API_KEY_INVALID',
       reason: sanitizedReason,
     });
@@ -1842,8 +1839,9 @@ function handleAiError(err: unknown, res: Response) {
   console.error('[Pharmacology AI Error]:', sanitizedReason);
   if (sanitizedReason.includes('404') || lower.includes('not_found')) {
     res.status(502).json({
-      error: 'نموذج الذكاء الاصطناعي المحدد غير متاح حالياً. يرجى تحديث الإعدادات أو المحاولة لاحقاً.',
-      code: 'MODEL_NOT_FOUND',
+      error: `نموذج الذكاء الاصطناعي (${PRIMARY_MODEL_ID}) غير متاح حالياً أو غير مدعوم للمفتاح المستخدم.`,
+      code: 'GEMINI_MODEL_NOT_FOUND',
+      httpStatus: 404,
       reason: sanitizedReason,
     });
     return;
@@ -1958,10 +1956,32 @@ function gzipMiddleware(req: Request, res: Response, next: () => void): void {
     flushPendingWriteHead();
 
     gzipStream = zlib.createGzip({ level: 6 });
+    let waitingForSocketDrain = false;
+    let gzipPausedForSocket = false;
     gzipStream.on('data', (compressedChunk: Buffer) => {
-      origWrite(compressedChunk);
+      if (!origWrite(compressedChunk)) {
+        waitingForSocketDrain = true;
+        if (!gzipPausedForSocket && gzipStream) {
+          gzipPausedForSocket = true;
+          gzipStream.pause();
+        }
+      }
     });
+    gzipStream.on('drain', () => {
+      if (!waitingForSocketDrain) {
+        res.emit('drain');
+      }
+    });
+    const onSocketDrain = () => {
+      waitingForSocketDrain = false;
+      if (gzipPausedForSocket && gzipStream) {
+        gzipPausedForSocket = false;
+        gzipStream.resume();
+      }
+    };
+    res.on('drain', onSocketDrain);
     gzipStream.on('end', () => {
+      res.removeListener('drain', onSocketDrain);
       const cb = endedCb;
       endedCb = null;
       if (cb) {
@@ -1971,6 +1991,7 @@ function gzipMiddleware(req: Request, res: Response, next: () => void): void {
       }
     });
     gzipStream.on('error', () => {
+      res.removeListener('drain', onSocketDrain);
       gzipStream = null;
       const cb = endedCb;
       endedCb = null;
@@ -2100,10 +2121,16 @@ function gzipMiddleware(req: Request, res: Response, next: () => void): void {
   next();
 }
 
-async function startServer() {
+export function createApiApp(options: { enableCompression?: boolean } = {}): Express {
   const app = express();
-  app.use(gzipMiddleware);
+  if (options.enableCompression !== false) {
+    app.use(gzipMiddleware);
+  }
   app.use(express.json({ limit: '25mb' }));
+  app.use('/api', (_req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    next();
+  });
 
   app.get('/api/health', async (_req: Request, res: Response) => {
     const snapshot = await getFreeAiRouterSnapshot(false);
@@ -2125,11 +2152,13 @@ async function startServer() {
     const body = req.body as {
       routingStrategy?: RoutingStrategy;
       preferredProvider?: FreeProviderId | 'auto';
+      preferredModelId?: string | 'auto';
       defaultEnginePreference?: AiEnginePreference;
     };
     setRoutingPreferences({
       routingStrategy: body?.routingStrategy,
       preferredProvider: body?.preferredProvider,
+      preferredModelId: body?.preferredModelId,
       defaultEnginePreference: body?.defaultEnginePreference,
     });
     const snapshot = await getFreeAiRouterSnapshot(false);
@@ -2138,22 +2167,14 @@ async function startServer() {
 
   app.post('/api/ai/providers/test', async (req: Request, res: Response) => {
     const body = req.body as { providerId?: FreeProviderId };
-    const allowed: FreeProviderId[] = [
-      'gemini',
-      'openai',
-      'groq',
-      'openrouter',
-      'cerebras',
-      'huggingface',
-    ];
-    if (!body?.providerId || !allowed.includes(body.providerId)) {
+    if (body?.providerId && body.providerId !== 'gemini') {
       res.status(400).json({
-        error: 'معرف مزود الذكاء الاصطناعي غير صالح.',
+        error: 'المزود الوحيد المعتمد في التطبيق هو Google Gemini عبر خادم التطبيق الآمن.',
         code: 'INVALID_PROVIDER_ID',
       });
       return;
     }
-    const result = await testSingleFreeProvider(body.providerId);
+    const result = await testSingleFreeProvider('gemini');
     const snapshot = await getFreeAiRouterSnapshot(false);
     res.json({ ...result, snapshot });
   });
@@ -2175,8 +2196,10 @@ async function startServer() {
       includeClinicalLookup?: boolean;
       existingCategories?: ExistingCategoryOption[];
       enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
     };
     const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
 
     const images = Array.isArray(body?.images) ? body.images : [];
     if (images.length === 0 || images.length > MAX_IMAGES) {
@@ -2253,6 +2276,7 @@ STRICT ACCURACY & SAFETY RULES:
 7. If an internal patient leaflet or detailed back carton is among the photos, capture readable printed dosage hints in "leafletDosageHint", indications in "leafletIndicationsHint", and warnings in "leafletWarningsHint".
 8. For each input image index (0..N-1), classify its angle in "detectedImageCategories" using: "carton_front", "carton_back", "side_right", "side_left", "blister", "tablet", "bottle", "leaflet", "barcode_image", or "other".
 9. Put readable storage instructions or additional package notes in "packageNotes", and partially obscured fields in "uncertainFields".
+10. LANGUAGE & IDENTITY RULE: Keep "brandName" and "genericName" strictly in their original ENGLISH/Latin spelling (NEVER translate them to Arabic). Translate "dosageForm", "packSize", "administration", "countryOfOrigin", "excipients", "fullComposition", and "packageNotes" into clear Arabic.
 
 Output ONLY a valid JSON object matching this exact structure (use "" for unknown strings and [] for unknown arrays):
 {
@@ -2262,23 +2286,23 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
   "confidence": "high|medium|low",
   "confidenceScore": 85,
   "confidenceReason": "",
-  "brandName": "",
-  "genericName": "",
-  "activeIngredients": [{ "name": "", "strength": "", "unit": "", "percentage": "" }],
-  "fullComposition": "",
-  "excipients": "",
-  "packSize": "",
+  "brandName": "STRICT ENGLISH ONLY trade name as printed",
+  "genericName": "STRICT ENGLISH ONLY generic/scientific name",
+  "activeIngredients": [{ "name": "English active ingredient", "strength": "", "unit": "", "percentage": "" }],
+  "fullComposition": "Arabic composition summary",
+  "excipients": "Arabic excipients list",
+  "packSize": "Arabic pack size",
   "strength": "",
-  "dosageForm": "",
-  "administration": "",
+  "dosageForm": "Arabic dosage form",
+  "administration": "Arabic route",
   "manufacturer": "",
   "marketingCompany": "",
-  "countryOfOrigin": "",
+  "countryOfOrigin": "Arabic country name",
   "registrationNumber": "",
   "barcode": "",
   "price": "",
   "currency": "",
-  "packageNotes": "",
+  "packageNotes": "Arabic storage/package notes",
   "leafletDosageHint": "",
   "leafletIndicationsHint": "",
   "leafletWarningsHint": "",
@@ -2304,6 +2328,8 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
       .update(String(body.includeClinicalLookup !== false))
       .update('|eng:')
       .update(enginePreference)
+      .update('|mdl:')
+      .update(preferredModelId || 'auto')
       .update('|cats:')
       .update(existingCategories.map((c) => `${c.id}:${c.pathAr || c.nameAr || ''}`).join(','));
     const cacheKey = hash.digest('hex');
@@ -2324,6 +2350,8 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
               'You are a pharmaceutical packaging & leaflet OCR specialist. Return ONLY strict valid JSON without fabricating unreadable text.',
             userPrompt: visionPrompt,
             enginePreference,
+            taskComplexity: 'standard',
+            preferredModelId,
             geminiCaller: async (geminiClient, modelId) => {
               const visionResponse = await geminiClient.models.generateContent({
                 model: modelId,
@@ -2331,7 +2359,7 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
                 config: {
                   thinkingConfig: {
                     thinkingLevel:
-                      modelId === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+                      getCentralThinkingLevel(modelId, 'standard'),
                   },
                   responseMimeType: 'application/json',
                   responseSchema: {
@@ -2547,6 +2575,7 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
                   medlineSummary: medlineSettled.status === 'fulfilled' ? medlineSettled.value.summary : '',
                   pubmedSources: pubmedSettled.status === 'fulfilled' ? pubmedSettled.value : [],
                   enginePreference,
+                  preferredModelId,
                 }
               );
               if (sfdaPriceMeta?.sources?.length) {
@@ -2590,6 +2619,37 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
             }
           }
 
+          // Preserve strict English-only brandName and genericName; auto-translate packaging descriptors to Arabic
+          packaging.brandName = sanitizeEnglishIdentityField(packaging.brandName, packaging.brandName);
+          packaging.genericName = sanitizeEnglishIdentityField(
+            packaging.genericName || clinical?.genericName || '',
+            clinical?.genericName || ''
+          );
+          const pkgTrBatch = await autoTranslateDrugFieldsBatch({
+            fields: {
+              dosageForm: packaging.dosageForm,
+              packSize: packaging.packSize,
+              administration: packaging.administration || clinical?.administration || '',
+              countryOfOrigin: packaging.countryOfOrigin,
+              excipients: packaging.excipients,
+              fullComposition: packaging.fullComposition,
+              packageNotes: packaging.packageNotes,
+            },
+            protectedTerms: [
+              packaging.brandName,
+              packaging.genericName,
+              ...(packaging.activeIngredients || []).map((i) => i.name),
+            ],
+            shortMetadataKeys: ['dosageForm', 'packSize', 'administration', 'countryOfOrigin'],
+          });
+          if (pkgTrBatch.translated.dosageForm) packaging.dosageForm = pkgTrBatch.translated.dosageForm;
+          if (pkgTrBatch.translated.packSize) packaging.packSize = pkgTrBatch.translated.packSize;
+          if (pkgTrBatch.translated.administration) packaging.administration = pkgTrBatch.translated.administration;
+          if (pkgTrBatch.translated.countryOfOrigin) packaging.countryOfOrigin = pkgTrBatch.translated.countryOfOrigin;
+          if (pkgTrBatch.translated.excipients) packaging.excipients = pkgTrBatch.translated.excipients;
+          if (pkgTrBatch.translated.fullComposition) packaging.fullComposition = pkgTrBatch.translated.fullComposition;
+          if (pkgTrBatch.translated.packageNotes) packaging.packageNotes = pkgTrBatch.translated.packageNotes;
+
           return {
             status: 'ok',
             packaging,
@@ -2598,6 +2658,7 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
             suggestedImages,
             aiProviderMeta: clinical?.aiMeta || visionMeta,
             visionProviderMeta: visionMeta,
+            translationMeta: clinical?.translationMeta || pkgTrBatch.meta,
           };
         })();
 
@@ -2633,8 +2694,10 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
       ean13Equivalent?: string;
       existingCategories?: ExistingCategoryOption[];
       enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
     };
     const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
 
     const existingCategories = Array.isArray(body?.existingCategories)
       ? body.existingCategories.slice(0, 100)
@@ -2656,7 +2719,7 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
     }
 
     const ai = getAiClient();
-    const barcodeCacheKey = `${primaryCode}|${ean13}|${existingCategories.length}|${enginePreference}`;
+    const barcodeCacheKey = `${primaryCode}|${ean13}|${existingCategories.length}|${enginePreference}|${preferredModelId || 'auto'}`;
     const cachedBarcode = getCachedValue(barcodeAnalysisCache, barcodeCacheKey);
     if (cachedBarcode) {
       res.json(cachedBarcode);
@@ -2686,6 +2749,7 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
                 existingCategories,
                 dosageFormHint: fdaMatch.dosageForm,
                 enginePreference,
+                preferredModelId,
               }),
               fetchDailyMedMedia(fdaMatch.setId || nameQ, {
                 isSetId: Boolean(fdaMatch.setId),
@@ -2695,6 +2759,23 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
 
             const clinical = clinSettled.status === 'fulfilled' ? clinSettled.value : null;
             const suggestedImages = dmSettled.status === 'fulfilled' ? dmSettled.value.images : [];
+            const engBrand = sanitizeEnglishIdentityField(
+              fdaMatch.brandName || sfdaPriceMeta?.product?.brandName || '',
+              fdaMatch.brandName || sfdaPriceMeta?.product?.brandName || ''
+            );
+            const engGeneric = sanitizeEnglishIdentityField(
+              fdaMatch.genericName || sfdaPriceMeta?.product?.genericName || clinical?.genericName || '',
+              fdaMatch.genericName || ''
+            );
+            const prodTr = await autoTranslateDrugFieldsBatch({
+              fields: {
+                dosageForm: fdaMatch.dosageForm || sfdaPriceMeta?.product?.dosageForm || '',
+                administration: clinical?.administration || fdaMatch.route || '',
+                countryOfOrigin: sfdaPriceMeta?.product?.countryOfOrigin || '',
+              },
+              protectedTerms: [engBrand, engGeneric],
+              shortMetadataKeys: ['dosageForm', 'administration', 'countryOfOrigin'],
+            });
 
             return {
               status: 'identified',
@@ -2702,14 +2783,14 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
               confidenceScore: 95,
               confidenceReason: 'تم التعرف على الباركود مباشرة من قاعدة بيانات FDA / DailyMed الرسمية.',
               product: {
-                brandName: fdaMatch.brandName || sfdaPriceMeta?.product?.brandName || '',
-                genericName: fdaMatch.genericName || sfdaPriceMeta?.product?.genericName || '',
+                brandName: engBrand,
+                genericName: engGeneric,
                 activeIngredients: fdaMatch.activeIngredients,
                 strength: sfdaPriceMeta?.product?.strength || '',
-                dosageForm: fdaMatch.dosageForm || sfdaPriceMeta?.product?.dosageForm || '',
-                administration: fdaMatch.route,
+                dosageForm: prodTr.translated.dosageForm || fdaMatch.dosageForm || sfdaPriceMeta?.product?.dosageForm || '',
+                administration: prodTr.translated.administration || clinical?.administration || fdaMatch.route,
                 manufacturer: fdaMatch.manufacturer || sfdaPriceMeta?.product?.manufacturer || '',
-                countryOfOrigin: sfdaPriceMeta?.product?.countryOfOrigin || '',
+                countryOfOrigin: prodTr.translated.countryOfOrigin || sfdaPriceMeta?.product?.countryOfOrigin || '',
                 registrationNumber: sfdaPriceMeta?.registrationNumber || '',
                 price: sfdaPriceMeta?.officialPrice || '',
                 currency: sfdaPriceMeta?.currency || 'SAR',
@@ -2719,6 +2800,7 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
               sfdaPriceMeta,
               suggestedImages,
               aiProviderMeta: clinical?.aiMeta || null,
+              translationMeta: clinical?.translationMeta || prodTr.meta,
               sources: [
                 ...(clinical?.sources || [
                   {
@@ -2767,6 +2849,21 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
                 })
               : null;
             const suggestedImages = dmSettled.status === 'fulfilled' ? dmSettled.value.images : [];
+            const engBrand = sanitizeEnglishIdentityField(p.brandName, p.brandName);
+            const engGeneric = sanitizeEnglishIdentityField(
+              p.genericName || clinical?.genericName || '',
+              clinical?.genericName || ''
+            );
+            const prodTr = await autoTranslateDrugFieldsBatch({
+              fields: {
+                dosageForm: p.dosageForm,
+                packSize: p.packSize,
+                administration: clinical?.administration || '',
+                countryOfOrigin: p.countryOfOrigin,
+              },
+              protectedTerms: [engBrand, engGeneric],
+              shortMetadataKeys: ['dosageForm', 'packSize', 'administration', 'countryOfOrigin'],
+            });
             return {
               status: 'identified',
               confidence: sfdaPriceMeta.officialPrice ? 'high' : 'medium',
@@ -2776,15 +2873,15 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
                   ? 'تم التعرف على الباركود والسعر الرسمي من سجلات الهيئة العامة للغذاء والدواء السعودية (SFDA).'
                   : 'تم التعرف المبدئي على المنتج عبر الباركود والبحث المرجعي.',
               product: {
-                brandName: p.brandName,
-                genericName: p.genericName || clinical?.genericName || '',
+                brandName: engBrand,
+                genericName: engGeneric,
                 activeIngredients: p.activeIngredients || [],
                 strength: p.strength,
-                dosageForm: p.dosageForm,
-                packSize: p.packSize,
-                administration: clinical?.administration || '',
+                dosageForm: prodTr.translated.dosageForm || p.dosageForm,
+                packSize: prodTr.translated.packSize || p.packSize,
+                administration: prodTr.translated.administration || clinical?.administration || '',
                 manufacturer: p.manufacturer,
-                countryOfOrigin: p.countryOfOrigin,
+                countryOfOrigin: prodTr.translated.countryOfOrigin || p.countryOfOrigin,
                 registrationNumber: sfdaPriceMeta.registrationNumber,
                 price: sfdaPriceMeta.officialPrice || '',
                 currency: sfdaPriceMeta.currency || 'SAR',
@@ -2794,6 +2891,7 @@ Output ONLY a valid JSON object matching this exact structure (use "" for unknow
               sfdaPriceMeta,
               suggestedImages,
               aiProviderMeta: clinical?.aiMeta || null,
+              translationMeta: clinical?.translationMeta || prodTr.meta,
               sources: [...(sfdaPriceMeta.sources || []), ...(clinical?.sources || [])],
               fieldsNeedingReview: Array.from(
                 new Set([
@@ -2875,7 +2973,7 @@ Output ONLY a single JSON object:
                       tools: [{ googleSearch: {} }],
                       thinkingConfig: {
                         thinkingLevel:
-                          modelId === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+                          getCentralThinkingLevel(modelId, 'standard'),
                       },
                     },
                   }),
@@ -2918,26 +3016,8 @@ Output ONLY a single JSON object:
                 'You are a strict pharmaceutical barcode verifier. Return found:false if the exact barcode digits are not reliably known; never fabricate.',
               userPrompt: barcodePrompt,
               enginePreference,
-              geminiCaller:
-                enginePreference === 'combined'
-                  ? async (geminiClient, modelId) => {
-                      const lookupResponse = await geminiClient.models.generateContent({
-                        model: modelId,
-                        contents: barcodePrompt,
-                        config: {
-                          tools: [{ googleSearch: {} }],
-                          thinkingConfig: {
-                            thinkingLevel:
-                              modelId === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
-                          },
-                        },
-                      });
-                      const chunks =
-                        lookupResponse.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-                      groundingChunksAll.push(...chunks);
-                      return lookupResponse.text;
-                    }
-                  : undefined,
+              taskComplexity: 'standard',
+              preferredModelId,
               timeoutMs: 24_000,
             });
             parsed = routedBarcode.data;
@@ -3017,6 +3097,7 @@ Output ONLY a single JSON object:
                   existingCategories,
                   dosageFormHint: parsed.dosageForm || '',
                   enginePreference,
+                  preferredModelId,
                 }
               );
             } catch (clinErr) {
@@ -3035,6 +3116,21 @@ Output ONLY a single JSON object:
             }
           }
 
+          const engBrandAi = sanitizeEnglishIdentityField(parsed.brandName, parsed.brandName || '');
+          const engGenericAi = sanitizeEnglishIdentityField(
+            parsed.genericName?.trim() || clinical?.genericName || '',
+            clinical?.genericName || ''
+          );
+          const aiBarcodeTr = await autoTranslateDrugFieldsBatch({
+            fields: {
+              dosageForm: parsed.dosageForm?.trim() || '',
+              administration: parsed.administration?.trim() || clinical?.administration || '',
+              countryOfOrigin: parsed.countryOfOrigin?.trim() || '',
+            },
+            protectedTerms: [engBrandAi, engGenericAi],
+            shortMetadataKeys: ['dosageForm', 'administration', 'countryOfOrigin'],
+          });
+
           return {
             status: 'identified',
             confidence: parsed.confidence || 'medium',
@@ -3042,14 +3138,14 @@ Output ONLY a single JSON object:
             confidenceReason:
               parsed.confidenceReason?.trim() || 'تم التعرف المبدئي عبر البحث المرجعي للباركود.',
             product: {
-              brandName: parsed.brandName?.trim() || '',
-              genericName: parsed.genericName?.trim() || clinical?.genericName || '',
+              brandName: engBrandAi,
+              genericName: engGenericAi,
               activeIngredients: (parsed.activeIngredients || []).filter((i) => i.name?.trim()),
               strength: parsed.strength?.trim() || '',
-              dosageForm: parsed.dosageForm?.trim() || '',
-              administration: parsed.administration?.trim() || '',
+              dosageForm: aiBarcodeTr.translated.dosageForm || parsed.dosageForm?.trim() || '',
+              administration: aiBarcodeTr.translated.administration || parsed.administration?.trim() || clinical?.administration || '',
               manufacturer: parsed.manufacturer?.trim() || '',
-              countryOfOrigin: parsed.countryOfOrigin?.trim() || '',
+              countryOfOrigin: aiBarcodeTr.translated.countryOfOrigin || parsed.countryOfOrigin?.trim() || '',
               registrationNumber: finalSfdaMeta?.registrationNumber || '',
               price: finalSfdaMeta?.officialPrice || '',
               currency: finalSfdaMeta?.currency || 'SAR',
@@ -3059,6 +3155,7 @@ Output ONLY a single JSON object:
             sfdaPriceMeta: finalSfdaMeta,
             suggestedImages,
             aiProviderMeta: clinical?.aiMeta || barcodeLookupMeta,
+            translationMeta: clinical?.translationMeta || aiBarcodeTr.meta,
             sources: combinedSources,
             fieldsNeedingReview: Array.from(
               new Set([
@@ -3185,6 +3282,7 @@ Output ONLY JSON:
         images: [{ mimeType: normalizedMime, dataBase64: cleanBase64 }],
         systemPrompt: 'Return ONLY normalized bounding coordinates in strict JSON.',
         userPrompt: prompt,
+        taskComplexity: 'fast',
         geminiCaller: async (geminiClient, modelId) => {
           const response = await geminiClient.models.generateContent({
             model: modelId,
@@ -3197,7 +3295,7 @@ Output ONLY JSON:
             config: {
               thinkingConfig: {
                 thinkingLevel:
-                  modelId === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+                  getCentralThinkingLevel(modelId, 'standard'),
               },
               responseMimeType: 'application/json',
               responseSchema: {
@@ -3292,7 +3390,7 @@ Output ONLY JSON:
     }
   });
 
-  // Standalone SFDA official price & registry lookup (works even for unregistered drugs)
+  // Standalone multi-source price & SFDA registry lookup
   app.post('/api/sfda/price-lookup', async (req: Request, res: Response) => {
     const body = req.body as {
       barcode?: string;
@@ -3301,7 +3399,13 @@ Output ONLY JSON:
       genericName?: string;
       strength?: string;
       dosageForm?: string;
+      packSize?: string;
       manufacturer?: string;
+      registrationNumber?: string;
+      source?: PriceSearchSourceId;
+      sourceMode?: PriceSearchSourceId;
+      includeCommercialComparison?: boolean;
+      forceRefresh?: boolean;
     };
 
     const barcode = typeof body?.barcode === 'string' ? body.barcode.trim().slice(0, 128) : '';
@@ -3311,12 +3415,18 @@ Output ONLY JSON:
       typeof body?.genericName === 'string' ? body.genericName.trim().slice(0, 120) : '';
     const strength = typeof body?.strength === 'string' ? body.strength.trim().slice(0, 60) : '';
     const dosageForm = typeof body?.dosageForm === 'string' ? body.dosageForm.trim().slice(0, 60) : '';
+    const packSize = typeof body?.packSize === 'string' ? body.packSize.trim().slice(0, 80) : '';
     const manufacturer =
       typeof body?.manufacturer === 'string' ? body.manufacturer.trim().slice(0, 100) : '';
+    const registrationNumber =
+      typeof body?.registrationNumber === 'string'
+        ? body.registrationNumber.trim().slice(0, 80)
+        : '';
+    const sourceMode = normalizePriceSearchSourceId(body?.sourceMode ?? body?.source);
 
-    if (!barcode && !brandName && !genericName) {
+    if (!barcode && !brandName && !genericName && !registrationNumber) {
       res.status(400).json({
-        error: 'يرجى إدخال الباركود أو اسم الدواء للبحث عن السعر الرسمي في SFDA.',
+        error: 'يرجى إدخال الاسم التجاري أو العلمي أو رقم التسجيل أو الباركود للبحث عن السعر.',
         code: 'MISSING_QUERY',
       });
       return;
@@ -3331,7 +3441,12 @@ Output ONLY JSON:
           genericName,
           strength,
           dosageForm,
+          packSize,
           manufacturer,
+          registrationNumber,
+          sourceMode,
+          includeCommercialComparison: body?.includeCommercialComparison !== false,
+          forceRefresh: Boolean(body?.forceRefresh),
         }),
         barcode
           ? queryOpenFdaByBarcode(barcode).then((m) => m || (ean13 ? queryOpenFdaByBarcode(ean13) : null))
@@ -3384,8 +3499,10 @@ Output ONLY JSON:
       missingFields?: string[];
       existingCategories?: ExistingCategoryOption[];
       enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
     };
     const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
 
     const brandName = (body?.brandName || '').trim().slice(0, 120);
     const genericName = (body?.genericName || '').trim().slice(0, 120);
@@ -3449,22 +3566,312 @@ Output ONLY JSON:
           medlineSummary: medline.summary,
           pubmedSources: pubmed,
           enginePreference,
+          preferredModelId,
         }
       );
 
+      const engRetryBrand = sanitizeEnglishIdentityField(
+        sfdaMeta?.product?.brandName || fdaMatch?.brandName || '',
+        sfdaMeta?.product?.brandName || fdaMatch?.brandName || ''
+      );
+      const engRetryGeneric = sanitizeEnglishIdentityField(
+        clinical.genericName || sfdaMeta?.product?.genericName || fdaMatch?.genericName || '',
+        fdaMatch?.genericName || queryName
+      );
+      const retryProdTr = await autoTranslateDrugFieldsBatch({
+        fields: {
+          countryOfOrigin: sfdaMeta?.product?.countryOfOrigin || '',
+          packSize: sfdaMeta?.product?.packSize || '',
+        },
+        protectedTerms: [engRetryBrand, engRetryGeneric],
+        shortMetadataKeys: ['countryOfOrigin', 'packSize'],
+      });
+
       res.json({
         status: 'ok',
-        brandName: sfdaMeta?.product?.brandName || fdaMatch?.brandName || '',
-        genericName: clinical.genericName || sfdaMeta?.product?.genericName || fdaMatch?.genericName || '',
+        brandName: engRetryBrand,
+        genericName: engRetryGeneric,
         manufacturer: sfdaMeta?.product?.manufacturer || fdaMatch?.manufacturer || '',
-        countryOfOrigin: sfdaMeta?.product?.countryOfOrigin || '',
-        packSize: sfdaMeta?.product?.packSize || '',
+        countryOfOrigin: retryProdTr.translated.countryOfOrigin || sfdaMeta?.product?.countryOfOrigin || '',
+        packSize: retryProdTr.translated.packSize || sfdaMeta?.product?.packSize || '',
         registrationNumber: sfdaMeta?.registrationNumber || '',
         sfdaPriceMeta: sfdaMeta,
         clinical,
         aiProviderMeta: clinical.aiMeta || null,
+        translationMeta: clinical.translationMeta || retryProdTr.meta,
         sources: [...clinical.sources, ...(sfdaMeta?.sources || [])],
       });
+    } catch (err) {
+      handleAiError(err, res);
+    }
+  });
+
+  // Analyze uploaded PDF or Image(s) -> structured categories & drugs for preview approval
+  app.post('/api/ai/analyze-document', async (req: Request, res: Response) => {
+    const body = req.body as {
+      extractedText?: string;
+      pageImages?: Array<{ mimeType?: string; dataBase64?: string; label?: string }>;
+      fileName?: string;
+      existingCategories?: ImportExistingCategoryInput[];
+      enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
+    };
+    const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
+    const extractedText = typeof body?.extractedText === 'string' ? body.extractedText : '';
+    const pageImages: DocumentPageImageInput[] = Array.isArray(body?.pageImages)
+      ? body.pageImages
+          .filter((im) => im && typeof im.dataBase64 === 'string' && im.dataBase64.length > 20)
+          .slice(0, 6)
+          .map((im, i) => ({
+            mimeType: typeof im.mimeType === 'string' && im.mimeType.startsWith('image/') ? im.mimeType : 'image/jpeg',
+            dataBase64: im.dataBase64!,
+            label: typeof im.label === 'string' ? im.label : `page-${i + 1}`,
+          }))
+      : [];
+    const existingCategories = Array.isArray(body?.existingCategories)
+      ? body.existingCategories.slice(0, 120)
+      : [];
+    const fileName = typeof body?.fileName === 'string' ? body.fileName.trim().slice(0, 140) : 'document';
+
+    if (!extractedText.trim() && pageImages.length === 0) {
+      res.status(400).json({
+        error: 'يرجى رفع ملف PDF أو صورة صالحة للتحليل.',
+        code: 'EMPTY_DOCUMENT',
+      });
+      return;
+    }
+
+    try {
+      const result = await analyzeDocumentOrPaste({
+        sourceKind: 'document',
+        fileName,
+        rawText: extractedText,
+        images: pageImages,
+        existingCategories,
+        enginePreference,
+        preferredModelId,
+      });
+      res.json(result);
+    } catch (err) {
+      handleAiError(err, res);
+    }
+  });
+
+  // Parse long unstructured pasted pharmacology text -> structured categories & drugs
+  app.post('/api/ai/parse-pasted-content', async (req: Request, res: Response) => {
+    const body = req.body as {
+      rawText?: string;
+      existingCategories?: ImportExistingCategoryInput[];
+      enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
+    };
+    const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
+    const rawText = typeof body?.rawText === 'string' ? body.rawText.trim() : '';
+    const existingCategories = Array.isArray(body?.existingCategories)
+      ? body.existingCategories.slice(0, 120)
+      : [];
+
+    if (rawText.length < 10) {
+      res.status(400).json({
+        error: 'يرجى لصق نص دوائي أو صيدلاني كافٍ (10 أحرف على الأقل) ليتم تحليله.',
+        code: 'EMPTY_PASTE',
+      });
+      return;
+    }
+
+    try {
+      const result = await analyzeDocumentOrPaste({
+        sourceKind: 'paste',
+        rawText,
+        existingCategories,
+        enginePreference,
+        preferredModelId,
+      });
+      res.json(result);
+    } catch (err) {
+      handleAiError(err, res);
+    }
+  });
+
+  // Analyze educational text, book page photos, or PDFs for the standalone General Pharmacology Encyclopedia
+  app.post('/api/ai/analyze-general-pharmacology', async (req: Request, res: Response) => {
+    const body = req.body as {
+      fileName?: string;
+      rawText?: string;
+      images?: Array<{ mimeType?: string; dataBase64?: string; label?: string }>;
+      existingSections?: GpExistingSectionRef[];
+      existingTopics?: GpExistingTopicRef[];
+      targetSectionId?: string | null;
+      targetTopicId?: string | null;
+      enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
+    };
+    const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
+    const rawText = typeof body?.rawText === 'string' ? body.rawText : '';
+    const images: DocumentPageImageInput[] = Array.isArray(body?.images)
+      ? body.images
+          .filter((im) => im && typeof im.dataBase64 === 'string' && im.dataBase64.length > 20)
+          .slice(0, 6)
+          .map((im, i) => ({
+            mimeType:
+              typeof im.mimeType === 'string' && im.mimeType.startsWith('image/')
+                ? im.mimeType
+                : 'image/jpeg',
+            dataBase64: im.dataBase64!,
+            label: typeof im.label === 'string' ? im.label : `page-${i + 1}`,
+          }))
+      : [];
+    const existingSections = Array.isArray(body?.existingSections)
+      ? body.existingSections.slice(0, 80)
+      : [];
+    const existingTopics = Array.isArray(body?.existingTopics)
+      ? body.existingTopics.slice(0, 200)
+      : [];
+    const fileName =
+      typeof body?.fileName === 'string' ? body.fileName.trim().slice(0, 140) : 'document';
+
+    if (!rawText.trim() && images.length === 0) {
+      res.status(400).json({
+        error: 'يرجى لصق نص تعليمي أو رفع صورة/PDF صالح لتحليل محتوى المقدمة.',
+        code: 'EMPTY_GP_SOURCE',
+      });
+      return;
+    }
+
+    try {
+      const result = await analyzeGeneralPharmacologySource({
+        fileName,
+        rawText,
+        images,
+        existingSections,
+        existingTopics,
+        targetSectionId: typeof body?.targetSectionId === 'string' ? body.targetSectionId : null,
+        targetTopicId: typeof body?.targetTopicId === 'string' ? body.targetTopicId : null,
+        enginePreference,
+        preferredModelId,
+      });
+      res.json(result);
+    } catch (err) {
+      handleAiError(err, res);
+    }
+  });
+
+  // Complete ONLY missing fields on an existing/draft drug with verified external sources & strict identity matching
+  app.post('/api/ai/complete-drug-profile', async (req: Request, res: Response) => {
+    const body = req.body as {
+      drug?: {
+        brandName?: string;
+        genericName?: string;
+        ingredients?: ExtractedIngredient[];
+        dosageForm?: string;
+        strength?: string;
+        packSize?: string;
+        manufacturer?: string;
+        barcode?: string;
+      };
+      missingFields?: string[];
+      existingCategories?: ImportExistingCategoryInput[];
+      enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
+    };
+    const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
+    const drug = body?.drug || {};
+    const brandName = (drug.brandName || '').trim().slice(0, 200);
+    const genericName = (drug.genericName || '').trim().slice(0, 200);
+    const ingredients = Array.isArray(drug.ingredients) ? drug.ingredients.slice(0, 10) : [];
+    const dosageForm = (drug.dosageForm || '').trim().slice(0, 80);
+    const strength = (drug.strength || '').trim().slice(0, 80);
+    const manufacturer = (drug.manufacturer || '').trim().slice(0, 120);
+    const barcode = (drug.barcode || '').trim().slice(0, 128);
+    const missingFields = Array.isArray(body?.missingFields) ? body.missingFields.slice(0, 50) : [];
+    const existingCategories = Array.isArray(body?.existingCategories)
+      ? body.existingCategories.slice(0, 120)
+      : [];
+
+    const queryName = genericName || ingredients[0]?.name?.trim() || brandName;
+    if (!queryName && !barcode) {
+      res.status(400).json({
+        error: 'مطلوب الاسم العلمي أو التجاري أو الباركود لإكمال الحقول الناقصة بدقة.',
+        code: 'MISSING_IDENTITY',
+      });
+      return;
+    }
+    if (missingFields.length === 0) {
+      res.json({
+        status: 'ok',
+        identitySummaryAr: queryName || barcode,
+        identityConfirmed: true,
+        suggestions: [],
+        sources: [],
+        aiProviderMeta: null,
+        checkedMissingCount: 0,
+        warnings: [],
+      });
+      return;
+    }
+
+    const ai = getAiClient();
+    const needsSfda = missingFields.some((f) =>
+      ['price', 'registrationNumber', 'manufacturer', 'countryOfOrigin', 'packSize'].includes(f)
+    );
+    try {
+      const [fdaRes, sfdaRes, medlineRes, pubmedRes] = await Promise.allSettled([
+        Promise.all([
+          barcode ? queryOpenFdaByBarcode(barcode) : Promise.resolve(null),
+          ingredients.length >= 2
+            ? queryOpenFdaByIngredients(ingredients, dosageForm)
+            : Promise.resolve(null),
+          queryName ? queryOpenFdaByName(queryName, dosageForm) : Promise.resolve(null),
+        ]).then((list) => list.find(Boolean) || null),
+        needsSfda
+          ? lookupSfdaOfficialPrice({
+              barcode,
+              brandName,
+              genericName: queryName,
+              strength,
+              dosageForm,
+              manufacturer,
+            })
+          : Promise.resolve(null),
+        queryName ? fetchRxNormAndMedlinePlus(queryName) : Promise.resolve({ source: null, summary: '' }),
+        queryName ? fetchPubMedReferences(queryName) : Promise.resolve([] as ExternalSourceRef[]),
+      ]);
+
+      const fdaMatch = fdaRes.status === 'fulfilled' ? fdaRes.value : null;
+      const sfdaMeta = sfdaRes.status === 'fulfilled' ? sfdaRes.value : null;
+      const medline = medlineRes.status === 'fulfilled' ? medlineRes.value : { source: null, summary: '' };
+      const pubmed = pubmedRes.status === 'fulfilled' ? pubmedRes.value : [];
+
+      const completion = await completeDrugProfileWithSources({
+        drug: {
+          brandName,
+          genericName,
+          ingredients,
+          dosageForm,
+          strength,
+          packSize: drug.packSize,
+          manufacturer,
+          barcode,
+        },
+        missingFields,
+        existingCategories,
+        fdaMatch,
+        sfdaMeta,
+        medline,
+        pubmed,
+        ai,
+        primaryModelId: PRIMARY_MODEL_ID,
+        parseJsonBlock,
+        sanitizeHttpUrl,
+        enginePreference,
+        preferredModelId,
+      });
+
+      res.json(completion);
     } catch (err) {
       handleAiError(err, res);
     }
@@ -3477,8 +3884,10 @@ Output ONLY JSON:
       existingCategories?: GenericResearchCategoryOption[];
       forceRefresh?: boolean;
       enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
     };
     const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
 
     const rawGeneric =
       typeof body?.genericName === 'string'
@@ -3508,7 +3917,7 @@ Output ONLY JSON:
       : [];
 
     const forceRefresh = Boolean(body?.forceRefresh);
-    const cacheKey = `${rawGeneric.toLowerCase()}|cats=${existingCategories.length}|eng=${enginePreference}`;
+    const cacheKey = `${rawGeneric.toLowerCase()}|cats=${existingCategories.length}|eng=${enginePreference}|mdl=${preferredModelId || 'auto'}`;
 
     if (!forceRefresh) {
       const cached = getCachedValue(genericResearchCache, cacheKey);
@@ -3526,6 +3935,7 @@ Output ONLY JSON:
             genericName: rawGeneric,
             existingCategories,
             enginePreference,
+            preferredModelId,
           },
           {
             primaryModelId: PRIMARY_MODEL_ID,
@@ -3566,8 +3976,10 @@ Output ONLY JSON:
       limit?: number;
       translateToArabic?: boolean;
       enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
     };
     const enginePreference = parseEnginePreference(body?.enginePreference);
+    const preferredModelId = parsePreferredModelId(body?.preferredModelId);
     const query = typeof body?.query === 'string' ? body.query.trim().slice(0, 120) : '';
     const barcode = typeof body?.barcode === 'string' ? body.barcode.trim().slice(0, 128) : '';
     const limit = Math.max(1, Math.min(5, Number(body?.limit || 3)));
@@ -3581,7 +3993,7 @@ Output ONLY JSON:
       return;
     }
 
-    const cacheKey = `${query.toLowerCase()}|${barcode}|${limit}|${translateToArabic}|${enginePreference}`;
+    const cacheKey = `${query.toLowerCase()}|${barcode}|${limit}|${translateToArabic}|${enginePreference}|${preferredModelId || 'auto'}`;
     const cached = getCachedValue(fdaLeafletCache, cacheKey);
     if (cached) {
       res.json(cached);
@@ -3724,6 +4136,8 @@ Return ONLY valid JSON with identical keys and Arabic clinical text values.
                   'You are a medical translator converting FDA labels into accurate clinical Arabic JSON without inventing numbers or facts.',
                 userPrompt: translationPrompt,
                 enginePreference,
+                taskComplexity: 'complex',
+                preferredModelId,
                 geminiCaller: async (geminiClient, modelId) => {
                   const trRes = await geminiClient.models.generateContent({
                     model: modelId,
@@ -3731,7 +4145,7 @@ Return ONLY valid JSON with identical keys and Arabic clinical text values.
                     config: {
                       thinkingConfig: {
                         thinkingLevel:
-                          modelId === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+                          getCentralThinkingLevel(modelId, 'standard'),
                       },
                       responseMimeType: 'application/json',
                     },
@@ -3912,6 +4326,130 @@ Output ONLY JSON:
     }
   });
 
+  app.get('/api/translate/free-ai/config', (_req: Request, res: Response) => {
+    try {
+      const summary = getFreeAiTranslationConfig();
+      res.json(summary);
+    } catch (err) {
+      res.status(500).json({
+        configuredCount: 0,
+        readyCount: 0,
+        providers: [],
+        messageAr:
+          err instanceof Error
+            ? `تعذر قراءة إعدادات المحركات المجانية: ${err.message}`
+            : 'تعذر قراءة إعدادات المحركات المجانية.',
+      });
+    }
+  });
+
+  app.post('/api/translate/free-ai', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        fieldKey?: unknown;
+        fieldLabel?: unknown;
+        text?: unknown;
+        direction?: unknown;
+        drugContext?: ChatGptTranslationDrugContext;
+      };
+
+      const direction =
+        body.direction === 'en-to-ar' || body.direction === 'ar-to-en' || body.direction === 'auto'
+          ? body.direction
+          : 'auto';
+
+      const result = await translateMedicalFieldWithFreeAi({
+        fieldKey: typeof body.fieldKey === 'string' ? body.fieldKey : 'generalField',
+        fieldLabel: typeof body.fieldLabel === 'string' ? body.fieldLabel : '',
+        text: typeof body.text === 'string' ? body.text : '',
+        direction,
+        drugContext:
+          body.drugContext && typeof body.drugContext === 'object' ? body.drugContext : undefined,
+      });
+
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ChatGptTranslationServiceError) {
+        res.status(err.statusCode).json({
+          error: err.message,
+          code: err.code,
+          providerStatus: err.providerStatus,
+        });
+        return;
+      }
+      res.status(500).json({
+        error: 'حدث خطأ غير متوقع في خادم الترجمة المجانية. لم يتم حفظ أي ترجمة.',
+        code: 'FREE_AI_INTERNAL_ERROR',
+        providerStatus: 'error',
+      });
+    }
+  });
+
+  app.get('/api/translate/chatgpt/status', async (req: Request, res: Response) => {
+    try {
+      const probe = req.query.probe === 'true' || req.query.probe === '1';
+      const status = await getChatGptTranslationStatus({ probe });
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({
+        configured: false,
+        available: false,
+        status: 'error',
+        model: PRIMARY_MODEL_ID,
+        cooldownRemainingSeconds: 0,
+        lastCheckedAt: new Date().toISOString(),
+        lastUsedAt: null,
+        lastLatencyMs: null,
+        messageAr:
+          err instanceof Error
+            ? `تعذر فحص حالة خدمة الترجمة (Google Gemini): ${err.message}`
+            : 'تعذر فحص حالة خدمة الترجمة (Google Gemini).',
+      });
+    }
+  });
+
+  app.post('/api/translate/chatgpt', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        fieldKey?: unknown;
+        fieldLabel?: unknown;
+        text?: unknown;
+        direction?: unknown;
+        drugContext?: ChatGptTranslationDrugContext;
+      };
+
+      const direction =
+        body.direction === 'en-to-ar' || body.direction === 'ar-to-en' || body.direction === 'auto'
+          ? body.direction
+          : 'auto';
+
+      const result = await translateMedicalFieldWithChatGpt({
+        fieldKey: typeof body.fieldKey === 'string' ? body.fieldKey : 'generalField',
+        fieldLabel: typeof body.fieldLabel === 'string' ? body.fieldLabel : '',
+        text: typeof body.text === 'string' ? body.text : '',
+        direction,
+        drugContext:
+          body.drugContext && typeof body.drugContext === 'object' ? body.drugContext : undefined,
+      });
+
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ChatGptTranslationServiceError) {
+        res.status(err.statusCode).json({
+          error: err.message,
+          code: err.code,
+          providerStatus: err.providerStatus,
+        });
+        return;
+      }
+      res.status(500).json({
+        error: 'حدث خطأ غير متوقع في خادم الترجمة عبر Google Gemini. لم يتم حفظ أي ترجمة.',
+        code: 'TRANSLATION_INTERNAL_ERROR',
+        providerStatus: 'error',
+      });
+    }
+  });
+
   // SSRF-safe image proxy so browser can inspect & convert verified external images to Blob cleanly
   app.get('/api/images/proxy', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
@@ -3998,94 +4536,5 @@ Output ONLY JSON:
     next();
   });
 
-  const httpServer = http.createServer(app);
-
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const hmrDisabled = process.env.DISABLE_HMR === 'true';
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: hmrDisabled ? false : { server: httpServer },
-        ws: hmrDisabled ? false : { server: httpServer },
-      },
-      appType: 'spa',
-    });
-    app.get('/@vite/client', async (_req: Request, res: Response, next) => {
-      try {
-        const result = await vite.transformRequest('/@vite/client');
-        if (!result?.code) {
-          next();
-          return;
-        }
-        let code = result.code;
-        if (hmrDisabled) {
-          code = code.replace(
-            /let wsTransport = createWebSocketModuleRunnerTransport\(\{\s*createConnection:[^\n]*,\s*pingInterval:[^\n]*\s*\}\);/,
-            'let wsTransport = { async connect() {}, async disconnect() {}, send() {} };'
-          );
-        }
-        code = code.replace(
-          /console\.error\(`\[vite\] failed to connect to websocket \(\$\{e\}\)\. `\);\s*throw e;/g,
-          'return;'
-        );
-        code = code.replace(
-          /send\(data\)\s*\{\s*wsTransport\.send\(data\);\s*\}/g,
-          'send(data) { try { wsTransport.send(data); } catch {} }'
-        );
-        res.status(200);
-        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.send(code);
-      } catch {
-        next();
-      }
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(
-      express.static(distDir, {
-        setHeaders: (res, filePath) => {
-          const base = path.basename(filePath);
-          if (
-            base === 'index.html' ||
-            base === 'sw.js' ||
-            base.startsWith('workbox-') ||
-            base === 'manifest.webmanifest'
-          ) {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          }
-        },
-      })
-    );
-    app.get('*', (req: Request, res: Response) => {
-      if (
-        req.path.startsWith('/api/') ||
-        req.path.startsWith('/assets/') ||
-        /\.(?:js|mjs|css|map|json|webmanifest|png|jpe?g|webp|svg|ico|woff2?)$/i.test(req.path)
-      ) {
-        res.status(404).end();
-        return;
-      }
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.sendFile(indexFile);
-      } else {
-        res.status(404).send('Build output not found. Run npm run build first.');
-      }
-    });
-  }
-
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Pharmacology server running at http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
-
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});

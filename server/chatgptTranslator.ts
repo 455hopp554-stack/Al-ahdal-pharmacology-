@@ -1,7 +1,10 @@
 import {
+  CENTRAL_GEMINI_ACTIVE_MODELS,
+  CENTRAL_GEMINI_PRIMARY_MODEL,
+} from './aiModelCatalog.ts';
+import {
   getProviderSummary,
   isProviderConfigured,
-  sanitizeSecretError,
   testSingleFreeProvider,
   type FreeProviderId,
   type ProviderHealthStatus,
@@ -13,6 +16,7 @@ import {
   type GoogleCloudTranslationStatus,
   type TranslationQuotaSnapshot,
 } from './googleCloudTranslator.ts';
+import { sanitizeSecretError } from './freeAiRouter.ts';
 
 export interface ChatGptTranslationStatus {
   configured: boolean;
@@ -118,10 +122,7 @@ export class ChatGptTranslationServiceError extends Error {
   }
 }
 
-const GEMINI_MEDICAL_TRANSLATION_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
-] as const;
+const GEMINI_MEDICAL_TRANSLATION_MODELS = CENTRAL_GEMINI_ACTIVE_MODELS;
 
 export function detectMedicalTextLanguageServer(text: string): 'en' | 'ar' {
   const arMatches = text.match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g) || [];
@@ -340,13 +341,13 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: false,
       available: false,
       status: 'not_configured',
-      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || CENTRAL_GEMINI_PRIMARY_MODEL,
       cooldownRemainingSeconds: 0,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
       lastLatencyMs: summary.lastLatencyMs,
       messageAr:
-        'مفتاح VITE_GEMINI_API_KEY غير مفعّل في الخادم — يمكنك الاعتماد على «الترجمة المحلية (دون إنترنت)» مجاناً.',
+        'مفتاح GEMINI_API_KEY غير مفعّل في الخادم — يمكنك الاعتماد على «الترجمة المحلية (دون إنترنت)» مجاناً.',
     };
   }
 
@@ -355,7 +356,7 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: true,
       available: false,
       status: 'quota_exhausted',
-      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || CENTRAL_GEMINI_PRIMARY_MODEL,
       cooldownRemainingSeconds: summary.cooldownRemainingSeconds,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
@@ -370,13 +371,13 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: true,
       available: false,
       status: 'auth_error',
-      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || CENTRAL_GEMINI_PRIMARY_MODEL,
       cooldownRemainingSeconds: summary.cooldownRemainingSeconds,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
       lastLatencyMs: summary.lastLatencyMs,
       messageAr:
-        'مفتاح VITE_GEMINI_API_KEY في الخادم مرفوض — يرجى التحقق من المفتاح في إعدادات الخادم أو استخدام «الترجمة المحلية (دون إنترنت)».',
+        'مفتاح GEMINI_API_KEY في الخادم مرفوض — يرجى التحقق من المفتاح في إعدادات الخادم أو استخدام «الترجمة المحلية (دون إنترنت)».',
     };
   }
 
@@ -385,7 +386,7 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: true,
       available: false,
       status: 'rate_limited',
-      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || CENTRAL_GEMINI_PRIMARY_MODEL,
       cooldownRemainingSeconds: summary.cooldownRemainingSeconds,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
@@ -399,7 +400,7 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: true,
       available: false,
       status: 'error',
-      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || CENTRAL_GEMINI_PRIMARY_MODEL,
       cooldownRemainingSeconds: summary.cooldownRemainingSeconds,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
@@ -419,7 +420,7 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
     lastCheckedAt: summary.lastCheckedAt,
     lastUsedAt: summary.lastUsedAt,
     lastLatencyMs: summary.lastLatencyMs,
-    messageAr: `محرك Google Gemini (${summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0]}) نشط عبر مفتاح VITE_GEMINI_API_KEY.`,
+    messageAr: `محرك Google Gemini (${summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0]}) نشط على الخادم الآمن.`,
   };
 }
 
@@ -434,7 +435,7 @@ export async function getChatGptTranslationStatus(options?: {
 
 /**
  * Passive zero-network summary of available translation engines:
- * Google Gemini (VITE_GEMINI_API_KEY) + offline medical dictionary fallback.
+ * Server-side Google Gemini + offline medical dictionary fallback.
  */
 export function getFreeAiTranslationConfig(): FreeAiTranslationConfigSummary {
   const googleCloud = getGoogleCloudTranslationStatus();
@@ -466,12 +467,12 @@ export function getFreeAiTranslationConfig(): FreeAiTranslationConfigSummary {
   let messageAr = '';
   if (configuredCount === 0) {
     messageAr =
-      'مفتاح VITE_GEMINI_API_KEY غير مفعّل حالياً على الخادم. يمكنك الاعتماد على «الترجمة المحلية (دون إنترنت)» داخل التطبيق دون أي تكلفة.';
+      'مفتاح GEMINI_API_KEY غير مفعّل حالياً على الخادم. يمكنك الاعتماد على «الترجمة المحلية (دون إنترنت)» داخل التطبيق دون أي تكلفة.';
   } else if (readyCount === 0) {
     messageAr =
       'استُنفدت الحصة المجانية الحالية لمحرك Google Gemini — يمكنك استخدام «الترجمة المحلية (دون إنترنت)» أو انتظار تجدد الحصة.';
   } else {
-    messageAr = `المحرك السحابي النشط: ${primaryEngineNameAr} (يعمل عبر VITE_GEMINI_API_KEY فقط).`;
+    messageAr = `المحرك السحابي النشط: ${primaryEngineNameAr} (يعمل عبر الخادم الآمن فقط).`;
   }
 
   return {
@@ -486,7 +487,7 @@ export function getFreeAiTranslationConfig(): FreeAiTranslationConfigSummary {
 }
 
 /**
- * Automatic medical translation powered exclusively by Google Gemini (VITE_GEMINI_API_KEY)
+ * Automatic medical translation powered exclusively by server-side Google Gemini
  * with LRU cache and offline medical dictionary fallback.
  */
 export async function translateMedicalFieldWithFreeAi(

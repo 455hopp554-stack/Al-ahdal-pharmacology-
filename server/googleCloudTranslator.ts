@@ -201,10 +201,10 @@ export function getGoogleCloudTranslationStatus(): GoogleCloudTranslationStatus 
     cooldownRemainingSeconds: geminiSummary.cooldownRemainingSeconds,
     cacheHits: totalCacheHits,
     cacheSize: translationCache.size,
-    quotaSourceNoteAr: 'تعمل الترجمة السحابية حصرياً عبر Google Gemini باستخدام مفتاح VITE_GEMINI_API_KEY.',
+    quotaSourceNoteAr: 'تعمل الترجمة السحابية حصرياً عبر Google Gemini من الخادم الآمن.',
     messageAr: geminiSummary.configured
-      ? 'تعمل الترجمة السحابية عبر Google Gemini (VITE_GEMINI_API_KEY) فقط.'
-      : 'مفتاح VITE_GEMINI_API_KEY غير مفعّل في الخادم — تتوفر الترجمة المحلية دون إنترنت.',
+      ? 'تعمل الترجمة السحابية عبر Google Gemini من الخادم الآمن فقط.'
+      : 'مفتاح GEMINI_API_KEY غير مفعّل في الخادم — تتوفر الترجمة المحلية دون إنترنت.',
     lastError: geminiSummary.lastError,
   };
 }
@@ -375,7 +375,7 @@ export async function translateSingleFieldViaAutoRouter(options: {
   if (!isProviderConfigured('gemini')) {
     throw Object.assign(
       new Error(
-        'مفتاح VITE_GEMINI_API_KEY غير مفعّل على الخادم حالياً. يمكنك استخدام «الترجمة المحلية (دون إنترنت)» الآن.'
+        'مفتاح GEMINI_API_KEY غير مفعّل على الخادم حالياً. يمكنك استخدام «الترجمة المحلية (دون إنترنت)» الآن.'
       ),
       {
         code: 'FREE_AI_NOT_CONFIGURED',
@@ -440,7 +440,7 @@ export async function translateSingleFieldViaAutoRouter(options: {
 
 /**
  * Automatically translates non-Arabic English clinical/category/packaging fields during a NEW drug fetch
- * using Cache -> Google Gemini (VITE_GEMINI_API_KEY) -> Safe short metadata fallback.
+ * using Cache -> Server-side Google Gemini -> Safe short metadata fallback.
  * Strictly NEVER translates genericName or brandName.
  */
 export async function autoTranslateDrugFieldsBatch(options: {

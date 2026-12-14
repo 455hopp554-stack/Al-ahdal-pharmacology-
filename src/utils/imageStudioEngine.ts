@@ -1,6 +1,3 @@
-import { Type } from '@google/genai';
-import { isClientGeminiConfigured, runGeminiVisionJson } from './clientGeminiAi';
-
 export interface StudioPoint {
   x: number; // normalized 0..1
   y: number; // normalized 0..1
@@ -153,14 +150,14 @@ export async function loadImageToCanvas(
 }
 
 /**
- * Calls browser-direct Gemini Vision (gemini-2.5-flash) carton corner locator when online.
+ * Calls server-side Gemini Vision carton corner locator when online.
  * Falls back cleanly to null when offline, unconfigured, or rate-limited.
  */
 export async function detectCartonQuadWithAi(
   sourceBlob: Blob,
   signal?: AbortSignal
 ): Promise<AiCartonBoundsResult | null> {
-  if ((typeof navigator !== 'undefined' && !navigator.onLine) || !isClientGeminiConfigured()) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return null;
   }
 
@@ -175,104 +172,40 @@ export async function detectCartonQuadWithAi(
     });
 
     if (!dataUrl) return null;
-    const commaIdx = dataUrl.indexOf(',');
-    const cleanBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
 
-    const prompt = `
-Locate ONLY the primary foreground medication package in this photo (exclude hands, fingers, desk, table, shelf, shadows, and any background boxes like tissue boxes).
-Return normalized coordinates (0.0 to 1.0, where x=0 is left edge, x=1 is right edge, y=0 is top edge, y=1 is bottom edge) for the 4 corners of the MAIN VISIBLE FRONT FACE of the medicine carton box (even if the box is white or light-colored on a light desk — trace the actual physical outer crease/edge of that front face carefully):
-- tl: top-left corner of the carton's main front face
-- tr: top-right corner of the carton's main front face
-- br: bottom-right corner of the carton's main front face
-- bl: bottom-left corner of the carton's main front face
-Keep ALL of the medication carton's front surface, edges, small text, and logos INSIDE the quadrilateral, while keeping background desk/objects OUTSIDE.
-If the object is a bottle, vial, blister pack, or tube rather than a rectangular box, set objectType accordingly and return the tightest upright rectangle around ONLY the medication item.
-If no medication packaging is visible, set found=false.
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 11000);
+    const abortRelay = () => controller.abort();
+    signal?.addEventListener('abort', abortRelay);
 
-Output ONLY JSON:
-{"found":true,"objectType":"carton_box","tl":{"x":0.1,"y":0.1},"tr":{"x":0.9,"y":0.1},"br":{"x":0.9,"y":0.9},"bl":{"x":0.1,"y":0.9}}
-`.trim();
-
-    type QuadParsed = {
-      found?: boolean;
-      objectType?: string;
-      tl?: { x?: number; y?: number };
-      tr?: { x?: number; y?: number };
-      br?: { x?: number; y?: number };
-      bl?: { x?: number; y?: number };
-    };
-
-    const routedBounds = await runGeminiVisionJson<QuadParsed>({
-      images: [{ mimeType: 'image/jpeg', dataBase64: cleanBase64 }],
-      systemPrompt: 'Return ONLY normalized bounding coordinates in strict JSON.',
-      userPrompt: prompt,
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          found: { type: Type.BOOLEAN },
-          objectType: { type: Type.STRING },
-          tl: {
-            type: Type.OBJECT,
-            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-            required: ['x', 'y'],
+    try {
+      const res = await fetch('/api/ai/detect-carton-bounds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image: {
+            mimeType: 'image/jpeg',
+            dataBase64: dataUrl,
           },
-          tr: {
-            type: Type.OBJECT,
-            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-            required: ['x', 'y'],
-          },
-          br: {
-            type: Type.OBJECT,
-            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-            required: ['x', 'y'],
-          },
-          bl: {
-            type: Type.OBJECT,
-            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-            required: ['x', 'y'],
-          },
-        },
-        required: ['found', 'objectType', 'tl', 'tr', 'br', 'bl'],
-      },
-      timeoutMs: 12_000,
-      signal,
-      operationName: 'detectCartonQuadWithAi',
-    });
-
-    const parsed = routedBounds.data;
-    const clamp01 = (v: unknown, fallback: number) => {
-      const n = Number(v);
-      if (!Number.isFinite(n)) return fallback;
-      return Math.max(0.005, Math.min(0.995, n));
-    };
-
-    const isFound = Boolean(parsed?.found);
-    const quad: StudioQuad | null =
-      isFound && parsed?.tl && parsed?.tr && parsed?.br && parsed?.bl
-        ? {
-            tl: { x: clamp01(parsed.tl.x, 0.02), y: clamp01(parsed.tl.y, 0.02) },
-            tr: { x: clamp01(parsed.tr.x, 0.98), y: clamp01(parsed.tr.y, 0.02) },
-            br: { x: clamp01(parsed.br.x, 0.98), y: clamp01(parsed.br.y, 0.98) },
-            bl: { x: clamp01(parsed.bl.x, 0.02), y: clamp01(parsed.bl.y, 0.98) },
-          }
-        : null;
-
-    if (!quad) return null;
-    const topW = Math.hypot(quad.tr.x - quad.tl.x, quad.tr.y - quad.tl.y);
-    const botW = Math.hypot(quad.br.x - quad.bl.x, quad.br.y - quad.bl.y);
-    const leftH = Math.hypot(quad.bl.x - quad.tl.x, quad.bl.y - quad.tl.y);
-    const rightH = Math.hypot(quad.br.x - quad.tr.x, quad.br.y - quad.tr.y);
-    const avgW = (topW + botW) / 2;
-    const avgH = (leftH + rightH) / 2;
-    if (avgW < 0.12 || avgH < 0.12 || quad.tr.x <= quad.tl.x || quad.bl.y <= quad.tl.y) {
-      return null;
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        found?: boolean;
+        objectType?: string;
+        quad?: StudioQuad | null;
+      };
+      if (!json?.found || !json.quad) return null;
+      return {
+        found: true,
+        objectType: String(json.objectType || 'carton_box'),
+        quad: json.quad,
+      };
+    } finally {
+      window.clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', abortRelay);
     }
-
-    return {
-      found: true,
-      objectType: String(parsed?.objectType || 'carton_box'),
-      quad,
-    };
   } catch {
     return null;
   }

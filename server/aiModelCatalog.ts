@@ -1,7 +1,33 @@
+import { ThinkingLevel } from '@google/genai';
+
 export type CatalogProviderId = 'gemini';
 
 export type AiTaskComplexity = 'fast' | 'standard' | 'complex';
 export type ModelTierSpeed = 'fast' | 'balanced' | 'complex';
+
+/**
+ * Single centralized Gemini model configuration for the entire backend.
+ * Update CENTRAL_GEMINI_PRIMARY_MODEL here to switch all endpoints & engines together.
+ */
+export const CENTRAL_GEMINI_PRIMARY_MODEL = 'gemini-3.5-flash-lite' as const;
+export const CENTRAL_GEMINI_FALLBACK_MODEL = 'gemini-3.1-flash-lite' as const;
+export const CENTRAL_GEMINI_ACTIVE_MODELS = [
+  CENTRAL_GEMINI_PRIMARY_MODEL,
+  CENTRAL_GEMINI_FALLBACK_MODEL,
+] as const;
+
+export const GEMINI_API_KEY_ENV_LABEL = 'GEMINI_API_KEY' as const;
+
+export const GEMINI_HTTP_OPTIONS = {
+  headers: { 'User-Agent': 'aistudio-build' },
+} as const;
+
+export function getCentralThinkingLevel(
+  _modelId?: string,
+  complexity: AiTaskComplexity = 'standard'
+): ThinkingLevel {
+  return complexity === 'complex' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+}
 
 export interface CuratedAiModelEntry {
   modelId: string;
@@ -18,7 +44,7 @@ export interface CuratedAiModelEntry {
   priorityRank: number;
 }
 
-// Blocked paid-only and deprecated Gemini models
+// Blocked paid-only and deprecated/retired Gemini models (never allowlisted)
 export const DEPRECATED_OR_BLOCKED_MODELS = new Set<string>([
   'gemini-4-neon',
   'gemini-4-carbon',
@@ -30,6 +56,7 @@ export const DEPRECATED_OR_BLOCKED_MODELS = new Set<string>([
   'genie-4',
   'lyria-3-clip-preview',
   'lyria-3-pro-preview',
+  'gemini-2.5-flash',
   'gemini-2.5-pro',
   'gemini-1.5-pro',
   'gemini-1.5-flash',
@@ -40,30 +67,30 @@ export const DEPRECATED_OR_BLOCKED_MODELS = new Set<string>([
 
 export const CURATED_AI_MODELS: readonly CuratedAiModelEntry[] = [
   {
-    modelId: 'gemini-4-hydrogen',
+    modelId: CENTRAL_GEMINI_PRIMARY_MODEL,
     providerId: 'gemini',
-    providerNameAr: 'Google Gemini (VITE_GEMINI_API_KEY)',
-    labelAr: 'Gemini 4 Hydrogen — التحليل السريري والرؤية المتقدمة',
-    family: 'Gemini 4',
-    tier: 'complex',
+    providerNameAr: 'Google Gemini (خادم التطبيق الآمن)',
+    labelAr: 'Gemini 3.5 Flash-Lite — النموذج الأساسي المعتمد (Vision + تحليل سريري)',
+    family: 'Gemini 3.5',
+    tier: 'balanced',
     supportsVision: true,
     supportsJsonMode: true,
     isFreeTier: true,
-    bestForAr: 'تحليل العبوات والملفات والبحث الدوائي الشامل والمهام المعقدة',
+    bestForAr: 'تحليل صور العبوات والملفات والبحث الدوائي السريري والترجمة الطبية',
     verificationStatus: 'verified_active',
     priorityRank: 1,
   },
   {
-    modelId: 'gemini-3.1-flash-lite',
+    modelId: CENTRAL_GEMINI_FALLBACK_MODEL,
     providerId: 'gemini',
-    providerNameAr: 'Google Gemini (VITE_GEMINI_API_KEY)',
-    labelAr: 'Gemini 3.1 Flash-Lite — الاستجابة السريعة والترجمة الفورية',
+    providerNameAr: 'Google Gemini (خادم التطبيق الآمن)',
+    labelAr: 'Gemini 3.1 Flash-Lite — نموذج بديل سريع للخطة المجانية',
     family: 'Gemini 3.1',
     tier: 'fast',
     supportsVision: true,
     supportsJsonMode: true,
     isFreeTier: true,
-    bestForAr: 'المهام السريعة والترجمة الطبية واستكمال الحقول والرد البديل',
+    bestForAr: 'الاستجابة السريعة والنسخ الاحتياطي التلقائي عند ضغط الطلبات',
     verificationStatus: 'verified_active',
     priorityRank: 2,
   },
@@ -76,7 +103,7 @@ export function isModelDeprecatedOrBlocked(modelId: string): boolean {
   if (
     clean.startsWith('gemini-1.5-') ||
     clean.startsWith('gemini-2.0-') ||
-    clean.startsWith('gemini-2.5-pro')
+    clean.startsWith('gemini-2.5-')
   ) {
     return true;
   }
@@ -108,19 +135,8 @@ export function getModelsForTask(options: {
       !isModelDeprecatedOrBlocked(m.modelId)
   );
 
-  const sorted = [...entries].sort((a, b) => {
-    if (options.taskComplexity === 'fast') {
-      const score = (t: ModelTierSpeed) => (t === 'fast' ? 0 : t === 'balanced' ? 1 : 2);
-      const d = score(a.tier) - score(b.tier);
-      if (d !== 0) return d;
-    } else if (options.taskComplexity === 'complex') {
-      const score = (t: ModelTierSpeed) => (t === 'complex' ? 0 : t === 'balanced' ? 1 : 2);
-      const d = score(a.tier) - score(b.tier);
-      if (d !== 0) return d;
-    }
-    return a.priorityRank - b.priorityRank;
-  });
-
+  // Always prioritize verified primary model (gemini-3.5-flash-lite) first
+  const sorted = [...entries].sort((a, b) => a.priorityRank - b.priorityRank);
   const orderedIds = sorted.map((e) => e.modelId);
 
   if (options.preferredModelId && options.preferredModelId !== 'auto') {

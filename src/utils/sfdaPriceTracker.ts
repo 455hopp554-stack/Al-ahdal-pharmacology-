@@ -1,57 +1,15 @@
 import { getSyncMeta, setSyncMeta } from '../db/database';
 import type {
   DrugOfficialPriceMeta,
-  ExternalSourceRef,
-  PharmacyPriceRef,
   PriceHistoryRecord,
   PriceSearchSourceId,
-  PriceSourceAuditItem,
   PriceSourceKind,
   SfdaPriceLookupResult,
 } from '../types/smartEntry';
-import {
-  CLIENT_GEMINI_MODEL,
-  ClientGeminiError,
-  isClientGeminiConfigured,
-  queryOpenFdaByBarcode,
-  runGeminiGroundedSearch,
-  sanitizeHttpUrl,
-} from './clientGeminiAi';
 import { parseGS1Barcode } from './gs1Parser';
 
 const SFDA_META_PREFIX = 'drug_sfda_meta_';
 const BILINGUAL_EN_PREFIX = 'drug_leaflet_en_';
-
-const SOURCE_LABELS: Record<PriceSearchSourceId, { nameAr: string; domainHint: string }> = {
-  sfda: {
-    nameAr: 'الهيئة العامة للغذاء والدواء السعودية (SFDA)',
-    domainHint: 'sfda.gov.sa Saudi Drug List official price SAR registration',
-  },
-  nahdi: {
-    nameAr: 'صيدلية النهدي (Nahdi Online)',
-    domainHint: 'nahdionline.com price SAR',
-  },
-  aldawaa: {
-    nameAr: 'صيدلية الدواء (Al-Dawaa)',
-    domainHint: 'al-dawaa.com price SAR',
-  },
-  lemon: {
-    nameAr: 'صيدلية ليمون (Lemon Pharmacy)',
-    domainHint: 'lemon.sa OR lemonpharmacy.com price SAR',
-  },
-  united: {
-    nameAr: 'صيدليات المتحدة (United Pharmacy)',
-    domainHint: 'unitedpharmacy.sa price SAR',
-  },
-  google: {
-    nameAr: 'محرك البحث الطبي والتجاري الموثق',
-    domainHint: 'Saudi pharmacy official retail price SAR',
-  },
-  all: {
-    nameAr: 'البحث الشامل (SFDA + الصيدليات السعودية)',
-    domainHint: 'sfda.gov.sa OR nahdionline.com OR al-dawaa.com OR lemon.sa OR unitedpharmacy.sa price SAR',
-  },
-};
 
 export async function lookupSfdaPriceByBarcodeOrDrug(params: {
   barcode?: string;
@@ -76,374 +34,81 @@ export async function lookupSfdaPriceByBarcodeOrDrug(params: {
   const ean13 = parsedGs1?.ean13Equivalent || '';
   const sourceMode: PriceSearchSourceId = params.source || 'sfda';
 
-  const brandName = params.brandName?.trim() || '';
-  const genericName = params.genericName?.trim() || '';
-  const strength = params.strength?.trim() || '';
-  const dosageForm = params.dosageForm?.trim() || '';
-  const packSize = params.packSize?.trim() || '';
-  const manufacturer = params.manufacturer?.trim() || '';
-  const registrationNumber = params.registrationNumber?.trim() || '';
-
-  const nowIso = new Date().toISOString();
-  const checkedSources: PriceSourceAuditItem[] = [];
-  const fdaMatch = primaryBarcode
-    ? (await queryOpenFdaByBarcode(primaryBarcode)) ||
-      (ean13 && ean13 !== primaryBarcode ? await queryOpenFdaByBarcode(ean13) : null)
-    : null;
-
-  const effectiveBrand = brandName || fdaMatch?.brandName || '';
-  const effectiveGeneric = genericName || fdaMatch?.genericName || '';
-
-  if (!isClientGeminiConfigured()) {
-    const reason =
-      'مفتاح VITE_GEMINI_API_KEY غير مضبوط في الواجهة الأمامية (Frontend)، لذلك تعذر البحث الشبكي المباشر عن الأسعار.';
-    return {
-      status: 'error',
-      priceType: 'none',
-      selectedSource: sourceMode,
+  const res = await fetch('/api/sfda/price-lookup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: params.signal,
+    body: JSON.stringify({
       barcode: primaryBarcode,
-      officialPrice: null,
-      recommendedPrice: null,
-      originalPrice: null,
-      discountPrice: null,
-      hasDiscount: false,
-      currency: 'SAR',
-      message: 'تعذر البحث عن السعر: مفتاح Gemini غير مضبوط.',
-      failureReason: reason,
-      sourceName: SOURCE_LABELS[sourceMode].nameAr,
-      sourceUrl: 'https://www.sfda.gov.sa/en/drugs-list',
-      updatedAt: '',
-      lastCheckedAt: nowIso,
-      registrationNumber,
-      matchedSpecs: null,
-      product: fdaMatch
-        ? {
-            brandName: fdaMatch.brandName,
-            genericName: fdaMatch.genericName,
-            activeIngredients: fdaMatch.activeIngredients,
-            strength,
-            dosageForm: fdaMatch.dosageForm,
-            packSize,
-            manufacturer: fdaMatch.manufacturer,
-            countryOfOrigin: '',
-          }
-        : null,
-      pharmacyPrices: [],
-      checkedSources: [
-        {
-          id: sourceMode,
-          nameAr: SOURCE_LABELS[sourceMode].nameAr,
-          status: 'error',
-          noteAr: reason,
-          url: 'https://www.sfda.gov.sa/en/drugs-list',
-        },
-      ],
-      aiEngineUsed: `Google Gemini (${CLIENT_GEMINI_MODEL})`,
-      sources: [],
-    };
+      ean13,
+      brandName: params.brandName?.trim() || '',
+      genericName: params.genericName?.trim() || '',
+      strength: params.strength?.trim() || '',
+      dosageForm: params.dosageForm?.trim() || '',
+      packSize: params.packSize?.trim() || '',
+      manufacturer: params.manufacturer?.trim() || '',
+      registrationNumber: params.registrationNumber?.trim() || '',
+      source: sourceMode,
+      sourceMode,
+      includeCommercialComparison: params.includeCommercialComparison ?? true,
+      forceRefresh: params.forceRefresh ?? false,
+    }),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as Partial<SfdaPriceLookupResult> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(payload.error || 'تعذر الاتصال بخدمة البحث عن الأسعار.');
   }
 
-  const queryParts = [
-    primaryBarcode ? `GTIN/Barcode "${primaryBarcode}"` : '',
-    effectiveBrand ? `Brand "${effectiveBrand}"` : '',
-    effectiveGeneric ? `Generic "${effectiveGeneric}"` : '',
-    strength ? `Strength "${strength}"` : '',
-    dosageForm ? `Form "${dosageForm}"` : '',
-    packSize ? `Pack "${packSize}"` : '',
-    manufacturer ? `Manufacturer "${manufacturer}"` : '',
-    registrationNumber ? `SFDA Reg "${registrationNumber}"` : '',
-  ]
-    .filter(Boolean)
-    .join(', ');
+  const normalizedStatus: SfdaPriceLookupResult['status'] =
+    payload.status === 'official_found' ||
+    payload.status === 'commercial_found' ||
+    payload.status === 'error'
+      ? payload.status
+      : 'not_found';
 
-  const sourceScopeHint =
-    sourceMode === 'sfda'
-      ? 'Check ONLY official Saudi Food & Drug Authority (SFDA / sfda.gov.sa) registered price & registration number in SAR.'
-      : sourceMode === 'all'
-        ? 'Check official SFDA (sfda.gov.sa) registered price AND verified Saudi pharmacy prices (Nahdi nahdionline.com, Al-Dawaa al-dawaa.com, Lemon lemon.sa, United Pharmacy unitedpharmacy.sa).'
-        : `Prioritize "${SOURCE_LABELS[sourceMode].nameAr}" (${SOURCE_LABELS[sourceMode].domainHint})${params.includeCommercialComparison ? ' and compare with SFDA official tariff if available' : ''}.`;
-
-  const searchPrompt = `
-You are a strict Saudi pharmaceutical price & registry verification researcher.
-Search live web sources via Google Search for the exact Saudi market pricing of:
-${queryParts || 'Unknown product'}
-
-Search Target Scope: ${sourceScopeHint}
-
-CRITICAL VERIFICATION & ACCURACY RULES:
-1. NEVER invent, estimate, or guess any price, discount, or registration number!
-2. Distinguish strictly between:
-   - "official": Official Saudi SFDA registered tariff price (sfda.gov.sa / official Saudi drug list). Set "officialFound": true ONLY if verified from SFDA or authoritative Saudi registry for matching strength & pack size.
-   - "published_retail": Published retail selling price on an authentic Saudi pharmacy store (Nahdi, Al-Dawaa, Lemon, United Pharmacy, etc.). Set "officialFound": false and list retail prices in "pharmacyPrices".
-3. Match strength, dosage form, and pack size carefully. If price differs by pack size, note it clearly in "matchedSpecs.packSize" and "message".
-4. All prices must be clean numeric strings (e.g. "24.50") in SAR unless otherwise explicitly stated.
-
-Output ONLY a valid JSON object (no markdown fences):
-{
-  "officialFound": true/false,
-  "officialPrice": "numeric string or null",
-  "recommendedPrice": "numeric string or null",
-  "originalPrice": "numeric string or null",
-  "discountPrice": "numeric string or null",
-  "hasDiscount": false,
-  "currency": "SAR",
-  "registrationNumber": "SFDA reg number if verified or empty",
-  "sourceName": "Exact verified source name",
-  "sourceUrl": "https://...",
-  "updatedAt": "YYYY-MM-DD or empty",
-  "message": "Clear Arabic summary of found pricing or reason not found",
-  "matchedSpecs": {
-    "brandName": "",
-    "genericName": "",
-    "strength": "",
-    "dosageForm": "",
-    "packSize": "",
-    "manufacturer": "",
-    "registrationNumber": ""
-  },
-  "pharmacyPrices": [
-    {
-      "sourceId": "nahdi|aldawaa|lemon|united|sfda|google",
-      "pharmacyName": "Store / Registry name",
-      "price": "numeric price",
-      "originalPrice": "",
-      "discountPrice": "",
-      "hasDiscount": false,
-      "currency": "SAR",
-      "url": "https://...",
-      "priceType": "official|published_retail",
-      "matchedBrandName": "",
-      "matchedStrength": "",
-      "matchedDosageForm": "",
-      "matchedPackSize": ""
-    }
-  ]
-}
-`.trim();
-
-  interface RawPricePayload {
-    officialFound?: boolean;
-    officialPrice?: string | null;
-    recommendedPrice?: string | null;
-    originalPrice?: string | null;
-    discountPrice?: string | null;
-    hasDiscount?: boolean;
-    currency?: string;
-    registrationNumber?: string;
-    sourceName?: string;
-    sourceUrl?: string;
-    updatedAt?: string;
-    message?: string;
-    matchedSpecs?: {
-      brandName?: string;
-      genericName?: string;
-      strength?: string;
-      dosageForm?: string;
-      packSize?: string;
-      manufacturer?: string;
-      registrationNumber?: string;
-    } | null;
-    pharmacyPrices?: Array<{
-      sourceId?: PriceSearchSourceId;
-      pharmacyName?: string;
-      price?: string;
-      originalPrice?: string;
-      discountPrice?: string;
-      hasDiscount?: boolean;
-      currency?: string;
-      url?: string;
-      priceType?: 'official' | 'published_retail' | 'distributor';
-      matchedBrandName?: string;
-      matchedStrength?: string;
-      matchedDosageForm?: string;
-      matchedPackSize?: string;
-    }>;
-  }
-
-  try {
-    const grounded = await runGeminiGroundedSearch<RawPricePayload>({
-      prompt: searchPrompt,
-      timeoutMs: 32_000,
-      signal: params.signal,
-      operationName: `sfdaPriceLookup:${sourceMode}`,
-      sectionLabel: 'السعر والتسجيل الدوائي',
-    });
-
-    const data = grounded.data;
-    const groundingSources: ExternalSourceRef[] = [...grounded.groundingSources];
-    const cleanNum = (v: unknown): string | null => {
-      if (typeof v === 'number' && Number.isFinite(v) && v > 0) return String(v);
-      if (typeof v !== 'string') return null;
-      const m = v.replace(/,/g, '').match(/\d+(?:\.\d{1,2})?/);
-      return m?.[0] ? m[0] : null;
-    };
-
-    const officialPrice = data?.officialFound ? cleanNum(data.officialPrice) : null;
-    const pharmacyPrices: PharmacyPriceRef[] = (
-      Array.isArray(data?.pharmacyPrices) ? data!.pharmacyPrices! : []
-    ).reduce<PharmacyPriceRef[]>((acc, pp) => {
-      const p = cleanNum(pp?.price);
-      if (!p || !pp?.pharmacyName) return acc;
-      acc.push({
-        ...(pp.sourceId ? { sourceId: pp.sourceId } : {}),
-        pharmacyName: String(pp.pharmacyName).trim(),
-        price: p,
-        originalPrice: cleanNum(pp.originalPrice) || undefined,
-        discountPrice: cleanNum(pp.discountPrice) || undefined,
-        hasDiscount: Boolean(pp.hasDiscount),
-        currency: String(pp.currency || data?.currency || 'SAR').trim(),
-        url: sanitizeHttpUrl(pp.url || '') || groundingSources[0]?.url || '',
-        priceType: pp.priceType || 'published_retail',
-        matchedBrandName: pp.matchedBrandName || undefined,
-        matchedStrength: pp.matchedStrength || undefined,
-        matchedDosageForm: pp.matchedDosageForm || undefined,
-        matchedPackSize: pp.matchedPackSize || undefined,
-      });
-      return acc;
-    }, []);
-
-    const firstRetailPrice = pharmacyPrices[0]?.price || cleanNum(data?.recommendedPrice);
-    const hasOfficial = Boolean(officialPrice);
-    const hasCommercial = !hasOfficial && Boolean(firstRetailPrice);
-
-    const status: SfdaPriceLookupResult['status'] = hasOfficial
-      ? 'official_found'
-      : hasCommercial
-        ? 'commercial_found'
-        : 'not_found';
-
-    const priceType: PriceSourceKind = hasOfficial
-      ? 'official'
-      : hasCommercial
-        ? 'published_retail'
+  const normalizedPriceType: PriceSourceKind =
+    payload.priceType === 'official' ||
+    payload.priceType === 'published_retail' ||
+    payload.priceType === 'distributor'
+      ? payload.priceType
+      : normalizedStatus === 'official_found'
+        ? 'official'
         : 'none';
 
-    const primaryUrl =
-      sanitizeHttpUrl(data?.sourceUrl || '') ||
-      pharmacyPrices[0]?.url ||
-      groundingSources[0]?.url ||
-      'https://www.sfda.gov.sa/en/drugs-list';
-
-    checkedSources.push({
-      id: sourceMode,
-      nameAr: SOURCE_LABELS[sourceMode].nameAr,
-      status: status === 'not_found' ? 'not_found' : 'matched',
-      noteAr:
-        data?.message?.trim() ||
-        (hasOfficial
-          ? `تم العثور على سعر رسمي: ${officialPrice} ${data?.currency || 'SAR'}`
-          : hasCommercial
-            ? `تم العثور على سعر بيع منشور: ${firstRetailPrice} ${data?.currency || 'SAR'}`
-            : 'لم يُعثر على تسعير مطابق بالمواصفات المحددة.'),
-      url: primaryUrl,
-    });
-
-    const specs = data?.matchedSpecs;
-
-    return {
-      status,
-      priceType,
-      selectedSource: sourceMode,
-      barcode: primaryBarcode,
-      officialPrice,
-      recommendedPrice: officialPrice || firstRetailPrice || null,
-      originalPrice: cleanNum(data?.originalPrice),
-      discountPrice: cleanNum(data?.discountPrice),
-      hasDiscount: Boolean(data?.hasDiscount),
-      currency: String(data?.currency || 'SAR').trim() || 'SAR',
-      message:
-        data?.message?.trim() ||
-        (status === 'official_found'
-          ? 'تم التحقق من السعر الرسمي (SFDA).'
-          : status === 'commercial_found'
-            ? 'تم العثور على سعر بيع منشور من صيدلية موثوقة.'
-            : 'لم يتم العثور على سعر مطابق موثوق في المصادر المفحوصة.'),
-      failureReason: '',
-      sourceName:
-        String(data?.sourceName || '').trim() ||
-        pharmacyPrices[0]?.pharmacyName ||
-        SOURCE_LABELS[sourceMode].nameAr,
-      sourceUrl: primaryUrl,
-      updatedAt: String(data?.updatedAt || '').trim(),
-      lastCheckedAt: nowIso,
-      registrationNumber: String(data?.registrationNumber || registrationNumber || '').trim(),
-      matchedSpecs: specs
-        ? {
-            brandName: String(specs.brandName || effectiveBrand),
-            genericName: String(specs.genericName || effectiveGeneric),
-            strength: String(specs.strength || strength),
-            dosageForm: String(specs.dosageForm || dosageForm),
-            packSize: String(specs.packSize || packSize),
-            manufacturer: String(specs.manufacturer || manufacturer),
-            registrationNumber: String(specs.registrationNumber || data?.registrationNumber || ''),
-          }
-        : null,
-      product:
-        fdaMatch || effectiveBrand || effectiveGeneric
-          ? {
-              brandName: specs?.brandName || effectiveBrand,
-              genericName: specs?.genericName || effectiveGeneric,
-              activeIngredients: fdaMatch?.activeIngredients || [],
-              strength: specs?.strength || strength,
-              dosageForm: specs?.dosageForm || dosageForm || fdaMatch?.dosageForm || '',
-              packSize: specs?.packSize || packSize,
-              manufacturer: specs?.manufacturer || manufacturer || fdaMatch?.manufacturer || '',
-              countryOfOrigin: '',
-            }
-          : null,
-      pharmacyPrices,
-      checkedSources,
-      aiEngineUsed: `Google Gemini (${CLIENT_GEMINI_MODEL})`,
-      sources: groundingSources,
-    };
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError' && params.signal?.aborted) {
-      throw err;
-    }
-    const techReason =
-      err instanceof ClientGeminiError
-        ? err.technicalDetails
-        : err instanceof Error
-          ? err.message
-          : String(err);
-    const userMsg =
-      err instanceof ClientGeminiError
-        ? err.message
-        : 'تعذر إتمام البحث عن السعر عبر Gemini المباشر.';
-    return {
-      status: 'error',
-      priceType: 'none',
-      selectedSource: sourceMode,
-      barcode: primaryBarcode,
-      officialPrice: null,
-      recommendedPrice: null,
-      originalPrice: null,
-      discountPrice: null,
-      hasDiscount: false,
-      currency: 'SAR',
-      message: userMsg,
-      failureReason: techReason,
-      sourceName: SOURCE_LABELS[sourceMode].nameAr,
-      sourceUrl: 'https://www.sfda.gov.sa/en/drugs-list',
-      updatedAt: '',
-      lastCheckedAt: nowIso,
-      registrationNumber,
-      matchedSpecs: null,
-      product: null,
-      pharmacyPrices: [],
-      checkedSources: [
-        {
-          id: sourceMode,
-          nameAr: SOURCE_LABELS[sourceMode].nameAr,
-          status: 'error',
-          noteAr: userMsg,
-          url: 'https://www.sfda.gov.sa/en/drugs-list',
-        },
-      ],
-      aiEngineUsed: `Google Gemini (${CLIENT_GEMINI_MODEL})`,
-      sources: [],
-    };
-  }
+  return {
+    status: normalizedStatus,
+    priceType: normalizedPriceType,
+    selectedSource: payload.selectedSource || sourceMode,
+    barcode: payload.barcode || primaryBarcode,
+    officialPrice: payload.officialPrice || null,
+    recommendedPrice: payload.recommendedPrice || payload.officialPrice || null,
+    originalPrice: payload.originalPrice || null,
+    discountPrice: payload.discountPrice || null,
+    hasDiscount: Boolean(payload.hasDiscount),
+    currency: payload.currency || 'SAR',
+    message:
+      payload.message ||
+      (normalizedStatus === 'official_found'
+        ? 'تم التحقق من السعر الرسمي (SFDA).'
+        : normalizedStatus === 'commercial_found'
+          ? 'تم العثور على سعر بيع منشور موثوق.'
+          : 'لم يتم العثور على سعر موثوق'),
+    failureReason: payload.failureReason || '',
+    sourceName: payload.sourceName || 'الهيئة العامة للغذاء والدواء السعودية (SFDA)',
+    sourceUrl: payload.sourceUrl || '',
+    updatedAt: payload.updatedAt || '',
+    lastCheckedAt: payload.lastCheckedAt || new Date().toISOString(),
+    registrationNumber: payload.registrationNumber || '',
+    matchedSpecs: payload.matchedSpecs || null,
+    product: payload.product || null,
+    pharmacyPrices: Array.isArray(payload.pharmacyPrices) ? payload.pharmacyPrices : [],
+    checkedSources: Array.isArray(payload.checkedSources) ? payload.checkedSources : [],
+    aiEngineUsed: payload.aiEngineUsed || '',
+    sources: Array.isArray(payload.sources) ? payload.sources : [],
+  };
 }
 
 export function sfdaResultToMeta(
@@ -552,6 +217,12 @@ export function isSfdaMetaStale(meta: DrugOfficialPriceMeta | null, maxAgeHours 
   return Date.now() - checkedMs > maxAgeHours * 60 * 60 * 1000;
 }
 
+/**
+ * Evaluates a multi-source price lookup against the current drug price cleanly:
+ * - Never erases an existing price on failure / not_found.
+ * - When manualApprovalOnly=true (single-drug manual refresh), NEVER auto-applies; always puts found price in confirm_update review state.
+ * - Preserves full priceHistory inside DrugOfficialPriceMeta.
+ */
 export function evaluateSafePriceApplication(params: {
   currentPrice: string | number | null | undefined;
   sfdaResult: SfdaPriceLookupResult;
@@ -622,6 +293,7 @@ export function evaluateSafePriceApplication(params: {
         .join(' · ')
     : '';
 
+  // Manual interactive price search ALWAYS enters review state — never auto-saves
   if (params.manualApprovalOnly) {
     return {
       action: 'confirm_update',
@@ -642,6 +314,7 @@ export function evaluateSafePriceApplication(params: {
     };
   }
 
+  // Batch / automated lookup paths
   if (!hasCurrent || !Number.isFinite(currentNum) || currentNum <= 0) {
     baseMeta = appendPriceHistoryEntry(baseMeta, {
       previousPrice: currentStr || '—',

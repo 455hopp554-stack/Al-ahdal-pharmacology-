@@ -6,7 +6,7 @@ import {
   type PrecacheEntry,
 } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
-import { CacheFirst, NetworkFirst } from 'workbox-strategies';
+import { CacheFirst, NetworkOnly } from 'workbox-strategies';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 
@@ -45,8 +45,8 @@ interface SwScopeLike {
 
 const sw = self as unknown as SwScopeLike;
 
-const PROD_SHELL_CACHE = 'pharma-app-shell-v2';
-const PROD_ASSETS_CACHE = 'pharma-app-assets-v2';
+const PROD_SHELL_CACHE = 'pharma-app-shell-v3';
+const PROD_ASSETS_CACHE = 'pharma-app-assets-v3';
 const PROD_PACKS_CACHE = 'offline-medical-packs';
 const DEV_SHELL_CACHE = 'pharma-dev-shell-v1';
 const DEV_MODULES_CACHE = 'pharma-dev-modules-v1';
@@ -330,7 +330,15 @@ if (IS_DEV_SW) {
         const keys = await caches.keys();
         await Promise.all(
           keys
-            .filter((k) => k === DEV_SHELL_CACHE || k === DEV_MODULES_CACHE)
+            .filter(
+              (k) =>
+                k === DEV_SHELL_CACHE ||
+                k === DEV_MODULES_CACHE ||
+                k === 'pharma-app-shell-v1' ||
+                k === 'pharma-app-shell-v2' ||
+                k === 'pharma-app-assets-v1' ||
+                k === 'pharma-app-assets-v2'
+            )
             .map((k) => caches.delete(k))
         );
       })()
@@ -338,6 +346,12 @@ if (IS_DEV_SW) {
     // Warm all remaining offline views & assets non-blockingly so install/activate never stalls or aborts
     void warmSecondaryEntriesInBackground(secondaryManifest);
   });
+
+  // Never cache /api/* requests — always forward directly to network/serverless backend
+  registerRoute(
+    ({ url }) => url.origin === sw.location.origin && url.pathname.startsWith('/api/'),
+    new NetworkOnly()
+  );
 
   // Navigation requests (/, /index.html, /?fresh=..., SPA routes):
   // Always serve precached App Shell immediately offline & online without network blocking

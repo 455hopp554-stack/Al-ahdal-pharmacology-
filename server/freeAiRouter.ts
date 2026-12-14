@@ -1,7 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
 import {
+  CENTRAL_GEMINI_ACTIVE_MODELS,
+  CENTRAL_GEMINI_PRIMARY_MODEL,
   CURATED_AI_MODELS,
+  DEPRECATED_OR_BLOCKED_MODELS,
   findCuratedModel,
+  GEMINI_API_KEY_ENV_LABEL,
+  GEMINI_HTTP_OPTIONS,
   getModelsForTask,
   isModelDeprecatedOrBlocked,
   type AiTaskComplexity,
@@ -131,26 +136,9 @@ export const SPEND_LIMIT_SAR = 0 as const;
 export const EVIDENCE_VERIFICATION_NOTE_AR =
   'تنبيه التحقق الطبي: يُعتمد التحقق السريري عبر المصادر الموثوقة (OpenFDA / DailyMed / RxNorm / PubMed / SFDA) بمساعدة Google Gemini.';
 
-export const FREE_GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+export const FREE_GEMINI_MODELS = CENTRAL_GEMINI_ACTIVE_MODELS;
 
-const FORBIDDEN_PAID_GEMINI_MODELS = new Set([
-  'gemini-4-neon',
-  'gemini-4-carbon',
-  'gemini-4-argon',
-  'gemini-3-pro-image',
-  'gemini-nano-banana-2.1',
-  'gemini-3.1-flash-lite-image',
-  'gemini-omni-1.2-flash',
-  'genie-4',
-  'lyria-3-clip-preview',
-  'lyria-3-pro-preview',
-  'gemini-2.5-pro',
-  'gemini-1.5-pro',
-  'gemini-1.5-flash',
-  'gemini-2.0-flash',
-  'gemini-2.0-pro',
-  'gemini-2.0-flash-thinking',
-]);
+const FORBIDDEN_PAID_GEMINI_MODELS = DEPRECATED_OR_BLOCKED_MODELS;
 
 interface InternalProviderState {
   id: FreeProviderId;
@@ -179,17 +167,17 @@ interface InternalProviderState {
 const providerStates: Record<FreeProviderId, InternalProviderState> = {
   gemini: {
     id: 'gemini',
-    nameAr: 'Google Gemini (VITE_GEMINI_API_KEY)',
-    nameEn: 'Google Gemini API',
-    envVarName: 'VITE_GEMINI_API_KEY',
-    activeModel: FREE_GEMINI_MODELS[0],
-    visionModel: FREE_GEMINI_MODELS[0],
+    nameAr: 'Google Gemini (خادم التطبيق الآمن)',
+    nameEn: 'Google Gemini Server API',
+    envVarName: GEMINI_API_KEY_ENV_LABEL,
+    activeModel: CENTRAL_GEMINI_PRIMARY_MODEL,
+    visionModel: CENTRAL_GEMINI_PRIMARY_MODEL,
     fallbackModels: [...FREE_GEMINI_MODELS],
     supportsVision: true,
     supportsSearchGrounding: true,
     isFreeTier: true,
-    billingTierAr: 'يعمل حصرياً بمفتاح VITE_GEMINI_API_KEY (نماذج Gemini المجانية)',
-    freeTierBadge: 'VITE_GEMINI_API_KEY · الخطة المجانية',
+    billingTierAr: `يعمل حصرياً عبر الخادم باستخدام ${CENTRAL_GEMINI_PRIMARY_MODEL} (الخطة المجانية)`,
+    freeTierBadge: `${CENTRAL_GEMINI_PRIMARY_MODEL} · الخادم الآمن`,
     status: 'ready',
     cooldownUntil: 0,
     quota: {
@@ -199,7 +187,7 @@ const providerStates: Record<FreeProviderId, InternalProviderState> = {
       remainingTokens: null,
       limitTokens: null,
       resetAt: null,
-      noteAr: 'يعتمد حصرياً على Google Gemini عبر VITE_GEMINI_API_KEY مع التبديل الذكي بين gemini-4-hydrogen وgemini-3.1-flash-lite.',
+      noteAr: `يعمل حصرياً عبر Google Gemini من الخادم باستخدام النموذج المركزي ${CENTRAL_GEMINI_PRIMARY_MODEL} مع حماية كاملة لمفتاح API.`,
     },
     lastLatencyMs: null,
     lastCheckedAt: null,
@@ -232,7 +220,7 @@ export function getProviderApiKey(providerId: FreeProviderId = 'gemini'): string
     'MY_VITE_GEMINI_API_KEY',
     'YOUR_GEMINI_API_KEY',
   ]);
-  const candidates = [process.env.VITE_GEMINI_API_KEY, process.env.GEMINI_API_KEY];
+  const candidates = [process.env.GEMINI_API_KEY, process.env.VITE_GEMINI_API_KEY];
   for (const raw of candidates) {
     const clean = (raw || '').trim();
     if (clean && !placeholderSet.has(clean)) {
@@ -251,14 +239,14 @@ export function getGeminiFreeClient(): GoogleGenAI | null {
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    httpOptions: GEMINI_HTTP_OPTIONS,
   });
 }
 
 export function assertZeroSpendAllowed(providerId: FreeProviderId | string, modelId: string): void {
   if (providerId !== 'gemini') {
     blockedPaidAttempts++;
-    throw new Error(`PROVIDER_DISABLED: Only Google Gemini via VITE_GEMINI_API_KEY is enabled.`);
+    throw new Error(`PROVIDER_DISABLED: Only Google Gemini via server GEMINI_API_KEY is enabled.`);
   }
   if (isModelDeprecatedOrBlocked(modelId)) {
     blockedPaidAttempts++;
@@ -406,7 +394,7 @@ function recordProviderFailure(
       limitRequests: details.quotaLimit || st.quota.limitRequests,
       remainingRequests: '0',
       noteAr: isDaily
-        ? 'انتهت الحصة المجانية الحالية لمفتاح VITE_GEMINI_API_KEY مؤقتاً.'
+        ? 'انتهت الحصة المجانية الحالية لخدمة Google Gemini مؤقتاً.'
         : 'تجاوز مؤقت لحد الطلبات في الدقيقة لمحرك Google Gemini.',
     };
     return;
@@ -424,7 +412,7 @@ function recordProviderFailure(
     st.cooldownUntil = Date.now() + 120_000;
     st.quota = {
       ...st.quota,
-      noteAr: 'مفتاح VITE_GEMINI_API_KEY غير صالح أو مرفوض من خادم Google Gemini.',
+      noteAr: 'مفتاح GEMINI_API_KEY على الخادم غير صالح أو مرفوض من Google Gemini.',
     };
     return;
   }
@@ -492,7 +480,7 @@ export async function routeFreeAiTextJson<T>(options: {
   const ai = getGeminiFreeClient();
   if (!ai) {
     throw Object.assign(
-      new Error('مفتاح VITE_GEMINI_API_KEY غير مفعّل حالياً في إعدادات الخادم (Settings > Secrets).'),
+      new Error('مفتاح GEMINI_API_KEY غير مفعّل حالياً في إعدادات الخادم (Environment Variables).'),
       { code: 'AI_NOT_CONFIGURED', statusCode: 503 }
     );
   }
@@ -611,7 +599,7 @@ export async function routeFreeAiVisionJson<T>(options: {
   const ai = getGeminiFreeClient();
   if (!ai) {
     throw Object.assign(
-      new Error('مفتاح VITE_GEMINI_API_KEY غير مفعّل حالياً في إعدادات الخادم (Settings > Secrets).'),
+      new Error('مفتاح GEMINI_API_KEY غير مفعّل حالياً في إعدادات الخادم (Environment Variables).'),
       { code: 'AI_NOT_CONFIGURED', statusCode: 503 }
     );
   }
@@ -697,13 +685,15 @@ export async function testSingleFreeProvider(providerId: FreeProviderId = 'gemin
   sampleDrug?: string;
   latencyMs: number;
   messageAr: string;
+  technicalError?: string;
 }> {
   if (providerId !== 'gemini' || !isProviderConfigured('gemini')) {
     return {
       ok: false,
       provider: getProviderSummary('gemini'),
       latencyMs: 0,
-      messageAr: 'مفتاح VITE_GEMINI_API_KEY غير مفعّل بعد في متغيرات الخادم (Settings > Secrets).',
+      messageAr: 'مفتاح GEMINI_API_KEY غير مفعّل بعد في متغيرات الخادم (Environment Variables).',
+      technicalError: 'MISSING_SERVER_KEY: GEMINI_API_KEY is not configured in server environment.',
     };
   }
 
@@ -713,7 +703,7 @@ export async function testSingleFreeProvider(providerId: FreeProviderId = 'gemin
 
   try {
     const ai = getGeminiFreeClient();
-    if (!ai) throw new Error('VITE_GEMINI_API_KEY missing');
+    if (!ai) throw new Error('GEMINI_API_KEY missing on server');
     let lastGeminiErr: unknown = null;
     for (const modelId of FREE_GEMINI_MODELS) {
       try {
@@ -736,7 +726,7 @@ export async function testSingleFreeProvider(providerId: FreeProviderId = 'gemin
           provider: getProviderSummary('gemini'),
           sampleDrug: parsed?.drug || 'Paracetamol',
           latencyMs,
-          messageAr: `متصل بنجاح عبر Google Gemini (${modelId}) باستخدام VITE_GEMINI_API_KEY خلال ${latencyMs} مللي ثانية.`,
+          messageAr: `متصل بنجاح عبر خادم التطبيق الآمن ونموذج ${modelId} خلال ${latencyMs} مللي ثانية.`,
         };
       } catch (err) {
         lastGeminiErr = err;
@@ -752,12 +742,13 @@ export async function testSingleFreeProvider(providerId: FreeProviderId = 'gemin
       latencyMs: Date.now() - startedAt,
       messageAr:
         summary.status === 'quota_exhausted'
-          ? 'انتهت الحصة المجانية الحالية لمفتاح VITE_GEMINI_API_KEY مؤقتاً.'
+          ? 'انتهت الحصة المجانية الحالية لخدمة Google Gemini مؤقتاً.'
           : summary.status === 'rate_limited'
             ? 'تم تجاوز حد الطلبات المؤقت لمحرك Google Gemini — يرجى الانتظار قليلاً ثم المحاولة.'
             : summary.status === 'auth_error'
-              ? 'مفتاح VITE_GEMINI_API_KEY غير صالح أو مرفوض من الخادم.'
+              ? 'مفتاح GEMINI_API_KEY على الخادم غير صالح أو مرفوض من Google.'
               : `تعذر الاتصال بـ Google Gemini حالياً: ${summary.lastError}`,
+      technicalError: summary.lastError || undefined,
     };
   }
 }
