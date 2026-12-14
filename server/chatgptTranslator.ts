@@ -1,5 +1,4 @@
 import {
-  callOpenAiTextJson,
   getProviderSummary,
   isProviderConfigured,
   sanitizeSecretError,
@@ -119,10 +118,9 @@ export class ChatGptTranslationServiceError extends Error {
   }
 }
 
-const PREFERRED_MEDICAL_TRANSLATION_MODELS = [
-  'gpt-4o-mini',
-  'gpt-4.1-mini',
-  'gpt-4.1-nano',
+const GEMINI_MEDICAL_TRANSLATION_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
 ] as const;
 
 export function detectMedicalTextLanguageServer(text: string): 'en' | 'ar' {
@@ -334,21 +332,21 @@ ${options.rawText}
 }
 
 function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
-  const configured = isProviderConfigured('openai');
-  const summary = getProviderSummary('openai');
+  const configured = isProviderConfigured('gemini');
+  const summary = getProviderSummary('gemini');
 
   if (!configured) {
     return {
       configured: false,
       available: false,
       status: 'not_configured',
-      model: summary.activeModel || PREFERRED_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
       cooldownRemainingSeconds: 0,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
       lastLatencyMs: summary.lastLatencyMs,
       messageAr:
-        'يمكنك استخدام «الترجمة باستخدام ChatGPT المجاني» يدوياً مجاناً أو «الترجمة التلقائية المجانية» دون الحاجة لمفتاح OpenAI API مدفوع.',
+        'مفتاح VITE_GEMINI_API_KEY غير مفعّل في الخادم — يمكنك الاعتماد على «الترجمة المحلية (دون إنترنت)» مجاناً.',
     };
   }
 
@@ -357,13 +355,13 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: true,
       available: false,
       status: 'quota_exhausted',
-      model: summary.activeModel || PREFERRED_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
       cooldownRemainingSeconds: summary.cooldownRemainingSeconds,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
       lastLatencyMs: summary.lastLatencyMs,
       messageAr:
-        'انتهت حصة OpenAI API الحالية — يمكنك استخدام «الترجمة باستخدام ChatGPT المجاني» أو «الترجمة التلقائية المجانية».',
+        'انتهت الحصة المجانية الحالية لمحرك Google Gemini — يمكنك استخدام «الترجمة المحلية (دون إنترنت)» أو انتظار تجدد الحصة.',
     };
   }
 
@@ -372,13 +370,13 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: true,
       available: false,
       status: 'auth_error',
-      model: summary.activeModel || PREFERRED_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
       cooldownRemainingSeconds: summary.cooldownRemainingSeconds,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
       lastLatencyMs: summary.lastLatencyMs,
       messageAr:
-        'مفتاح OpenAI API في الخادم مرفوض — يمكنك متابعة الترجمة مجاناً عبر «الترجمة باستخدام ChatGPT المجاني» أو «الترجمة التلقائية المجانية».',
+        'مفتاح VITE_GEMINI_API_KEY في الخادم مرفوض — يرجى التحقق من المفتاح في إعدادات الخادم أو استخدام «الترجمة المحلية (دون إنترنت)».',
     };
   }
 
@@ -387,12 +385,12 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: true,
       available: false,
       status: 'rate_limited',
-      model: summary.activeModel || PREFERRED_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
       cooldownRemainingSeconds: summary.cooldownRemainingSeconds,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
       lastLatencyMs: summary.lastLatencyMs,
-      messageAr: `تم تجاوز الحد المؤقت للطلبات في OpenAI API (${summary.cooldownRemainingSeconds || 30} ث). يمكنك استخدام المحركات المجانية المتاحة.`,
+      messageAr: `تم تجاوز الحد المؤقت للطلبات في Google Gemini (${summary.cooldownRemainingSeconds || 30} ث). يمكنك استخدام «الترجمة المحلية (دون إنترنت)» الآن.`,
     };
   }
 
@@ -401,14 +399,14 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
       configured: true,
       available: false,
       status: 'error',
-      model: summary.activeModel || PREFERRED_MEDICAL_TRANSLATION_MODELS[0],
+      model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
       cooldownRemainingSeconds: summary.cooldownRemainingSeconds,
       lastCheckedAt: summary.lastCheckedAt,
       lastUsedAt: summary.lastUsedAt,
       lastLatencyMs: summary.lastLatencyMs,
       messageAr: summary.lastError
-        ? `تعذر الاتصال بخدمة OpenAI API حالياً: ${summary.lastError}`
-        : 'تعذر الاتصال بخدمة OpenAI API حالياً.',
+        ? `تعذر الاتصال بمحرك Google Gemini حالياً: ${summary.lastError}`
+        : 'تعذر الاتصال بمحرك Google Gemini حالياً.',
     };
   }
 
@@ -416,44 +414,40 @@ function buildStatusResponseFromSummary(): ChatGptTranslationStatus {
     configured: true,
     available: true,
     status: 'ready',
-    model: summary.activeModel || PREFERRED_MEDICAL_TRANSLATION_MODELS[0],
+    model: summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0],
     cooldownRemainingSeconds: 0,
     lastCheckedAt: summary.lastCheckedAt,
     lastUsedAt: summary.lastUsedAt,
     lastLatencyMs: summary.lastLatencyMs,
-    messageAr: `خدمة OpenAI API (${summary.activeModel || PREFERRED_MEDICAL_TRANSLATION_MODELS[0]}) متاحة، وتتوفر أيضاً خيارات الترجمة المجانية دائماً.`,
+    messageAr: `محرك Google Gemini (${summary.activeModel || GEMINI_MEDICAL_TRANSLATION_MODELS[0]}) نشط عبر مفتاح VITE_GEMINI_API_KEY.`,
   };
 }
 
 export async function getChatGptTranslationStatus(options?: {
   probe?: boolean;
 }): Promise<ChatGptTranslationStatus> {
-  if (options?.probe && isProviderConfigured('openai')) {
-    await testSingleFreeProvider('openai');
+  if (options?.probe && isProviderConfigured('gemini')) {
+    await testSingleFreeProvider('gemini');
   }
   return buildStatusResponseFromSummary();
 }
 
 /**
- * Passive zero-network summary of available zero-cost free-tier translation engines:
- * Google Cloud Translation (500k free chars/month) -> Gemini Free -> Free AI failover.
- * Never makes external probes or consumes any quota.
+ * Passive zero-network summary of available translation engines:
+ * Google Gemini (VITE_GEMINI_API_KEY) + offline medical dictionary fallback.
  */
 export function getFreeAiTranslationConfig(): FreeAiTranslationConfigSummary {
   const googleCloud = getGoogleCloudTranslationStatus();
   const providers = getFreeTranslationProvidersSummaryList();
 
-  const configuredAiCount = providers.filter((p) => p.configured).length;
-  const readyAiCount = providers.filter(
+  const configuredCount = providers.filter((p) => p.configured).length;
+  const readyCount = providers.filter(
     (p) =>
       p.configured &&
       p.status !== 'quota_exhausted' &&
       p.status !== 'rate_limited' &&
       p.status !== 'auth_error'
   ).length;
-
-  const configuredCount = configuredAiCount + (googleCloud.configured ? 1 : 0);
-  const readyCount = readyAiCount + (googleCloud.available ? 1 : 0);
 
   const primaryProviderReady = providers.find(
     (p) =>
@@ -463,37 +457,21 @@ export function getFreeAiTranslationConfig(): FreeAiTranslationConfigSummary {
       p.status !== 'auth_error'
   );
 
-  const primaryEngineId = googleCloud.available
-    ? 'google_cloud'
-    : primaryProviderReady?.id || 'offline_lexicon';
+  const primaryEngineId = primaryProviderReady?.id || 'offline_lexicon';
 
-  const primaryEngineNameAr = googleCloud.available
-    ? 'Google Cloud Translation (500,000 حرف/شهر مجاناً)'
-    : primaryProviderReady
-      ? primaryProviderReady.nameAr
-      : 'القاموس الطبي المحلي (دون إنترنت)';
+  const primaryEngineNameAr = primaryProviderReady
+    ? primaryProviderReady.nameAr
+    : 'القاموس الطبي المحلي (دون إنترنت)';
 
   let messageAr = '';
   if (configuredCount === 0) {
     messageAr =
-      'لا يوجد حالياً محرك ترجمة سحابي مفعّل على الخادم. يمكنك الاعتماد على «الترجمة المحلية (دون إنترنت)» داخل التطبيق دون أي تكلفة.';
+      'مفتاح VITE_GEMINI_API_KEY غير مفعّل حالياً على الخادم. يمكنك الاعتماد على «الترجمة المحلية (دون إنترنت)» داخل التطبيق دون أي تكلفة.';
   } else if (readyCount === 0) {
     messageAr =
-      'استُنفدت الحصة المجانية الحالية لجميع المحركات السحابية (Google Cloud / Gemini) — يُمنع التحويل التلقائي لأي خدمة مدفوعة. يمكنك استخدام «الترجمة المحلية (دون إنترنت)» أو انتظار تجدد الحصة.';
-  } else if (googleCloud.available) {
-    const backups = providers
-      .filter((p) => p.configured)
-      .map((p) => p.nameAr)
-      .join('، ');
-    messageAr = `المحرك الأساسي: Google Cloud Translation (متبقي ${googleCloud.remainingChars.toLocaleString('en-US')} من 500,000 حرف/شهر)${
-      backups ? ` · المحركات المساعدة عند نفاد الحصة: ${backups}` : ''
-    }.`;
+      'استُنفدت الحصة المجانية الحالية لمحرك Google Gemini — يمكنك استخدام «الترجمة المحلية (دون إنترنت)» أو انتظار تجدد الحصة.';
   } else {
-    const names = providers
-      .filter((p) => p.configured)
-      .map((p) => p.nameAr)
-      .join('، ');
-    messageAr = `${googleCloud.messageAr} المحركات المجانية النشطة داخل التطبيق (0 ر.س): ${names}.`;
+    messageAr = `المحرك السحابي النشط: ${primaryEngineNameAr} (يعمل عبر VITE_GEMINI_API_KEY فقط).`;
   }
 
   return {
@@ -508,9 +486,8 @@ export function getFreeAiTranslationConfig(): FreeAiTranslationConfigSummary {
 }
 
 /**
- * Strictly free-tier automatic medical translation:
- * Cache -> Google Cloud Translation (500k free/month) -> Gemini Free -> Free AI failover.
- * Explicitly excludes paid billing and external links; 100% inside Pharmacology at 0 SAR spend.
+ * Automatic medical translation powered exclusively by Google Gemini (VITE_GEMINI_API_KEY)
+ * with LRU cache and offline medical dictionary fallback.
  */
 export async function translateMedicalFieldWithFreeAi(
   req: ChatGptTranslateRequest
@@ -649,174 +626,17 @@ export async function translateMedicalFieldWithFreeAi(
 export async function translateMedicalFieldWithChatGpt(
   req: ChatGptTranslateRequest
 ): Promise<ChatGptTranslateResult> {
-  const rawText = typeof req.text === 'string' ? req.text.trim() : '';
-  if (!rawText) {
-    throw new ChatGptTranslationServiceError(
-      'EMPTY_SOURCE_TEXT',
-      'النص الأصلي للحقل فارغ؛ أدخل نصاً طبياً قبل طلب الترجمة عبر ChatGPT.',
-      400,
-      getProviderSummary('openai').status
-    );
-  }
-  if (rawText.length > 20_000) {
-    throw new ChatGptTranslationServiceError(
-      'TEXT_TOO_LONG',
-      'يتجاوز النص الحد الأقصى المسموح به للترجمة (20,000 حرف).',
-      400,
-      getProviderSummary('openai').status
-    );
-  }
-
-  const fieldKey = clampField(req.fieldKey, 128) || 'generalField';
-  const fieldLabel = clampField(req.fieldLabel, 200) || fieldKey;
-
-  if (!isProviderConfigured('openai')) {
-    throw new ChatGptTranslationServiceError(
-      'OPENAI_NOT_CONFIGURED',
-      'مفتاح OPENAI_API_KEY غير مضاف. يمكنك استخدام «الترجمة باستخدام ChatGPT المجاني» أو «الترجمة التلقائية المجانية» مباشرة دون الحاجة لمفتاح API.',
-      503,
-      'not_configured'
-    );
-  }
-
-  const currentSummary = getProviderSummary('openai');
-  if (currentSummary.status === 'quota_exhausted' && currentSummary.cooldownRemainingSeconds > 0) {
-    throw new ChatGptTranslationServiceError(
-      'OPENAI_QUOTA_EXHAUSTED',
-      'رصيد OpenAI API غير متوفر أو انتهت الحصة (insufficient_quota). يمكنك استخدام «الترجمة باستخدام ChatGPT المجاني» أو «الترجمة التلقائية المجانية».',
-      429,
-      'quota_exhausted'
-    );
-  }
-  if (currentSummary.status === 'rate_limited' && currentSummary.cooldownRemainingSeconds > 0) {
-    throw new ChatGptTranslationServiceError(
-      'OPENAI_RATE_LIMITED',
-      `تم تجاوز حد الطلبات المؤقت لدى OpenAI API. يُرجى الانتظار ${currentSummary.cooldownRemainingSeconds} ثانية أو استخدام المحركات المجانية.`,
-      429,
-      'rate_limited'
-    );
-  }
-
-  const detectedSource = detectMedicalTextLanguageServer(rawText);
-  const sourceLang: 'en' | 'ar' =
-    req.direction === 'en-to-ar'
-      ? 'en'
-      : req.direction === 'ar-to-en'
-        ? 'ar'
-        : detectedSource;
-  const targetLang: 'en' | 'ar' = sourceLang === 'en' ? 'ar' : 'en';
-
-  const { systemPrompt, userPrompt } = buildClinicalTranslationPromptParts({
-    fieldKey,
-    fieldLabel,
-    rawText,
-    sourceLang,
-    targetLang,
-    drugContext: req.drugContext,
-  });
-
-  try {
-    const aiRes = await callOpenAiTextJson<{
-      translatedText?: string;
-      detectedSourceLang?: string;
-      targetLang?: string;
-      formattingSummaryAr?: string;
-      clinicalAmbiguityNoteAr?: string;
-    }>({
-      systemPrompt,
-      userPrompt,
-      timeoutMs: 28_000,
-      models: PREFERRED_MEDICAL_TRANSLATION_MODELS,
-    });
-
-    const translatedText =
-      typeof aiRes.data?.translatedText === 'string'
-        ? aiRes.data.translatedText.trim()
-        : '';
-    if (!translatedText) {
-      throw new ChatGptTranslationServiceError(
-        'EMPTY_CHATGPT_RESPONSE',
-        'لم يُرجع خادم ChatGPT نصاً مترجماً صالحاً. لم يتم حفظ أي شيء.',
-        502,
-        'error'
-      );
-    }
-
-    const preservedNumbersCheck = verifyPreservedNumericTokens(rawText, translatedText);
-
-    return {
-      translatedText,
-      sourceLang,
-      targetLang,
-      mode: 'chatgpt',
-      modelId: aiRes.modelId,
-      sourceLabel: `ChatGPT (${aiRes.modelId})`,
-      latencyMs: aiRes.latencyMs,
-      formattingSummaryAr: clampField(aiRes.data?.formattingSummaryAr, 300),
-      clinicalAmbiguityNoteAr: clampField(aiRes.data?.clinicalAmbiguityNoteAr, 500),
-      preservedNumbersCheck,
-    };
-  } catch (err) {
-    if (err instanceof ChatGptTranslationServiceError) {
-      throw err;
-    }
-    const eObj = err as { httpStatus?: number; message?: string };
-    const status = eObj?.httpStatus;
-    const rawMsg = sanitizeSecretError(err instanceof Error ? err.message : String(err));
-    const lower = rawMsg.toLowerCase();
-
-    if (
-      status === 401 ||
-      status === 403 ||
-      lower.includes('invalid_api_key') ||
-      lower.includes('incorrect api key')
-    ) {
-      throw new ChatGptTranslationServiceError(
-        'OPENAI_AUTH_ERROR',
-        'فشلت المصادقة مع OpenAI API. يمكنك استخدام «الترجمة باستخدام ChatGPT المجاني» أو «الترجمة التلقائية المجانية» مجاناً.',
-        401,
-        'auth_error'
-      );
-    }
-
-    if (
-      status === 402 ||
-      lower.includes('insufficient_quota') ||
-      lower.includes('exceeded your current quota') ||
-      lower.includes('credit balance') ||
-      lower.includes('billing')
-    ) {
-      throw new ChatGptTranslationServiceError(
-        'OPENAI_QUOTA_EXHAUSTED',
-        'انتهت حصة OpenAI API. يمكنك استخدام «الترجمة باستخدام ChatGPT المجاني» أو «الترجمة التلقائية المجانية».',
-        429,
-        'quota_exhausted'
-      );
-    }
-
-    if (status === 429 || lower.includes('rate limit')) {
-      throw new ChatGptTranslationServiceError(
-        'OPENAI_RATE_LIMITED',
-        'تم تجاوز حد الطلبات المؤقت لـ OpenAI API. يمكنك استخدام المحركات المجانية المتاحة.',
-        429,
-        'rate_limited'
-      );
-    }
-
-    if (lower.includes('timeout') || lower.includes('aborted')) {
-      throw new ChatGptTranslationServiceError(
-        'OPENAI_TIMEOUT',
-        'انتهت مهلة الاتصال بخادم OpenAI دون استلام ترجمة مكتملة.',
-        504,
-        'error'
-      );
-    }
-
-    throw new ChatGptTranslationServiceError(
-      'OPENAI_UPSTREAM_ERROR',
-      `تعذر إتمام الترجمة عبر ChatGPT API حالياً (${rawMsg.slice(0, 180)}). لم يتم حفظ أي تغيير.`,
-      502,
-      'error'
-    );
-  }
+  const res = await translateMedicalFieldWithFreeAi(req);
+  return {
+    translatedText: res.translatedText,
+    sourceLang: res.sourceLang,
+    targetLang: res.targetLang,
+    mode: 'chatgpt',
+    modelId: res.modelId,
+    sourceLabel: res.sourceLabel,
+    latencyMs: res.latencyMs,
+    formattingSummaryAr: res.formattingSummaryAr,
+    clinicalAmbiguityNoteAr: res.clinicalAmbiguityNoteAr,
+    preservedNumbersCheck: res.preservedNumbersCheck,
+  };
 }

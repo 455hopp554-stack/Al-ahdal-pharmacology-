@@ -215,8 +215,8 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
   const [includeClinicalLookup, setIncludeClinicalLookup] = useState(
     () => initialSavedSmart?.includeClinicalLookup ?? true
   );
-  const [enginePreference, setEnginePreference] = useState<AiEnginePreference>(
-    () => initialSavedSmart?.enginePreference ?? 'auto'
+  const [enginePreference, setEnginePreference] = useState<AiEnginePreference>(() =>
+    initialSavedSmart?.enginePreference === 'gemini' ? 'gemini' : 'auto'
   );
   const [preferredModelId, setPreferredModelId] = useState<string | 'auto'>(
     () => initialSavedSmart?.preferredModelId ?? 'auto'
@@ -1644,7 +1644,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
       )
     : [];
 
-  const openAiProvider = providersSnapshot?.providers.find((p) => p.id === 'openai');
+  const geminiProvider = providersSnapshot?.providers.find((p) => p.id === 'gemini');
 
   const renderEngineSelector = (compact = false) => {
     const engineOptions: Array<{
@@ -1652,23 +1652,11 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
       label: string;
       sub: string;
     }> = [
-      { id: 'auto', label: 'تلقائي', sub: 'الأسرع مجاناً' },
-      { id: 'gemini', label: 'Gemini', sub: 'خطة مجانية' },
-      { id: 'chatgpt', label: 'ChatGPT', sub: 'OpenAI API' },
-      { id: 'combined', label: 'بحث مشترك', sub: 'محركان + مراجعة' },
+      { id: 'auto', label: 'تلقائي ذكي', sub: 'اختيار نموذج Gemini الأنسب' },
+      { id: 'gemini', label: 'Google Gemini', sub: 'VITE_GEMINI_API_KEY' },
     ];
 
     const catalogItems = providersSnapshot?.modelsCatalog || [];
-    const configuredModelsCount = catalogItems.filter((m) => m.configured).length;
-    const providerOrderForSelect: FreeProviderId[] = [
-      'gemini',
-      'groq',
-      'openrouter',
-      'cloudflare',
-      'openai',
-      'cerebras',
-      'huggingface',
-    ];
 
     return (
       <div
@@ -1679,30 +1667,28 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-200">
             <Cpu className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-            <span>محرك الذكاء الاصطناعي ({catalogItems.length || 18}+ نموذجاً):</span>
+            <span>محرك الذكاء الاصطناعي (Google Gemini):</span>
           </div>
-          {openAiProvider && (
+          {geminiProvider && (
             <span
               className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
-                openAiProvider.configured && openAiProvider.status === 'ready'
+                geminiProvider.configured && geminiProvider.status === 'ready'
                   ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                  : openAiProvider.configured
+                  : geminiProvider.configured
                     ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
                     : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
               }`}
             >
-              {openAiProvider.configured
-                ? openAiProvider.status === 'ready'
-                  ? `ChatGPT متصل (${openAiProvider.activeModel})`
-                  : openAiProvider.status === 'quota_exhausted'
-                    ? 'ChatGPT: رصيد API مستنفد (تحويل تلقائي)'
-                    : 'ChatGPT: تحويل تلقائي مؤقت'
-                : `${configuredModelsCount} نموذج نشط بالخادم`}
+              {geminiProvider.configured
+                ? geminiProvider.status === 'ready'
+                  ? `متصل (${geminiProvider.activeModel})`
+                  : 'محدود مؤقتاً'
+                : 'VITE_GEMINI_API_KEY غير مفعّل'}
             </span>
           )}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5">
           {engineOptions.map((opt) => {
             const active = enginePreference === opt.id;
             return (
@@ -1712,11 +1698,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                 onClick={() => setEnginePreference(opt.id)}
                 className={`px-2.5 py-1.5 rounded-lg border text-right transition-colors ${
                   active
-                    ? opt.id === 'combined'
-                      ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
-                      : opt.id === 'chatgpt'
-                        ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
-                        : 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-sky-400'
                 }`}
               >
@@ -1741,39 +1723,18 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
             <select
               value={preferredModelId}
               onChange={(e) => setPreferredModelId(e.target.value || 'auto')}
-              aria-label="تحديد نموذج ذكاء اصطناعي محدد"
+              aria-label="تحديد نموذج Google Gemini"
               className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-100"
             >
               <option value="auto">تلقائي ذكي حسب تعقيد المهمة (موصى به)</option>
-              {providerOrderForSelect.map((pid) => {
-                const groupModels = catalogItems.filter((m) => m.providerId === pid);
-                if (groupModels.length === 0) return null;
-                const pTitle = groupModels[0].providerNameAr;
-                const isReadyGroup = groupModels[0].configured;
-                return (
-                  <optgroup
-                    key={pid}
-                    label={`${pTitle} ${isReadyGroup ? '✓ مفعّل' : '(بانتظار مفتاح بالخادم)'}`}
-                  >
-                    {groupModels.map((m) => (
-                      <option key={`${m.providerId}:${m.modelId}`} value={m.modelId}>
-                        {m.labelAr} · {m.tier === 'fast' ? 'سريع' : m.tier === 'complex' ? 'عميق' : 'متوازن'}
-                        {m.supportsVision ? ' · رؤية' : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                );
-              })}
+              {catalogItems.map((m) => (
+                <option key={`${m.providerId}:${m.modelId}`} value={m.modelId}>
+                  {m.labelAr} · {m.tier === 'fast' ? 'سريع' : m.tier === 'complex' ? 'عميق' : 'متوازن'}
+                  {m.supportsVision ? ' · رؤية' : ''}
+                </option>
+              ))}
             </select>
           </div>
-        )}
-
-        {(enginePreference === 'chatgpt' || enginePreference === 'combined') && (
-          <p className="text-[10px] leading-relaxed text-slate-600 dark:text-slate-300">
-            {openAiProvider?.configured
-              ? 'يعمل النظام بموازنة تلقائية بين المحركات النشطة والمجانية (Gemini / Groq / OpenRouter / Cloudflare) مع التبديل الفوري عند امتلاء أي حصة.'
-              : 'تعمل جميع عمليات التعرف والبحث عبر المحركات المجانية النشطة بالخادم (Gemini / Groq / OpenRouter / Cloudflare) بتكلفة 0 ر.س دون الحاجة لإعداد مفتاح مدفوع.'}
-          </p>
         )}
       </div>
     );
@@ -1817,12 +1778,12 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                     ? 'bg-emerald-600 text-white border-emerald-600'
                     : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
                 }`}
-                title="إعدادات وحالة المحركات الذكية والحصة (المجاني + OpenAI)"
+                title="إعدادات وحالة محرك Google Gemini (VITE_GEMINI_API_KEY)"
               >
                 <Settings className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">المحركات والحصة</span>
+                <span className="hidden sm:inline">حالة Gemini</span>
                 <span className="px-1 py-0.2 rounded bg-white/80 dark:bg-slate-900/80 text-emerald-700 dark:text-emerald-300 font-mono text-[10px]">
-                  {openAiProvider?.configured ? 'مجاني + OpenAI' : '0 ر.س'}
+                  Gemini
                 </span>
               </button>
 
@@ -1876,7 +1837,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       <h3 className="text-xs sm:text-sm font-bold text-emerald-900 dark:text-emerald-200">
-                        إدارة المحركات الذكية · المجاني 100% + ChatGPT (OpenAI API)
+                        إدارة محرك Google Gemini (VITE_GEMINI_API_KEY)
                       </h3>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -1901,75 +1862,24 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
 
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-900/90 dark:text-emerald-200/90">
                     <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold">
-                      حد الإنفاق المجاني: {providersSnapshot?.spendLimitSar ?? 0} ريال (مغلق تلقائياً)
+                      المفتاح المعتمد: VITE_GEMINI_API_KEY (على الخادم فقط)
                     </span>
                     <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold">
                       حظر النماذج غير المصرحة: مفعّل ({providersSnapshot?.blockedPaidAttempts ?? 0} محظور)
                     </span>
                     {providersSnapshot && (
-                      <>
-                        <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-mono">
-                          نماذج OpenRouter المجانية: {providersSnapshot.openRouterFreeCatalogCount}
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold">
-                          إجمالي الكتالوج: {providersSnapshot.modelsCatalog?.length ?? 0} نموذجاً
-                        </span>
-                      </>
+                      <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 font-semibold">
+                        النماذج المتاحة: {providersSnapshot.modelsCatalog?.length ?? 2}
+                      </span>
                     )}
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                    تُحفظ مفاتيح الربط في الخادم فقط (Settings &gt; Secrets) ولا تظهر في المتصفح. تشمل البنية محركات Gemini وGroq وOpenRouter (:free وopenrouter/free) وCloudflare (10,000 Neurons/يوم مجاناً على خطة Workers Free) وCerebras وHugging Face وOpenAI API مع توزيع ذكي حسب تعقيد المهمة وتبديل تلقائي عند امتلاء الحصة.
+                    يعمل الذكاء الاصطناعي في التطبيق حصرياً عبر Google Gemini باستخدام مفتاح <span className="font-mono font-semibold">VITE_GEMINI_API_KEY</span> المحفوظ في الخادم فقط (Settings &gt; Secrets)، مع اختيار تلقائي ذكي بين <span className="font-mono">gemini-4-hydrogen</span> و<span className="font-mono">gemini-3.1-flash-lite</span>.
                   </p>
                 </div>
 
                 {providersSnapshot && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-xs">
-                    <label className="space-y-1">
-                      <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
-                        استراتيجية التوزيع التلقائي
-                      </span>
-                      <select
-                        value={providersSnapshot.routingStrategy}
-                        disabled={savingRouting}
-                        onChange={(e) =>
-                          void handleUpdateRouting({
-                            routingStrategy: e.target.value as RoutingStrategy,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                      >
-                        <option value="auto">تلقائي ذكي (Gemini ثم Groq ثم Cloudflare ثم OpenRouter)</option>
-                        <option value="gemini_first">Gemini المجاني أولاً</option>
-                        <option value="groq_first">Groq المجاني أولاً (GPT-OSS / Qwen / Llama)</option>
-                        <option value="cloudflare_first">Cloudflare Workers AI أولاً</option>
-                        <option value="openrouter_first">OpenRouter (:free و openrouter/free) أولاً</option>
-                        <option value="openai_first">ChatGPT (OpenAI API) أولاً ثم Gemini</option>
-                      </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
-                        تثبيت محرك مفضل (مع التبديل التلقائي)
-                      </span>
-                      <select
-                        value={providersSnapshot.preferredProvider}
-                        disabled={savingRouting}
-                        onChange={(e) =>
-                          void handleUpdateRouting({
-                            preferredProvider: e.target.value as FreeProviderId | 'auto',
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                      >
-                        <option value="auto">اختيار تلقائي حسب الجاهزية</option>
-                        <option value="gemini">Google Gemini (الخطة المجانية)</option>
-                        <option value="groq">Groq Cloud (GPT-OSS / Qwen / Llama)</option>
-                        <option value="openrouter">OpenRouter (Gemma / Nemotron / LFM / free)</option>
-                        <option value="cloudflare">Cloudflare Workers AI (Llama / Qwen / DeepSeek)</option>
-                        <option value="openai">ChatGPT (OpenAI API)</option>
-                        <option value="cerebras">Cerebras Cloud (مجاني)</option>
-                        <option value="huggingface">Hugging Face Router (مجاني)</option>
-                      </select>
-                    </label>
                     <label className="space-y-1">
                       <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
                         وضع الإدخال الافتراضي
@@ -1984,15 +1894,13 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                         }
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                       >
-                        <option value="auto">تلقائي ذكي</option>
-                        <option value="gemini">Gemini فقط (مع بدائل مجانية)</option>
-                        <option value="chatgpt">ChatGPT أولاً (مع تحويل مجاني)</option>
-                        <option value="combined">بحث مشترك (محركان + مراجعة المصادر)</option>
+                        <option value="auto">تلقائي ذكي (موصى به)</option>
+                        <option value="gemini">Google Gemini مباشرة</option>
                       </select>
                     </label>
                     <label className="space-y-1">
                       <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
-                        تثبيت نموذج افتراضي (أو التوزيع التلقائي حسب المهمة)
+                        تثبيت نموذج Gemini افتراضي (أو التوزيع التلقائي حسب المهمة)
                       </span>
                       <select
                         value={preferredModelId}
@@ -2180,13 +2088,9 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                             </span>
                           </div>
                           <div>
-                            الحصة / المتبقي:{' '}
+                            الحصة / المفتاح:{' '}
                             <span className="font-mono font-semibold">
-                              {prov.quota.remainingRequests !== null
-                                ? `${prov.quota.remainingRequests}${prov.quota.limitRequests ? ` / ${prov.quota.limitRequests}` : ''} طلب${prov.quota.remainingTokens ? ` · ${prov.quota.remainingTokens} توكن` : ''}`
-                                : prov.isFreeTier
-                                  ? 'خطة مجانية مفتوحة'
-                                  : 'حسب رصيد/حصة OpenAI API'}
+                              {prov.configured ? 'VITE_GEMINI_API_KEY نشط' : 'بانتظار VITE_GEMINI_API_KEY'}
                             </span>
                           </div>
                           <div>
@@ -2235,9 +2139,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                       <span>
                         المحرك النشط:{' '}
                         <strong>
-                          {providersSnapshot.providers.find(
-                            (p) => p.id === providersSnapshot.activePrimaryProvider
-                          )?.nameAr || 'خطة مجانية متعددة المزودين'}
+                          {providersSnapshot.providers[0]?.nameAr || 'Google Gemini (VITE_GEMINI_API_KEY)'}
                         </strong>
                       </span>
                     </div>
@@ -2249,7 +2151,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                       }}
                       className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline"
                     >
-                      عرض الحصة والتبديل التلقائي ({providersSnapshot.providers.filter((p) => p.configured).length}/{providersSnapshot.providers.length})
+                      فحص الحالة والنماذج ({providersSnapshot.providers.filter((p) => p.configured).length}/{providersSnapshot.providers.length})
                     </button>
                   </div>
                 )}

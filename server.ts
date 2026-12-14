@@ -28,9 +28,7 @@ import {
 } from './server/freeAiRouter.ts';
 
 function parseEnginePreference(raw: unknown): AiEnginePreference {
-  return raw === 'gemini' || raw === 'chatgpt' || raw === 'combined' || raw === 'auto'
-    ? raw
-    : 'auto';
+  return raw === 'gemini' ? 'gemini' : 'auto';
 }
 
 function parsePreferredModelId(raw: unknown): string | 'auto' | undefined {
@@ -1805,10 +1803,10 @@ function handleAiError(err: unknown, res: Response) {
     const isDaily = details.quotaScope === 'daily_exhausted';
     const limitNote = details.quotaLimit ? ` (الحد المجاني: ${details.quotaLimit} طلباً يومياً)` : '';
     const errorMsg = isDaily
-      ? `تم استنفاد الحصة المجانية المتاحة حالياً لجميع محركات الذكاء الاصطناعي المفعّلة (رمز 429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}${limitNote}). يمكنك تفعيل مزود مجاني إضافي (مثل Groq أو OpenRouter :free) في متغيرات الخادم دون أي تكلفة، أو المتابعة بالإدخال اليدوي الآن.`
+      ? `تم استنفاد الحصة المجانية المتاحة حالياً لمحرك Google Gemini (رمز 429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}${limitNote}). يمكنك المحاولة لاحقاً أو المتابعة بالإدخال اليدوي الآن.`
       : retrySec
-        ? `تم تجاوز حد الطلبات المؤقت للخطة المجانية (429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}). يمكنك إعادة المحاولة بعد ${retrySec} ثانية.`
-        : `تم تجاوز حد الطلبات المؤقت للخطة المجانية (429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}). يرجى الانتظار نحو دقيقة وإعادة المحاولة أو الإدخال يدوياً.`;
+        ? `تم تجاوز حد الطلبات المؤقت لـ Google Gemini (429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}). يمكنك إعادة المحاولة بعد ${retrySec} ثانية.`
+        : `تم تجاوز حد الطلبات المؤقت لـ Google Gemini (429 / ${details.apiStatus || 'RESOURCE_EXHAUSTED'}). يرجى الانتظار نحو دقيقة وإعادة المحاولة أو الإدخال يدوياً.`;
 
     res.status(429).json({
       error: errorMsg,
@@ -1834,7 +1832,7 @@ function handleAiError(err: unknown, res: Response) {
   ) {
     console.warn('[Pharmacology AI Auth]:', sanitizedReason);
     res.status(503).json({
-      error: 'مفتاح مزود الذكاء الاصطناعي غير مفعّل أو غير صالح في إعدادات الخادم (Settings > Secrets). يمكنك التحقق من حالة المزودين في إعدادات المحركات المجانية أو المتابعة بالإدخال اليدوي.',
+      error: 'مفتاح VITE_GEMINI_API_KEY غير مفعّل أو غير صالح في إعدادات الخادم (Settings > Secrets). يمكنك التحقق من حالة Google Gemini أو المتابعة بالإدخال اليدوي.',
       code: 'API_KEY_INVALID',
       reason: sanitizedReason,
     });
@@ -2164,23 +2162,14 @@ async function startServer() {
 
   app.post('/api/ai/providers/test', async (req: Request, res: Response) => {
     const body = req.body as { providerId?: FreeProviderId };
-    const allowed: FreeProviderId[] = [
-      'gemini',
-      'openai',
-      'groq',
-      'openrouter',
-      'cloudflare',
-      'cerebras',
-      'huggingface',
-    ];
-    if (!body?.providerId || !allowed.includes(body.providerId)) {
+    if (body?.providerId && body.providerId !== 'gemini') {
       res.status(400).json({
-        error: 'معرف مزود الذكاء الاصطناعي غير صالح.',
+        error: 'المزود الوحيد المعتمد في التطبيق هو Google Gemini (VITE_GEMINI_API_KEY).',
         code: 'INVALID_PROVIDER_ID',
       });
       return;
     }
-    const result = await testSingleFreeProvider(body.providerId);
+    const result = await testSingleFreeProvider('gemini');
     const snapshot = await getFreeAiRouterSnapshot(false);
     res.json({ ...result, snapshot });
   });
@@ -3024,26 +3013,6 @@ Output ONLY a single JSON object:
               enginePreference,
               taskComplexity: 'standard',
               preferredModelId,
-              geminiCaller:
-                enginePreference === 'combined'
-                  ? async (geminiClient, modelId) => {
-                      const lookupResponse = await geminiClient.models.generateContent({
-                        model: modelId,
-                        contents: barcodePrompt,
-                        config: {
-                          tools: [{ googleSearch: {} }],
-                          thinkingConfig: {
-                            thinkingLevel:
-                              modelId === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
-                          },
-                        },
-                      });
-                      const chunks =
-                        lookupResponse.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-                      groundingChunksAll.push(...chunks);
-                      return lookupResponse.text;
-                    }
-                  : undefined,
               timeoutMs: 24_000,
             });
             parsed = routedBarcode.data;
@@ -4421,15 +4390,15 @@ Output ONLY JSON:
         configured: false,
         available: false,
         status: 'error',
-        model: 'gpt-4o-mini',
+        model: PRIMARY_MODEL_ID,
         cooldownRemainingSeconds: 0,
         lastCheckedAt: new Date().toISOString(),
         lastUsedAt: null,
         lastLatencyMs: null,
         messageAr:
           err instanceof Error
-            ? `تعذر فحص حالة خدمة ChatGPT: ${err.message}`
-            : 'تعذر فحص حالة خدمة ChatGPT.',
+            ? `تعذر فحص حالة خدمة الترجمة (Google Gemini): ${err.message}`
+            : 'تعذر فحص حالة خدمة الترجمة (Google Gemini).',
       });
     }
   });
@@ -4469,7 +4438,7 @@ Output ONLY JSON:
         return;
       }
       res.status(500).json({
-        error: 'حدث خطأ غير متوقع في خادم الترجمة عبر ChatGPT. لم يتم حفظ أي ترجمة.',
+        error: 'حدث خطأ غير متوقع في خادم الترجمة عبر Google Gemini. لم يتم حفظ أي ترجمة.',
         code: 'TRANSLATION_INTERNAL_ERROR',
         providerStatus: 'error',
       });

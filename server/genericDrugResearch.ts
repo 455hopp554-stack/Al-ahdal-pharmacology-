@@ -1,8 +1,6 @@
 import { ThinkingLevel, type GoogleGenAI } from '@google/genai';
 import {
   assertZeroSpendAllowed,
-  callOpenAiTextJson,
-  isProviderConfigured,
   markGeminiExternalFailure,
   markGeminiExternalSuccess,
   routeFreeAiTextJson,
@@ -332,7 +330,7 @@ async function resolveCanonicalGenericTerms(
       systemPrompt:
         'Convert an Arabic or mixed drug generic name into its exact international nonproprietary name (INN) and USAN alias in JSON.',
       userPrompt: `Input drug generic name: "${cleaned}"\nReturn ONLY JSON: {"canonicalEnglish": "", "usanAlias": "", "saltHint": ""}`,
-      enginePreference: enginePreference === 'combined' ? 'auto' : enginePreference,
+      enginePreference,
       taskComplexity: 'fast',
       preferredModelId,
       geminiCaller: async (geminiClient, modelId) => {
@@ -807,99 +805,6 @@ Return a dense, structured factual research digest in English/Arabic with clear 
   }
 }
 
-interface OpenAiPharmacologyRefSummary {
-  status: 'success' | 'empty' | 'error';
-  summaryText: string;
-  modelId: string;
-  errorNote: string;
-}
-
-async function queryOpenAiPharmacologyReference(
-  genericQuery: string,
-  canonicalEnglish: string
-): Promise<OpenAiPharmacologyRefSummary> {
-  if (!isProviderConfigured('openai')) {
-    return {
-      status: 'empty',
-      summaryText: '',
-      modelId: '',
-      errorNote: 'OPENAI_API_KEY غير مضاف في الخادم',
-    };
-  }
-
-  const prompt = `
-Provide a concise, strictly factual clinical pharmacology cross-check for generic medication "${canonicalEnglish}" (user query: "${genericQuery}").
-Cover ONLY well-established reference facts (FDA, EMA SmPC, WHO EML/ATC, BNF, Saudi SFDA markets):
-1. Known chemical salts/esters/hydrates and whether dosing/release differs.
-2. Major international commercial brand names across Saudi Arabia/GCC, Egypt, Jordan, USA, UK/Europe with known manufacturer where established.
-3. Standard strengths and dosage forms with dosing nuances across formulations.
-4. Clinically important food/beverage/meal-timing interactions.
-5. Known FDA vs EMA vs WHO clinical discrepancies (e.g., max daily dose, pediatric cutoffs, renal thresholds, pregnancy classification).
-6. High-value pharmacist clinical pearls & therapeutic equivalents.
-
-Return ONLY valid JSON:
-{
-  "saltsAndVariants": ["..."],
-  "internationalBrandsSummary": "...",
-  "formulationsSummary": "...",
-  "foodInteractionsSummary": "...",
-  "referenceDiscrepancies": "...",
-  "clinicalPearls": "..."
-}
-`.trim();
-
-  try {
-    const res = await callOpenAiTextJson<{
-      saltsAndVariants?: string[];
-      internationalBrandsSummary?: string;
-      formulationsSummary?: string;
-      foodInteractionsSummary?: string;
-      referenceDiscrepancies?: string;
-      clinicalPearls?: string;
-    }>({
-      systemPrompt:
-        'You are a senior clinical pharmacology reference verifier. Output concise, accurate facts in strict JSON without inventing registration numbers or prices.',
-      userPrompt: prompt,
-      timeoutMs: 20_000,
-    });
-    const d = res.data || {};
-    const parts = [
-      Array.isArray(d.saltsAndVariants) && d.saltsAndVariants.length > 0
-        ? `Salts/Variants: ${d.saltsAndVariants.join(', ')}`
-        : '',
-      d.internationalBrandsSummary ? `International Brands: ${d.internationalBrandsSummary}` : '',
-      d.formulationsSummary ? `Formulations & Dosing: ${d.formulationsSummary}` : '',
-      d.foodInteractionsSummary ? `Food Interactions: ${d.foodInteractionsSummary}` : '',
-      d.referenceDiscrepancies ? `Reference Discrepancies: ${d.referenceDiscrepancies}` : '',
-      d.clinicalPearls ? `Clinical Pearls: ${d.clinicalPearls}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    return {
-      status: parts ? 'success' : 'empty',
-      summaryText: parts.slice(0, 4500),
-      modelId: res.modelId,
-      errorNote: '',
-    };
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err || '');
-    const lower = rawMsg.toLowerCase();
-    const friendly =
-      lower.includes('insufficient_quota') || lower.includes('402')
-        ? 'رصيد OpenAI API غير متوفر أو مستنفد — تم التحويل للمصادر الرسمية والمجانية.'
-        : lower.includes('429') || lower.includes('rate limit')
-          ? 'تم بلوغ حد الطلبات المؤقت في OpenAI API.'
-          : 'تعذر إتمام المراجعة المرجعية عبر ChatGPT مؤقتاً.';
-    return {
-      status: 'error',
-      summaryText: '',
-      modelId: '',
-      errorNote: friendly,
-    };
-  }
-}
-
 export async function runComprehensiveGenericDrugResearch(
   params: {
     genericName: string;
@@ -915,9 +820,6 @@ export async function runComprehensiveGenericDrugResearch(
     : [];
   const enginePreference: AiEnginePreference = params.enginePreference || 'auto';
   const preferredModelId = params.preferredModelId;
-  const useOpenAiReference =
-    (enginePreference === 'chatgpt' || enginePreference === 'combined') &&
-    isProviderConfigured('openai');
 
   const resolved = await resolveCanonicalGenericTerms(
     rawQuery,
@@ -927,7 +829,7 @@ export async function runComprehensiveGenericDrugResearch(
   );
   const primarySearchName = resolved.canonicalEnglish || rawQuery;
 
-  // Execute all real API queries + Web Search Grounding (+ optional ChatGPT cross-check) in parallel
+  // Execute all real API queries + Gemini Web Search Grounding in parallel
   const [
     fdaLabelsSettled,
     fdaNdcSettled,
@@ -937,7 +839,6 @@ export async function runComprehensiveGenericDrugResearch(
     pubmedSettled,
     sfdaSettled,
     webGroundingSettled,
-    openAiRefSettled,
   ] = await Promise.allSettled([
     queryOpenFdaAllLabels(resolved.searchTerms),
     queryOpenFdaNdcDirectory(resolved.searchTerms),
@@ -947,14 +848,6 @@ export async function runComprehensiveGenericDrugResearch(
     deps.fetchPubMedReferences(primarySearchName),
     deps.lookupSfdaOfficialPrice({ genericName: primarySearchName }),
     queryGeminiWebGrounding(rawQuery, primarySearchName, deps),
-    useOpenAiReference
-      ? queryOpenAiPharmacologyReference(rawQuery, primarySearchName)
-      : Promise.resolve<OpenAiPharmacologyRefSummary>({
-          status: 'empty',
-          summaryText: '',
-          modelId: '',
-          errorNote: '',
-        }),
   ]);
 
   const fdaLabels: OpenFdaLabelSummary =
@@ -1000,11 +893,6 @@ export async function runComprehensiveGenericDrugResearch(
     webGroundingSettled.status === 'fulfilled'
       ? webGroundingSettled.value
       : { status: 'error', summaryText: '', groundingSources: [], errorNote: 'Request failed' };
-
-  const openAiRef: OpenAiPharmacologyRefSummary =
-    openAiRefSettled.status === 'fulfilled'
-      ? openAiRefSettled.value
-      : { status: 'error', summaryText: '', modelId: '', errorNote: 'Request failed' };
 
   // Build transparent Source Audit (reporting honestly what was accessed vs restricted)
   const sourceAudit: GenericSourceAuditEntry[] = [
@@ -1110,27 +998,6 @@ export async function runComprehensiveGenericDrugResearch(
           ? `تم جمع ${webGrounding.groundingSources.length} رابطاً مرجعياً مباشراً عبر البحث الحي`
           : `تعذر إتمام البحث الشبكي (${webGrounding.errorNote || 'لا توجد نتائج'})`,
     },
-    ...(enginePreference === 'chatgpt' || enginePreference === 'combined'
-      ? [
-          {
-            id: 'openai-reference',
-            name: 'ChatGPT / OpenAI (مراجعة دوائية ومقارنة الأسماء التجارية)',
-            category: 'regulatory_web' as const,
-            status:
-              openAiRef.status === 'success'
-                ? ('success' as const)
-                : openAiRef.status === 'error'
-                  ? ('error' as const)
-                  : ('empty' as const),
-            recordCount: openAiRef.status === 'success' ? 1 : 0,
-            url: 'https://platform.openai.com/',
-            noteAr:
-              openAiRef.status === 'success'
-                ? `تم التحقق والمقارنة الدوائية عبر نموذج OpenAI (${openAiRef.modelId})`
-                : openAiRef.errorNote || 'مفتاح OPENAI_API_KEY غير مفعّل — تم الاعتماد على Gemini والمصادر الرسمية.',
-          },
-        ]
-      : []),
     {
       id: 'restricted-monographs',
       name: 'قواعد بيانات مدفوعة/مغلقة (Martindale / البوابات المحمية لـ BNF الكامل)',
@@ -1282,7 +1149,6 @@ ${sfdaMeta ? JSON.stringify({ status: sfdaMeta.status, officialPrice: sfdaMeta.o
 [6] LIVE WEB RESEARCH DIGEST (EMA, WHO, DrugBank, International Brands, Food Interactions, Discrepancies):
 ${webGrounding.summaryText || 'Live web grounding digest unavailable.'}
 
-${openAiRef.summaryText ? `[6B] CHATGPT (OPENAI ${openAiRef.modelId}) CROSS-CHECK DIGEST:\n${openAiRef.summaryText}\n` : ''}
 [7] ${categoriesContext}
 
 === STRICT SCIENTIFIC & PHARMACY SAFETY RULES ===

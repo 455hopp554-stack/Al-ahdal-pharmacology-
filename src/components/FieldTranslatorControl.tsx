@@ -247,12 +247,8 @@ export const FieldTranslatorControl: React.FC<FieldTranslatorControlProps> = ({
         );
       }
       const cacheBadge = result.clientCached || result.cached ? ' · من الذاكرة المخبأة' : '';
-      const quotaSuffix =
-        result.quotaSnapshot?.googleCloudConfigured
-          ? ` · المتبقي في Google Cloud: ${result.quotaSnapshot.remainingChars.toLocaleString('en-US')} حرف`
-          : '';
       setFreeAiStatusNote(
-        `تمت الترجمة التلقائية المجانية عبر ${result.providerName} (${result.modelId}) بتكلفة 0 ر.س${cacheBadge}${quotaSuffix}. راجع النص قبل الاعتماد.`
+        `تمت الترجمة التلقائية عبر ${result.providerName} (${result.modelId})${cacheBadge}. راجع النص قبل الاعتماد.`
       );
     } catch (err) {
       const msg =
@@ -706,34 +702,21 @@ export const FieldTranslatorControl: React.FC<FieldTranslatorControlProps> = ({
 
           {!hasContent ? (
             <div className="p-3 rounded-lg bg-white/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-              أدخل نصاً في حقل «{fieldLabel}» أولاً لتتمكن من ترجمته طبياً عبر Google Cloud Translation أو Gemini المجاني أو القاموس المحلي ومراجعته قبل الحفظ.
+              أدخل نصاً في حقل «{fieldLabel}» أولاً لتتمكن من ترجمته طبياً عبر Google Gemini (VITE_GEMINI_API_KEY) أو القاموس المحلي ومراجعته قبل الحفظ.
             </div>
           ) : (
             <>
-              {/* Active Engine & Monthly Free Quota Status */}
+              {/* Active Engine Status */}
               {translationConfig && (
                 <div className="px-2.5 py-2 rounded-lg border border-sky-200/90 dark:border-sky-900/60 bg-white/90 dark:bg-slate-900/85 text-[11px] flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1 text-slate-700 dark:text-slate-200">
                     <span className="font-bold text-sky-800 dark:text-sky-300">المحرك النشط: </span>
-                    <span>{translationConfig.primaryEngineNameAr || 'الترجمة التلقائية المجانية'}</span>
-                    {translationConfig.googleCloud?.configured && (
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        الحصة الشهرية لـ Google Cloud Translation: متبقي{' '}
-                        <strong className="font-mono text-emerald-700 dark:text-emerald-300">
-                          {translationConfig.googleCloud.remainingChars.toLocaleString('en-US')}
-                        </strong>{' '}
-                        من أصل{' '}
-                        <span className="font-mono">
-                          {translationConfig.googleCloud.monthlyLimitChars.toLocaleString('en-US')}
-                        </span>{' '}
-                        حرف مجاني (لا يتم خصم أي مبلغ بعد الانتهاء)
-                      </div>
-                    )}
+                    <span>{translationConfig.primaryEngineNameAr || 'Google Gemini (VITE_GEMINI_API_KEY)'}</span>
                   </div>
                 </div>
               )}
 
-              {/* Auto Free Translation (Google Cloud -> Gemini -> Failover) + Offline Backup */}
+              {/* Auto Gemini Translation + Offline Backup */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -741,7 +724,7 @@ export const FieldTranslatorControl: React.FC<FieldTranslatorControlProps> = ({
                     disabled={translatingFreeAi}
                     onClick={() => void handleRequestFreeAutoTranslation()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-sm disabled:opacity-60"
-                    title="ترجمة تلقائية مجانية (Google Cloud Translation ثم Gemini والمحركات المجانية) بتكلفة 0 ريال داخل التطبيق"
+                    title="ترجمة طبية تلقائية عبر Google Gemini (VITE_GEMINI_API_KEY)"
                   >
                     {translatingFreeAi ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />

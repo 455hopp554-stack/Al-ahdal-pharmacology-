@@ -20,16 +20,9 @@ export type SmartAnalysisStage =
   | 'extracting'
   | 'completed';
 
-export type FreeProviderId =
-  | 'gemini'
-  | 'openai'
-  | 'groq'
-  | 'openrouter'
-  | 'cloudflare'
-  | 'cerebras'
-  | 'huggingface';
+export type FreeProviderId = 'gemini';
 
-export type AiEnginePreference = 'auto' | 'gemini' | 'chatgpt' | 'combined';
+export type AiEnginePreference = 'auto' | 'gemini';
 export type AiTaskComplexity = 'fast' | 'standard' | 'complex';
 
 export type ProviderHealthStatus =
@@ -39,13 +32,7 @@ export type ProviderHealthStatus =
   | 'not_configured'
   | 'auth_error'
   | 'error';
-export type RoutingStrategy =
-  | 'auto'
-  | 'gemini_first'
-  | 'openai_first'
-  | 'groq_first'
-  | 'openrouter_first'
-  | 'cloudflare_first';
+export type RoutingStrategy = 'auto' | 'gemini_first';
 
 export interface AiModelCatalogItem {
   modelId: string;

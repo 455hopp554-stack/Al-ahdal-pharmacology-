@@ -945,13 +945,11 @@ Output ONLY valid JSON:
   let aiMeta: AiExecutionMeta | null = null;
   const groundingUrls: string[] = [];
 
-  // First try Gemini 4 with Google Search grounding when Gemini is available and enginePreference allows
   const tryGroundedGemini =
     Boolean(params.ai) &&
     (params.enginePreference === undefined ||
       params.enginePreference === 'auto' ||
-      params.enginePreference === 'gemini' ||
-      params.enginePreference === 'combined');
+      params.enginePreference === 'gemini');
 
   if (tryGroundedGemini && params.ai) {
     try {
