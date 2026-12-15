@@ -1889,13 +1889,13 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       const existing = findCategoryByNormalizedName(
         categories,
         parentForNew,
-        ar || en,
+        ar,
         en
       );
       if (existing) {
         setCategoryId(existing.id);
         setCategoryActionMessage(
-          `التصنيف محفوظ مسبقاً — تم اختياره وربطه: ${existing.nameAr || existing.nameEn}`
+          `التصنيف محفوظ مسبقاً — تم اختياره وربطه: ${existing.nameEn || existing.nameAr}`
         );
         setQuickCatMode(null);
         setQuickCatNameAr('');
@@ -1904,7 +1904,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       }
 
       const created = await saveCategory({
-        nameAr: ar || en,
+        nameAr: ar,
         nameEn: en,
         parentId: parentForNew,
         icon:
@@ -1919,7 +1919,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       setCategoryId(created.id);
       await onDataChanged?.();
       setCategoryActionMessage(
-        `تم حفظ وربط التصنيف الجديد: ${created.nameAr || created.nameEn}`
+        `تم حفظ وربط التصنيف الجديد: ${created.nameEn || created.nameAr}`
       );
       setQuickCatMode(null);
       setQuickCatNameAr('');
@@ -3386,8 +3386,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                     <option value="">بدون تصنيف محدد</option>
                     {mainCategories.map((cat) => (
                       <option key={cat.id} value={cat.id}>
-                        {cat.nameAr}
-                        {cat.nameEn ? ` (${cat.nameEn})` : ''}
+                        {cat.nameAr ? `${cat.nameAr}${cat.nameEn ? ` (${cat.nameEn})` : ''}` : cat.nameEn}
                       </option>
                     ))}
                   </select>
@@ -3440,8 +3439,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                     </option>
                     {filteredSubCategories.map((cat) => (
                       <option key={cat.id} value={cat.id}>
-                        {cat.nameAr}
-                        {cat.nameEn ? ` (${cat.nameEn})` : ''}
+                        {cat.nameAr ? `${cat.nameAr}${cat.nameEn ? ` (${cat.nameEn})` : ''}` : cat.nameEn}
                       </option>
                     ))}
                   </select>
@@ -3496,8 +3494,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                     </option>
                     {filteredDeepCategories.map((cat) => (
                       <option key={cat.id} value={cat.id}>
-                        {cat.nameAr}
-                        {cat.nameEn ? ` (${cat.nameEn})` : ''}
+                        {cat.nameAr ? `${cat.nameAr}${cat.nameEn ? ` (${cat.nameEn})` : ''}` : cat.nameEn}
                       </option>
                     ))}
                   </select>
@@ -3555,8 +3552,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                     </option>
                     {filteredFineCategories.map((cat) => (
                       <option key={cat.id} value={cat.id}>
-                        {cat.nameAr}
-                        {cat.nameEn ? ` (${cat.nameEn})` : ''}
+                        {cat.nameAr ? `${cat.nameAr}${cat.nameEn ? ` (${cat.nameEn})` : ''}` : cat.nameEn}
                       </option>
                     ))}
                   </select>
@@ -3620,8 +3616,9 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                     {filteredDetailSubtree.map((item) => (
                       <option key={item.category.id} value={item.category.id}>
                         {'— '.repeat(item.relativeDepth)}
-                        {item.category.nameAr}
-                        {item.category.nameEn ? ` (${item.category.nameEn})` : ''}
+                        {item.category.nameAr
+                          ? `${item.category.nameAr}${item.category.nameEn ? ` (${item.category.nameEn})` : ''}`
+                          : item.category.nameEn}
                       </option>
                     ))}
                   </select>
@@ -3682,8 +3679,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                       <option value="">اختر التصنيف الرئيسي المحفوظ...</option>
                       {mainCategories.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.nameAr}
-                          {c.nameEn ? ` (${c.nameEn})` : ''}
+                          {c.nameEn && c.nameAr ? `${c.nameEn} — ${c.nameAr}` : c.nameEn || c.nameAr}
                         </option>
                       ))}
                     </select>
@@ -3703,8 +3699,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                       <option value="">اختر التصنيف الفرعي المحفوظ...</option>
                       {(selectedMainId ? filteredSubCategories : subCategories).map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.nameAr}
-                          {c.nameEn ? ` (${c.nameEn})` : ''}
+                          {c.nameEn && c.nameAr ? `${c.nameEn} — ${c.nameAr}` : c.nameEn || c.nameAr}
                         </option>
                       ))}
                     </select>
@@ -3724,8 +3719,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                       <option value="">اختر التصنيف العميق المحفوظ...</option>
                       {(selectedSubId ? filteredDeepCategories : deepCategories).map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.nameAr}
-                          {c.nameEn ? ` (${c.nameEn})` : ''}
+                          {c.nameEn && c.nameAr ? `${c.nameEn} — ${c.nameAr}` : c.nameEn || c.nameAr}
                         </option>
                       ))}
                     </select>
@@ -3745,14 +3739,12 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                       <option value="">اختر التصنيف الأدق المحفوظ...</option>
                       {(selectedDeepId ? filteredFineCategories : fineCategories).map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.nameAr}
-                          {c.nameEn ? ` (${c.nameEn})` : ''}
+                          {c.nameEn && c.nameAr ? `${c.nameEn} — ${c.nameAr}` : c.nameEn || c.nameAr}
                         </option>
                       ))}
                       {(selectedFineId ? filteredDetailSubtree.map((i) => i.category) : detailCategories).map((c) => (
                         <option key={c.id} value={c.id}>
-                          ↳ تفصيلي: {c.nameAr}
-                          {c.nameEn ? ` (${c.nameEn})` : ''}
+                          ↳ تفصيلي: {c.nameEn && c.nameAr ? `${c.nameEn} — ${c.nameAr}` : c.nameEn || c.nameAr}
                         </option>
                       ))}
                     </select>
@@ -3760,43 +3752,64 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={quickCatNameAr}
-                    onChange={(e) => setQuickCatNameAr(capitalizeFirstLetter(e.target.value))}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleSaveQuickCategory();
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      اسم التصنيف بالإنجليزية (English Classification Name)
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={quickCatNameEn}
+                      onChange={(e) => setQuickCatNameEn(capitalizeFirstLetter(e.target.value))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSaveQuickCategory();
+                        }
+                      }}
+                      placeholder={
+                        quickCatMode === 'main'
+                          ? 'English Main Category Name...'
+                          : quickCatMode === 'sub'
+                            ? 'English Subcategory Name...'
+                            : quickCatMode === 'deep'
+                              ? 'English Deep Category Name...'
+                              : quickCatMode === 'fine'
+                                ? 'English Finest Category Name...'
+                                : 'English Detailed Category Name...'
                       }
-                    }}
-                    placeholder={
-                      quickCatMode === 'main'
-                        ? 'اكتب اسم التصنيف الرئيسي بالعربية...'
-                        : quickCatMode === 'sub'
-                          ? 'اكتب اسم التصنيف الفرعي بالعربية...'
-                          : quickCatMode === 'deep'
-                            ? 'اكتب اسم التصنيف العميق بالعربية...'
-                            : quickCatMode === 'fine'
-                              ? 'اكتب اسم التصنيف الأدق بالعربية...'
-                              : 'اكتب اسم التصنيف التفصيلي بالعربية...'
-                    }
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                  />
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={quickCatNameEn}
-                    onChange={(e) => setQuickCatNameEn(capitalizeFirstLetter(e.target.value))}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleSaveQuickCategory();
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-left placeholder:text-left"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      اسم التصنيف بالعربية (Arabic Classification Name)
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      value={quickCatNameAr}
+                      onChange={(e) => setQuickCatNameAr(capitalizeFirstLetter(e.target.value))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSaveQuickCategory();
+                        }
+                      }}
+                      placeholder={
+                        quickCatMode === 'main'
+                          ? 'اكتب اسم التصنيف الرئيسي بالعربية...'
+                          : quickCatMode === 'sub'
+                            ? 'اكتب اسم التصنيف الفرعي بالعربية...'
+                            : quickCatMode === 'deep'
+                              ? 'اكتب اسم التصنيف العميق بالعربية...'
+                              : quickCatMode === 'fine'
+                                ? 'اكتب اسم التصنيف الأدق بالعربية...'
+                                : 'اكتب اسم التصنيف التفصيلي بالعربية...'
                       }
-                    }}
-                    placeholder="English Name (optional)"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                  />
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    />
+                  </div>
                 </div>
 
                 {quickCatError && (

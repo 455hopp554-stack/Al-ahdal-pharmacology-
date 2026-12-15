@@ -29,6 +29,15 @@ import { FormattedText } from '../components/FormattedText';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
 import { hasRichTextContent } from '../utils/richText';
 
+function resolveCategoryDisplayNames(cat: Pick<Category, 'nameEn' | 'nameAr'>) {
+  const en = typeof cat.nameEn === 'string' ? cat.nameEn.trim() : '';
+  const ar = typeof cat.nameAr === 'string' ? cat.nameAr.trim() : '';
+  const primary = en || ar;
+  const primaryIsEnglish = Boolean(en);
+  const secondary = en && ar && ar.toLowerCase() !== en.toLowerCase() ? ar : '';
+  return { en, ar, primary, primaryIsEnglish, secondary };
+}
+
 interface CategoriesViewProps {
   categories: Category[];
   drugs: DrugFull[];
@@ -219,14 +228,44 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
               <CategoryIcon name={node.category.icon} className="w-3.5 h-3.5" />
             </span>
 
-            <button
-              type="button"
-              onClick={() => onSelectCategory(node.category.id)}
-              className="min-w-0 flex-1 text-right py-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-              dir="auto"
-            >
-              {node.category.nameAr}
-            </button>
+            {(() => {
+              const { primary, primaryIsEnglish, secondary } = resolveCategoryDisplayNames(
+                node.category
+              );
+              return (
+                <button
+                  type="button"
+                  onClick={() => onSelectCategory(node.category.id)}
+                  className="min-w-0 flex-1 text-right py-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                >
+                  {primary && (
+                    <div
+                      dir={primaryIsEnglish ? 'ltr' : 'rtl'}
+                      style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
+                      className={`text-[13px] sm:text-sm font-semibold leading-snug whitespace-normal break-words [overflow-wrap:anywhere] ${
+                        isSelected
+                          ? 'text-sky-800 dark:text-sky-300'
+                          : 'text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
+                      {primary}
+                    </div>
+                  )}
+                  {secondary && (
+                    <div
+                      dir="rtl"
+                      className={`text-[11px] font-normal mt-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere] ${
+                        isSelected
+                          ? 'text-sky-700/80 dark:text-sky-300/80'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {secondary}
+                    </div>
+                  )}
+                </button>
+              );
+            })()}
           </div>
           <div className="flex items-center gap-1 shrink-0 pt-0.5">
             <div className="flex items-center gap-0.5">
@@ -240,7 +279,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                     : 'text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
                 }`}
                 title="نقل للأعلى"
-                aria-label={`نقل ${node.category.nameAr} للأعلى`}
+                aria-label={`نقل ${resolveCategoryDisplayNames(node.category).primary} للأعلى`}
               >
                 <ArrowUp className="w-3.5 h-3.5" />
               </button>
@@ -254,7 +293,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                     : 'text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
                 }`}
                 title="نقل للأسفل"
-                aria-label={`نقل ${node.category.nameAr} للأسفل`}
+                aria-label={`نقل ${resolveCategoryDisplayNames(node.category).primary} للأسفل`}
               >
                 <ArrowDown className="w-3.5 h-3.5" />
               </button>
@@ -403,23 +442,27 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
               >
                 التصنيفات الرئيسية
               </button>
-              {breadcrumb.map((cat) => (
-                <React.Fragment key={cat.id}>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <button
-                    type="button"
-                    onClick={() => onSelectCategory(cat.id)}
-                    dir="auto"
-                    className={`hover:text-sky-600 dark:hover:text-sky-400 text-right max-w-full whitespace-normal break-words [overflow-wrap:anywhere] ${
-                      cat.id === selectedCategoryId
-                        ? 'font-semibold text-slate-900 dark:text-white'
-                        : ''
-                    }`}
-                  >
-                    {cat.nameAr}
-                  </button>
-                </React.Fragment>
-              ))}
+              {breadcrumb.map((cat) => {
+                const { primary, primaryIsEnglish, secondary } = resolveCategoryDisplayNames(cat);
+                return (
+                  <React.Fragment key={cat.id}>
+                    <ChevronLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => onSelectCategory(cat.id)}
+                      dir={primaryIsEnglish ? 'ltr' : 'rtl'}
+                      title={secondary || primary}
+                      className={`hover:text-sky-600 dark:hover:text-sky-400 text-right max-w-full whitespace-normal break-words [overflow-wrap:anywhere] ${
+                        cat.id === selectedCategoryId
+                          ? 'font-semibold text-slate-900 dark:text-white'
+                          : ''
+                      }`}
+                    >
+                      {primary}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
             </nav>
 
             {selectedCategory ? (
@@ -435,28 +478,36 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                       <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800/60 flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0 mt-0.5">
                         <CategoryIcon name={selectedCategory.icon} className="w-5 h-5" />
                       </div>
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <h2
-                          dir="auto"
-                          className="text-xl font-bold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                        >
-                          {selectedCategory.nameAr}
-                        </h2>
-                        {selectedCategory.nameEn && (
-                          <div
-                            className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed whitespace-normal break-words [overflow-wrap:anywhere]"
-                            dir="ltr"
-                            style={{ textAlign: 'right' }}
-                          >
-                            {selectedCategory.nameEn}
+                      {(() => {
+                        const { primary, primaryIsEnglish, secondary } =
+                          resolveCategoryDisplayNames(selectedCategory);
+                        return (
+                          <div className="space-y-1 min-w-0 flex-1">
+                            {primary && (
+                              <h2
+                                dir={primaryIsEnglish ? 'ltr' : 'rtl'}
+                                style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
+                                className="text-xl font-bold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                              >
+                                {primary}
+                              </h2>
+                            )}
+                            {secondary && (
+                              <div
+                                dir="rtl"
+                                className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed whitespace-normal break-words [overflow-wrap:anywhere]"
+                              >
+                                {secondary}
+                              </div>
+                            )}
+                            {hasRichTextContent(selectedCategory.description) && (
+                              <p className="text-sm text-slate-600 dark:text-slate-300 pt-1">
+                                <FormattedText text={selectedCategory.description} />
+                              </p>
+                            )}
                           </div>
-                        )}
-                        {hasRichTextContent(selectedCategory.description) && (
-                          <p className="text-sm text-slate-600 dark:text-slate-300 pt-1">
-                            <FormattedText text={selectedCategory.description} />
-                          </p>
-                        )}
-                      </div>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -611,26 +662,34 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                           >
                             <CategoryIcon name={cat.icon} className="w-4 h-4" />
                           </span>
-                          <span className="min-w-0 flex-1 text-right">
-                            <div
-                              dir="auto"
-                              className="text-sm sm:text-[15px] font-semibold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                            >
-                              {cat.nameAr}
-                            </div>
-                            {cat.nameEn && cat.nameEn !== cat.nameAr && (
-                              <div
-                                dir="ltr"
-                                style={{ textAlign: 'right' }}
-                                className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                              >
-                                {cat.nameEn}
-                              </div>
-                            )}
-                            <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-                              {childSubLabel}
-                            </div>
-                          </span>
+                          {(() => {
+                            const { primary, primaryIsEnglish, secondary } =
+                              resolveCategoryDisplayNames(cat);
+                            return (
+                              <span className="min-w-0 flex-1 text-right">
+                                {primary && (
+                                  <div
+                                    dir={primaryIsEnglish ? 'ltr' : 'rtl'}
+                                    style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
+                                    className="text-sm sm:text-[15px] font-semibold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                                  >
+                                    {primary}
+                                  </div>
+                                )}
+                                {secondary && (
+                                  <div
+                                    dir="rtl"
+                                    className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                                  >
+                                    {secondary}
+                                  </div>
+                                )}
+                                <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                                  {childSubLabel}
+                                </div>
+                              </span>
+                            );
+                          })()}
                         </button>
 
                         <div className="flex items-center justify-end gap-0.5 shrink-0 self-end sm:self-start pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800/80 w-full sm:w-auto">
@@ -644,7 +703,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                                 : 'text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                             }`}
                             title="نقل للأعلى"
-                            aria-label={`نقل ${cat.nameAr} للأعلى`}
+                            aria-label={`نقل ${resolveCategoryDisplayNames(cat).primary} للأعلى`}
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
@@ -658,7 +717,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                                 : 'text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                             }`}
                             title="نقل للأسفل"
-                            aria-label={`نقل ${cat.nameAr} للأسفل`}
+                            aria-label={`نقل ${resolveCategoryDisplayNames(cat).primary} للأسفل`}
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>

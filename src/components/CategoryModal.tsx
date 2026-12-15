@@ -38,6 +38,15 @@ interface CategoryModalProps {
   onSuccess: () => void | Promise<void>;
 }
 
+function formatCategoryOptionLabel(cat: Pick<Category, 'nameEn' | 'nameAr'>): string {
+  const en = typeof cat.nameEn === 'string' ? cat.nameEn.trim() : '';
+  const ar = typeof cat.nameAr === 'string' ? cat.nameAr.trim() : '';
+  if (en && ar && ar.toLowerCase() !== en.toLowerCase()) {
+    return `${en} — ${ar}`;
+  }
+  return en || ar || '';
+}
+
 export const CategoryModal: React.FC<CategoryModalProps> = ({
   state,
   categories,
@@ -143,9 +152,9 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
         setSelectedDetailParentId('');
       }
     } else if (state.mode === 'edit') {
-      setNameAr(capitalizeFirstLetter(state.category.nameAr));
-      setNameEn(capitalizeFirstLetter(state.category.nameEn));
-      setDescription(state.category.description);
+      setNameEn(state.category.nameEn ? capitalizeFirstLetter(state.category.nameEn) : '');
+      setNameAr(state.category.nameAr ? capitalizeFirstLetter(state.category.nameAr) : '');
+      setDescription(state.category.description || '');
       setIcon(state.category.icon || 'folder');
       setParentId(state.category.parentId);
     } else if (state.mode === 'move') {
@@ -203,8 +212,8 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (state.mode !== 'create' && state.mode !== 'edit') return;
-    if (!nameAr.trim() && !nameEn.trim()) {
-      setError('يرجى إدخال اسم التصنيف بالعربية أو الإنجليزية.');
+    if (!nameEn.trim() && !nameAr.trim()) {
+      setError('يرجى إدخال اسم التصنيف بالإنجليزية أو العربية.');
       return;
     }
 
@@ -264,12 +273,12 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
     const dup = hasDuplicateCategorySibling(
       categories,
       effectiveParentId,
-      nameAr.trim() || nameEn.trim(),
+      nameAr.trim(),
       nameEn.trim(),
       state.mode === 'edit' ? state.category.id : undefined
     );
     if (dup) {
-      setError(`يوجد بالفعل تصنيف بنفس الاسم "${dup.nameAr || dup.nameEn}" ضمن هذا المستوى.`);
+      setError(`يوجد بالفعل تصنيف بنفس الاسم "${formatCategoryOptionLabel(dup)}" ضمن هذا المستوى.`);
       return;
     }
 
@@ -277,7 +286,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
     try {
       await saveCategory({
         id: state.mode === 'edit' ? state.category.id : undefined,
-        nameAr: nameAr.trim() || nameEn.trim(),
+        nameAr: nameAr.trim(),
         nameEn: nameEn.trim(),
         description: description.trim(),
         icon,
@@ -353,7 +362,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
               : state.levelMode === 'detail'
                 ? 'إضافة تصنيف تفصيلي'
                 : parentCat
-                  ? `إضافة تصنيف فرعي داخل "${parentCat.nameAr}"`
+                  ? `إضافة تصنيف فرعي داخل "${formatCategoryOptionLabel(parentCat)}"`
                   : 'إضافة تصنيف رئيسي جديد'
       : '';
 
@@ -370,9 +379,9 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
             className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white min-w-0 flex-1 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
           >
             {state.mode === 'create' && createTitle}
-            {state.mode === 'edit' && `تعديل التصنيف: ${state.category.nameAr}`}
-            {state.mode === 'move' && `نقل التصنيف: ${state.category.nameAr}`}
-            {state.mode === 'delete' && `حذف التصنيف: ${state.category.nameAr}`}
+            {state.mode === 'edit' && `تعديل التصنيف: ${formatCategoryOptionLabel(state.category)}`}
+            {state.mode === 'move' && `نقل التصنيف: ${formatCategoryOptionLabel(state.category)}`}
+            {state.mode === 'delete' && `حذف التصنيف: ${formatCategoryOptionLabel(state.category)}`}
           </h2>
           <button
             type="button"
@@ -394,10 +403,38 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
 
             <div>
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                اسم التصنيف (بالعربية) <span className="text-rose-500">*</span>
+                اسم التصنيف بالإنجليزية (English Classification Name)
               </label>
               <input
                 type="text"
+                dir="ltr"
+                value={nameEn}
+                onChange={(e) => setNameEn(capitalizeFirstLetter(e.target.value))}
+                placeholder={
+                  state.mode === 'create' && state.levelMode === 'main'
+                    ? 'e.g. Gastrointestinal Drugs, Antibiotics...'
+                    : state.mode === 'create' && state.levelMode === 'sub'
+                      ? 'e.g. Proton Pump Inhibitors (PPIs), Penicillins...'
+                      : state.mode === 'create' && state.levelMode === 'deep'
+                        ? 'e.g. Extended-Spectrum Penicillins...'
+                        : state.mode === 'create' && state.levelMode === 'fine'
+                          ? 'e.g. Beta-Lactamase Resistant Penicillins...'
+                          : state.mode === 'create' && state.levelMode === 'detail'
+                            ? 'e.g. Oral Adult Formulations, IV Injections...'
+                            : 'e.g. Proton Pump Inhibitors (PPIs)'
+                }
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm text-left placeholder:text-left focus:outline-none focus:ring-2 focus:ring-sky-500"
+                autoFocus
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                اسم التصنيف بالعربية (Arabic Classification Name)
+              </label>
+              <input
+                type="text"
+                dir="rtl"
                 value={nameAr}
                 onChange={(e) => setNameAr(capitalizeFirstLetter(e.target.value))}
                 placeholder={
@@ -413,21 +450,6 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                             ? 'مثال: تركيبات فموية للبالغين، حقن وريدية...'
                             : 'مثال: أدوية المعدة، مثبطات مضخة البروتون...'
                 }
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
-                autoFocus
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                الاسم العلمي / الإنجليزي (اختياري)
-              </label>
-              <input
-                type="text"
-                dir="ltr"
-                value={nameEn}
-                onChange={(e) => setNameEn(capitalizeFirstLetter(e.target.value))}
-                placeholder="e.g. Proton Pump Inhibitors (PPIs)"
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
             </div>
@@ -454,8 +476,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                   <option value="">اختر التصنيف الرئيسي...</option>
                   {mainCategories.map((cat) => (
                     <option key={cat.id} value={cat.id}>
-                      {cat.nameAr}
-                      {cat.nameEn ? ` (${cat.nameEn})` : ''}
+                      {formatCategoryOptionLabel(cat)}
                     </option>
                   ))}
                 </select>
@@ -486,7 +507,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                     <option value="">اختر الرئيسي...</option>
                     {mainCategories.map((cat) => (
                       <option key={cat.id} value={cat.id}>
-                        {cat.nameAr}
+                        {formatCategoryOptionLabel(cat)}
                       </option>
                     ))}
                   </select>
@@ -508,7 +529,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                     <option value="">اختر الفرعي...</option>
                     {filteredSubForDeep.map((cat) => (
                       <option key={cat.id} value={cat.id}>
-                        {cat.nameAr}
+                        {formatCategoryOptionLabel(cat)}
                       </option>
                     ))}
                   </select>
@@ -537,7 +558,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                       <option value="">اختر الشامل...</option>
                       {mainCategories.map((cat) => (
                         <option key={cat.id} value={cat.id}>
-                          {cat.nameAr}
+                          {formatCategoryOptionLabel(cat)}
                         </option>
                       ))}
                     </select>
@@ -560,7 +581,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                       <option value="">اختر الفرعي...</option>
                       {filteredSubForDeep.map((cat) => (
                         <option key={cat.id} value={cat.id}>
-                          {cat.nameAr}
+                          {formatCategoryOptionLabel(cat)}
                         </option>
                       ))}
                     </select>
@@ -582,7 +603,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                       <option value="">اختر العميق...</option>
                       {filteredDeepForFine.map((cat) => (
                         <option key={cat.id} value={cat.id}>
-                          {cat.nameAr}
+                          {formatCategoryOptionLabel(cat)}
                         </option>
                       ))}
                     </select>
@@ -619,7 +640,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                       <option value="">اختر الشامل...</option>
                       {mainCategories.map((cat) => (
                         <option key={cat.id} value={cat.id}>
-                          {cat.nameAr}
+                          {formatCategoryOptionLabel(cat)}
                         </option>
                       ))}
                     </select>
@@ -644,7 +665,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                       <option value="">اختر الفرعي...</option>
                       {filteredSubForDeep.map((cat) => (
                         <option key={cat.id} value={cat.id}>
-                          {cat.nameAr}
+                          {formatCategoryOptionLabel(cat)}
                         </option>
                       ))}
                     </select>
@@ -668,7 +689,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                       <option value="">اختر العميق...</option>
                       {filteredDeepForFine.map((cat) => (
                         <option key={cat.id} value={cat.id}>
-                          {cat.nameAr}
+                          {formatCategoryOptionLabel(cat)}
                         </option>
                       ))}
                     </select>
@@ -692,7 +713,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                       <option value="">اختر الأدق...</option>
                       {filteredFineForDetail.map((cat) => (
                         <option key={cat.id} value={cat.id}>
-                          {cat.nameAr}
+                          {formatCategoryOptionLabel(cat)}
                         </option>
                       ))}
                     </select>
@@ -717,7 +738,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                       {detailSubtreeOptions.map((item) => (
                         <option key={item.category.id} value={item.category.id}>
                           {'— '.repeat(item.relativeDepth + 1)}
-                          {item.category.nameAr}
+                          {formatCategoryOptionLabel(item.category)}
                         </option>
                       ))}
                     </select>
@@ -748,8 +769,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                     .map((item) => (
                       <option key={item.category.id} value={item.category.id}>
                         {'— '.repeat(item.depth)}
-                        {item.category.nameAr}
-                        {item.category.nameEn ? ` (${item.category.nameEn})` : ''}
+                        {formatCategoryOptionLabel(item.category)}
                       </option>
                     ))}
                 </select>
@@ -827,7 +847,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
             <div className="flex items-start gap-3 p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 text-sm text-sky-900 dark:text-sky-200">
               <FolderInput className="w-5 h-5 shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
               <p className="min-w-0 flex-1 whitespace-normal break-words [overflow-wrap:anywhere] leading-relaxed">
-                سيتم نقل التصنيف <strong dir="auto">{state.category.nameAr}</strong> مع جميع تصنيفاته الفرعية والأدوية المرتبطة به إلى الموقع الجديد.
+                سيتم نقل التصنيف <strong dir="auto">{formatCategoryOptionLabel(state.category)}</strong> مع جميع تصنيفاته الفرعية والأدوية المرتبطة به إلى الموقع الجديد.
               </p>
             </div>
             <div>
@@ -845,7 +865,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                   .map((item) => (
                     <option key={item.category.id} value={item.category.id}>
                       {'— '.repeat(item.depth)}
-                      {item.category.nameAr}
+                      {formatCategoryOptionLabel(item.category)}
                     </option>
                   ))}
               </select>
@@ -931,7 +951,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                         .map((item) => (
                           <option key={item.category.id} value={item.category.id}>
                             {'— '.repeat(item.depth)}
-                            {item.category.nameAr}
+                            {formatCategoryOptionLabel(item.category)}
                           </option>
                         ))}
                     </select>
