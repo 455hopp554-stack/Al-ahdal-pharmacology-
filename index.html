@@ -34,6 +34,18 @@
     <script>
       (function () {
         try {
+          if (
+            window.location.search &&
+            window.location.search.indexOf('fresh=') !== -1 &&
+            window.history &&
+            window.history.replaceState
+          ) {
+            var cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete('fresh');
+            window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+          }
+        } catch (e) {}
+        try {
           var theme = localStorage.getItem('pharmacology_theme');
           if (
             theme === 'dark' ||
@@ -100,6 +112,19 @@
           return Promise.all([swPromise, cachePromise]);
         };
 
+        var reloadWithFreshParam = function () {
+          try {
+            var u = new URL(window.location.href);
+            u.searchParams.set('fresh', String(Date.now()));
+            window.location.replace(u.toString());
+          } catch (e) {
+            var sep = window.location.search ? '&' : '?';
+            window.location.replace(
+              window.location.pathname + window.location.search + sep + 'fresh=' + Date.now()
+            );
+          }
+        };
+
         window.__pharmaForceRefresh = function () {
           // Never destroy offline Cache Storage or unregister SW when offline or server is unreachable
           if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -118,12 +143,7 @@
               window.location.reload();
               return;
             }
-            clearSwAndCachesOnlineOnly().finally(function () {
-              var sep = window.location.search ? '&' : '?';
-              window.location.replace(
-                window.location.pathname + window.location.search + sep + 'fresh=' + Date.now()
-              );
-            });
+            clearSwAndCachesOnlineOnly().finally(reloadWithFreshParam);
           });
         };
 
@@ -137,24 +157,29 @@
             sessionStorage.setItem(key, String(Date.now()));
             checkLiveServerReachable(1500).then(function (reachable) {
               if (!reachable) return;
-              var swUpdate =
-                'serviceWorker' in navigator && navigator.serviceWorker.getRegistration
-                  ? navigator.serviceWorker
-                      .getRegistration()
-                      .then(function (reg) {
-                        return reg ? reg.update() : undefined;
-                      })
-                      .catch(function () {})
-                  : Promise.resolve();
-              swUpdate.finally(function () {
-                window.location.reload();
-              });
+              if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistration) {
+                navigator.serviceWorker
+                  .getRegistration()
+                  .then(function (reg) {
+                    if (reg) {
+                      if (reg.waiting) {
+                        try {
+                          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                        } catch (e) {}
+                      }
+                      return reg.update().catch(function () {});
+                    }
+                  })
+                  .catch(function () {})
+                  .finally(reloadWithFreshParam);
+              } else {
+                reloadWithFreshParam();
+              }
             });
           } catch (e) {}
         };
-        window.addEventListener('vite:preloadError', function (ev) {
+        window.addEventListener('vite:preloadError', function () {
           if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-          if (ev && ev.preventDefault) ev.preventDefault();
           recoverOnce();
         });
         window.addEventListener(

@@ -155,9 +155,9 @@ function scoreDrugCompleteness(drug: DrugFull): number {
     const val = drug[k];
     if (typeof val === 'string' && val.trim()) score += 2;
   }
-  score += drug.images.length * 4;
-  score += drug.ingredients.length * 2;
-  score += drug.interactions.length;
+  score += (drug.images || []).length * 4;
+  score += (drug.ingredients || []).length * 2;
+  score += (drug.interactions || []).length;
   return score;
 }
 

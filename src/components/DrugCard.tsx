@@ -40,7 +40,9 @@ export const DrugCard: React.FC<DrugCardProps> = ({
   isBulkSelected = false,
   onToggleBulkSelect,
 }) => {
-  const primaryImage = drug.images.find((img) => img.isPrimary) || drug.images[0] || null;
+  const images = Array.isArray(drug.images) ? drug.images : [];
+  const ingredients = Array.isArray(drug.ingredients) ? drug.ingredients : [];
+  const primaryImage = images.find((img) => img.isPrimary) || images[0] || null;
 
   const hasBrand = Boolean(drug.brandName && drug.brandName.trim());
   const hasGeneric = Boolean(drug.genericName && drug.genericName.trim());
@@ -83,10 +85,10 @@ export const DrugCard: React.FC<DrugCardProps> = ({
               className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
               fallbackLabel={displayGeneric || displayBrand}
             />
-            {drug.images.length > 1 && (
+            {images.length > 1 && (
               <div className="absolute bottom-2 left-2 bg-slate-900/75 text-white text-[11px] font-mono tabular-nums px-2 py-0.5 rounded flex items-center gap-1">
                 <ImageIcon className="w-3 h-3" />
-                <span>{drug.images.length}</span>
+                <span>{images.length}</span>
               </div>
             )}
           </div>
@@ -238,10 +240,11 @@ export const DrugCard: React.FC<DrugCardProps> = ({
           onClick={handleOpenOrSelect}
           className="text-right w-full flex-1 flex flex-col focus:outline-none"
         >
-          {drug.ingredients.length > 0 && (
+          {ingredients.length > 0 && (
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 line-clamp-1">
-              {drug.ingredients
-                .map((i) => (i.strength ? `${i.name} ${i.strength}` : i.name))
+              {ingredients
+                .map((i) => (i?.strength ? `${i?.name || ''} ${i.strength}` : i?.name || ''))
+                .filter(Boolean)
                 .join(' + ')}
             </p>
           )}

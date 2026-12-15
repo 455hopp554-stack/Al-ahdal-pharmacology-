@@ -33,6 +33,9 @@ interface SwMessageEventLike extends Event {
 
 interface SwScopeLike {
   location: Location;
+  registration?: {
+    active?: unknown;
+  };
   skipWaiting(): Promise<void>;
   clients: {
     claim(): Promise<void>;
@@ -45,11 +48,11 @@ interface SwScopeLike {
 
 const sw = self as unknown as SwScopeLike;
 
-const PROD_SHELL_CACHE = 'pharma-app-shell-v3';
-const PROD_ASSETS_CACHE = 'pharma-app-assets-v3';
+const PROD_SHELL_CACHE = 'pharma-app-shell-v4';
+const PROD_ASSETS_CACHE = 'pharma-app-assets-v4';
 const PROD_PACKS_CACHE = 'offline-medical-packs';
-const DEV_SHELL_CACHE = 'pharma-dev-shell-v1';
-const DEV_MODULES_CACHE = 'pharma-dev-modules-v1';
+const DEV_SHELL_CACHE = 'pharma-dev-shell-v2';
+const DEV_MODULES_CACHE = 'pharma-dev-modules-v2';
 
 const IS_DEV_SW =
   Boolean(import.meta.env.DEV) || sw.location.pathname.includes('dev-sw.js');
@@ -65,30 +68,18 @@ const normalizePathname = (rawUrl: string): string => {
   }
 };
 
-const isCoreBootEntry = (entry: ManifestEntryLike): boolean => {
-  const path = normalizePathname(entryUrlOf(entry));
-  if (
-    path === '/index.html' ||
-    path === '/manifest.webmanifest' ||
-    path === '/ah-apple-touch-icon.png' ||
-    path === '/ah-icon-192.png' ||
-    path === '/ah-icon-512.png' ||
-    path === '/ah-icon-maskable-512.png' ||
-    path === '/offline-packs/medical-ar-en-v1.json' ||
-    path === '/assets/aistudio/bb7ffd80-87a5-4868-baee-d3d115e7e4c8_f20e21b0.png'
-  ) {
-    return true;
-  }
-  return /^\/assets\/index-[^/]+\.(?:js|css)$/i.test(path);
-};
-
 const isHeavyOptionalEntry = (entry: ManifestEntryLike): boolean => {
   const path = normalizePathname(entryUrlOf(entry));
   return (
     path.includes('pdf.worker') ||
     path.includes('pdfExtractor') ||
+    path.includes('firebaseApp') ||
     /\/assets\/esm-[^/]+\.js$/i.test(path)
   );
+};
+
+const isCoreBootEntry = (entry: ManifestEntryLike): boolean => {
+  return !isHeavyOptionalEntry(entry);
 };
 
 const fetchWithTimeout = async (request: Request | string, timeoutMs: number): Promise<Response> => {
@@ -173,7 +164,9 @@ sw.addEventListener('message', (event) => {
   }
 });
 
-void sw.skipWaiting();
+if (IS_DEV_SW) {
+  void sw.skipWaiting();
+}
 clientsClaim();
 
 const rawManifest: ManifestEntryLike[] = self.__WB_MANIFEST || [];
@@ -274,7 +267,7 @@ if (IS_DEV_SW) {
         (async () => {
           const shellCache = await caches.open(DEV_SHELL_CACHE);
           try {
-            const netRes = await fetchWithTimeout(req, 2500);
+            const netRes = await fetchWithTimeout(req, 10000);
             if (isHtmlResponse(netRes)) {
               await shellCache.put('/', netRes.clone());
               return netRes;
@@ -294,7 +287,7 @@ if (IS_DEV_SW) {
       (async () => {
         const modCache = await caches.open(DEV_MODULES_CACHE);
         try {
-          const netRes = await fetchWithTimeout(req, 3500);
+          const netRes = await fetchWithTimeout(req, 10000);
           if (netRes.ok) {
             await modCache.put(req, netRes.clone());
           }
@@ -302,9 +295,11 @@ if (IS_DEV_SW) {
         } catch {
           const exact = await modCache.match(req);
           if (exact) return exact;
-          const byPath = await modCache.match(req, { ignoreSearch: true });
-          if (byPath) return byPath;
-          throw new Error('Offline dev module miss');
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const byPath = await modCache.match(req, { ignoreSearch: true });
+            if (byPath) return byPath;
+          }
+          throw new Error('Dev module fetch failed');
         }
       })()
     );
@@ -315,12 +310,19 @@ if (IS_DEV_SW) {
   const coreManifest = fullManifest.filter(isCoreBootEntry);
   const secondaryManifest = fullManifest.filter((entry) => !isCoreBootEntry(entry));
 
-  // Core App Shell + primary entry bundle precached atomically during install (small, fast, reliable)
+  // Core App Shell + view chunks precached atomically during install so active version never hits 404 chunk skew
   precacheAndRoute(coreManifest.length > 0 ? coreManifest : fullManifest);
   cleanupOutdatedCaches();
 
   sw.addEventListener('install', (event) => {
-    event.waitUntil(seedProdAppShell());
+    event.waitUntil(
+      (async () => {
+        await seedProdAppShell();
+        if (!sw.registration?.active) {
+          await sw.skipWaiting();
+        }
+      })()
+    );
   });
 
   sw.addEventListener('activate', (event) => {
@@ -334,16 +336,20 @@ if (IS_DEV_SW) {
               (k) =>
                 k === DEV_SHELL_CACHE ||
                 k === DEV_MODULES_CACHE ||
+                k === 'pharma-dev-shell-v1' ||
+                k === 'pharma-dev-modules-v1' ||
                 k === 'pharma-app-shell-v1' ||
                 k === 'pharma-app-shell-v2' ||
+                k === 'pharma-app-shell-v3' ||
                 k === 'pharma-app-assets-v1' ||
-                k === 'pharma-app-assets-v2'
+                k === 'pharma-app-assets-v2' ||
+                k === 'pharma-app-assets-v3'
             )
             .map((k) => caches.delete(k))
         );
       })()
     );
-    // Warm all remaining offline views & assets non-blockingly so install/activate never stalls or aborts
+    // Warm remaining heavy optional assets non-blockingly
     void warmSecondaryEntriesInBackground(secondaryManifest);
   });
 
@@ -354,21 +360,35 @@ if (IS_DEV_SW) {
   );
 
   // Navigation requests (/, /index.html, /?fresh=..., SPA routes):
-  // Always serve precached App Shell immediately offline & online without network blocking
+  // Always serve precached App Shell immediately offline & online, except explicit ?fresh= recovery reloads
   registerRoute(
     ({ request, url }) =>
       request.mode === 'navigate' &&
       url.origin === sw.location.origin &&
       !url.pathname.startsWith('/api/') &&
       !/\/[^/?]+\.[^/]+$/.test(url.pathname),
-    async ({ request }) => {
+    async ({ request, url }) => {
+      const shellCache = await caches.open(PROD_SHELL_CACHE);
+
+      if (url.searchParams.has('fresh')) {
+        try {
+          const freshRes = await fetchWithTimeout(request, 3500);
+          if (isHtmlResponse(freshRes)) {
+            await shellCache.put('/index.html', freshRes.clone());
+            await shellCache.put('/', freshRes.clone());
+            return freshRes;
+          }
+        } catch {
+          // Fall through to cached shell if offline
+        }
+      }
+
       const precached =
         (await matchPrecache('/index.html')) || (await matchPrecache('index.html'));
       if (precached) {
         return precached;
       }
 
-      const shellCache = await caches.open(PROD_SHELL_CACHE);
       const cachedShell =
         (await shellCache.match('/index.html')) || (await shellCache.match('/'));
       if (cachedShell) {
@@ -394,7 +414,7 @@ if (IS_DEV_SW) {
     }
   );
 
-  // Lazy & hashed app assets: Precache / Background-warmed Cache -> Network (cache 200 OK)
+  // Lazy & hashed app assets: Precache / Background-warmed Cache -> Network with timeout (cache 200 OK)
   registerRoute(
     ({ request, url }) =>
       request.method === 'GET' &&
@@ -412,7 +432,7 @@ if (IS_DEV_SW) {
       const legacyCached = await legacyCache.match(request);
       if (legacyCached) return legacyCached;
 
-      const netRes = await fetch(request);
+      const netRes = await fetchWithTimeout(request, 12000);
       if (netRes.ok) {
         await assetsCache.put(request, netRes.clone());
       }

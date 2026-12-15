@@ -125,15 +125,15 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
   );
 
   const uniqueForms = useMemo(
-    () => Array.from(new Set(drugs.map((d) => d.dosageForm.trim()).filter(Boolean))).sort(),
+    () => Array.from(new Set(drugs.map((d) => (d.dosageForm || '').trim()).filter(Boolean))).sort(),
     [drugs]
   );
   const uniqueRoutes = useMemo(
-    () => Array.from(new Set(drugs.map((d) => d.administration.trim()).filter(Boolean))).sort(),
+    () => Array.from(new Set(drugs.map((d) => (d.administration || '').trim()).filter(Boolean))).sort(),
     [drugs]
   );
   const uniqueCountries = useMemo(
-    () => Array.from(new Set(drugs.map((d) => d.countryOfOrigin.trim()).filter(Boolean))).sort(),
+    () => Array.from(new Set(drugs.map((d) => (d.countryOfOrigin || '').trim()).filter(Boolean))).sort(),
     [drugs]
   );
 
@@ -159,7 +159,8 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
   }, [alternatives]);
 
   const results = useMemo(() => {
-    const q = normalizeText(filters.query);
+    const queryText = filters.query || '';
+    const q = normalizeText(queryText);
 
     let categoryScope: Set<string> | null = null;
     if (filters.categoryId !== 'all' && filters.categoryId !== 'uncategorized') {
@@ -175,7 +176,7 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
 
     const matched = drugs.filter((drug) => {
       if (filters.favoritesOnly && !drug.isFavorite) return false;
-      if (filters.hasImagesOnly && drug.images.length === 0) return false;
+      if (filters.hasImagesOnly && (drug.images || []).length === 0) return false;
       if (filters.hasAlternativesOnly && !drugsWithAlternatives.has(drug.id)) return false;
       if (marketFilter === 'available' && !drug.isMarketAvailable) return false;
       if (marketFilter === 'unavailable' && drug.isMarketAvailable) return false;
@@ -183,18 +184,18 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
       if (filters.categoryId === 'uncategorized' && drug.categoryId) return false;
       if (categoryScope && (!drug.categoryId || !categoryScope.has(drug.categoryId))) return false;
 
-      if (filters.dosageForm && normalizeText(drug.dosageForm) !== normalizeText(filters.dosageForm)) {
+      if (filters.dosageForm && normalizeText(drug.dosageForm || '') !== normalizeText(filters.dosageForm)) {
         return false;
       }
       if (
         filters.administration &&
-        normalizeText(drug.administration) !== normalizeText(filters.administration)
+        normalizeText(drug.administration || '') !== normalizeText(filters.administration)
       ) {
         return false;
       }
       if (
         filters.country &&
-        normalizeText(drug.countryOfOrigin) !== normalizeText(filters.country)
+        normalizeText(drug.countryOfOrigin || '') !== normalizeText(filters.country)
       ) {
         return false;
       }
@@ -202,26 +203,28 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
       if (!q) return true;
 
       const catNames = getCategoryPath(drug.categoryId, categories)
-        .map((c) => `${c.nameAr} ${c.nameEn}`)
+        .map((c) => `${c.nameAr || ''} ${c.nameEn || ''}`)
         .join(' ');
-      const ingredientsText = drug.ingredients.map((i) => `${i.name} ${i.strength}`).join(' ');
+      const ingredientsText = (drug.ingredients || [])
+        .map((i) => `${i?.name || ''} ${i?.strength || ''}`)
+        .join(' ');
 
-      const extraBarcodes = (drug.barcodes || []).map((b) => b.code).join(' ');
+      const extraBarcodes = (drug.barcodes || []).map((b) => b?.code || '').join(' ');
 
       const searchable = [
-        drug.genericName,
-        drug.brandName,
+        drug.genericName || '',
+        drug.brandName || '',
         ingredientsText,
-        drug.manufacturer,
+        drug.manufacturer || '',
         catNames,
-        stripRichTextFormatting(drug.indications),
-        drug.barcode,
+        stripRichTextFormatting(drug.indications || ''),
+        drug.barcode || '',
         extraBarcodes,
-        drug.strength,
-        drug.dosageForm,
+        drug.strength || '',
+        drug.dosageForm || '',
       ].join(' ');
 
-      return matchesBilingualQuery(searchable, filters.query);
+      return matchesBilingualQuery(searchable, queryText);
     });
 
     return matched.sort((a, b) => {
@@ -229,18 +232,23 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
       if (marketDiff !== 0) return marketDiff;
 
       if (filters.sortBy === 'brand') {
-        return (a.brandName || a.genericName).localeCompare(b.brandName || b.genericName, 'ar');
+        return (a.brandName || a.genericName || '').localeCompare(
+          b.brandName || b.genericName || '',
+          'ar'
+        );
       }
       if (filters.sortBy === 'generic') {
-        return (a.genericName || a.brandName).localeCompare(b.genericName || b.brandName);
+        return (a.genericName || a.brandName || '').localeCompare(
+          b.genericName || b.brandName || ''
+        );
       }
       if (filters.sortBy === 'price_asc') {
-        return (parseFloat(a.price) || 0) - (parseFloat(b.price) || 0);
+        return (parseFloat(a.price || '0') || 0) - (parseFloat(b.price || '0') || 0);
       }
       if (filters.sortBy === 'price_desc') {
-        return (parseFloat(b.price) || 0) - (parseFloat(a.price) || 0);
+        return (parseFloat(b.price || '0') || 0) - (parseFloat(a.price || '0') || 0);
       }
-      return b.createdAt.localeCompare(a.createdAt);
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
     });
   }, [drugs, filters, categories, drugsWithAlternatives]);
 

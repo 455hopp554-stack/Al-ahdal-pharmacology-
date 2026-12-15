@@ -101,82 +101,160 @@ import type { CategoryModalState } from './components/CategoryModal';
 import type { SmartEntryApplyPayload } from './components/SmartDrugEntryModal';
 import { VoiceSearchButton } from './components/VoiceSearchButton';
 import { HomeView } from './views/HomeView';
+import { CategoriesView } from './views/CategoriesView';
+import { DrugsSearchView } from './views/DrugsSearchView';
 
-const CategoryModal = lazy(() =>
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  loader: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    try {
+      return await loader();
+    } catch (firstErr) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw firstErr;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      try {
+        return await loader();
+      } catch {
+        if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistration) {
+          void navigator.serviceWorker
+            .getRegistration()
+            .then((reg) => reg?.update())
+            .catch(() => {});
+        }
+        throw firstErr;
+      }
+    }
+  });
+}
+
+const CategoryModal = lazyWithRetry(() =>
   import('./components/CategoryModal').then((m) => ({ default: m.CategoryModal }))
 );
-const BarcodeScannerModal = lazy(() =>
+const BarcodeScannerModal = lazyWithRetry(() =>
   import('./components/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
 );
-const SmartDrugEntryModal = lazy(() =>
+const SmartDrugEntryModal = lazyWithRetry(() =>
   import('./components/SmartDrugEntryModal').then((m) => ({ default: m.SmartDrugEntryModal }))
 );
-const DrugFullSheetView = lazy(() =>
+const DrugFullSheetView = lazyWithRetry(() =>
   import('./components/DrugFullSheetView').then((m) => ({ default: m.DrugFullSheetView }))
 );
-const SyncStatusModal = lazy(() =>
+const SyncStatusModal = lazyWithRetry(() =>
   import('./components/SyncStatusModal').then((m) => ({ default: m.SyncStatusModal }))
 );
 
-const DashboardView = lazy(() =>
+const DashboardView = lazyWithRetry(() =>
   import('./views/DashboardView').then((m) => ({ default: m.DashboardView }))
 );
-const CategoriesView = lazy(() =>
-  import('./views/CategoriesView').then((m) => ({ default: m.CategoriesView }))
-);
-const DrugsSearchView = lazy(() =>
-  import('./views/DrugsSearchView').then((m) => ({ default: m.DrugsSearchView }))
-);
-const DrugFormView = lazy(() =>
+const DrugFormView = lazyWithRetry(() =>
   import('./views/DrugFormView').then((m) => ({ default: m.DrugFormView }))
 );
-const DrugDetailView = lazy(() =>
+const DrugDetailView = lazyWithRetry(() =>
   import('./views/DrugDetailView').then((m) => ({ default: m.DrugDetailView }))
 );
-const FavoritesView = lazy(() =>
+const FavoritesView = lazyWithRetry(() =>
   import('./views/FavoritesView').then((m) => ({ default: m.FavoritesView }))
 );
-const CompareView = lazy(() =>
+const CompareView = lazyWithRetry(() =>
   import('./views/CompareView').then((m) => ({ default: m.CompareView }))
 );
-const NotesView = lazy(() =>
+const NotesView = lazyWithRetry(() =>
   import('./views/NotesView').then((m) => ({ default: m.NotesView }))
 );
-const HistoryView = lazy(() =>
+const HistoryView = lazyWithRetry(() =>
   import('./views/HistoryView').then((m) => ({ default: m.HistoryView }))
 );
-const BackupView = lazy(() =>
+const BackupView = lazyWithRetry(() =>
   import('./views/BackupView').then((m) => ({ default: m.BackupView }))
 );
-const InteractionCheckerView = lazy(() =>
+const InteractionCheckerView = lazyWithRetry(() =>
   import('./views/InteractionCheckerView').then((m) => ({ default: m.InteractionCheckerView }))
 );
-const ExpiryBatchView = lazy(() =>
+const ExpiryBatchView = lazyWithRetry(() =>
   import('./views/ExpiryBatchView').then((m) => ({ default: m.ExpiryBatchView }))
 );
-const ReferencesView = lazy(() =>
+const ReferencesView = lazyWithRetry(() =>
   import('./views/ReferencesView').then((m) => ({ default: m.ReferencesView }))
 );
-const AlternativesView = lazy(() =>
+const AlternativesView = lazyWithRetry(() =>
   import('./views/AlternativesView').then((m) => ({ default: m.AlternativesView }))
 );
-const EmergencyPosView = lazy(() =>
+const EmergencyPosView = lazyWithRetry(() =>
   import('./views/EmergencyPosView').then((m) => ({ default: m.EmergencyPosView }))
 );
-const EmergencySalesLogView = lazy(() =>
+const EmergencySalesLogView = lazyWithRetry(() =>
   import('./views/EmergencySalesLogView').then((m) => ({ default: m.EmergencySalesLogView }))
 );
-const GeneralPharmacologyView = lazy(() =>
+const GeneralPharmacologyView = lazyWithRetry(() =>
   import('./views/GeneralPharmacologyView').then((m) => ({
     default: m.GeneralPharmacologyView,
   }))
 );
 
+const SuspenseFallbackWithWatchdog: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) => {
+  const [stalled, setStalled] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setStalled(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  if (!stalled) {
+    return (
+      <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+        جاري فتح القسم...
+      </div>
+    );
+  }
+
+  const handleForceRefresh = () => {
+    const w = window as Window & { __pharmaForceRefresh?: () => void };
+    if (typeof w.__pharmaForceRefresh === 'function') {
+      w.__pharmaForceRefresh();
+    } else {
+      window.location.reload();
+    }
+  };
+
+  return (
+    <div className="my-10 max-w-md mx-auto rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-white dark:bg-slate-900 p-6 text-center space-y-3 shadow-sm">
+      <RefreshCw className="w-7 h-7 text-amber-600 mx-auto" />
+      <div className="text-base font-bold text-slate-900 dark:text-white">
+        استغرق فتح هذا القسم وقتاً أطول من المعتاد
+      </div>
+      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+        قد يكون هناك تحديث جديد للتطبيق لم يكتمل تحميله بعد. يمكنك تحديث الصفحة أو العودة للرئيسية دون فقدان بياناتك.
+      </p>
+      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+        <button
+          type="button"
+          onClick={handleForceRefresh}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>تحديث الصفحة وتطبيق التحديث</span>
+        </button>
+        <button
+          type="button"
+          onClick={onGoHome}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold"
+        >
+          <Home className="w-3.5 h-3.5" />
+          <span>العودة للرئيسية</span>
+        </button>
+      </div>
+    </div>
+  );
+};
+
 class LazyViewErrorBoundary extends React.Component<
-  { children: React.ReactNode },
+  { children: React.ReactNode; onGoHome?: () => void },
   { hasError: boolean }
 > {
-  constructor(props: { children: React.ReactNode }) {
+  constructor(props: { children: React.ReactNode; onGoHome?: () => void }) {
     super(props);
     this.state = { hasError: false };
   }
@@ -185,6 +263,14 @@ class LazyViewErrorBoundary extends React.Component<
   }
   override render() {
     if (this.state.hasError) {
+      const handleForceRefresh = () => {
+        const w = window as Window & { __pharmaForceRefresh?: () => void };
+        if (typeof w.__pharmaForceRefresh === 'function') {
+          w.__pharmaForceRefresh();
+        } else {
+          window.location.reload();
+        }
+      };
       return (
         <div className="my-10 max-w-md mx-auto rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-white dark:bg-slate-900 p-6 text-center space-y-3 shadow-sm">
           <WifiOff className="w-8 h-8 text-amber-600 mx-auto" />
@@ -192,16 +278,38 @@ class LazyViewErrorBoundary extends React.Component<
             تعذر فتح هذا القسم حالياً
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            تحقق من اتصال الإنترنت لمرة واحدة لتحميل موارد القسم أو أعد المحاولة.
+            تحقق من اتصال الإنترنت أو حدّث التطبيق لتنزيل ملفات القسم بأمان دون فقدان بياناتك.
           </p>
-          <button
-            type="button"
-            onClick={() => this.setState({ hasError: false })}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span>إعادة المحاولة</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false })}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>إعادة المحاولة</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleForceRefresh}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 text-xs font-semibold"
+            >
+              <span>تحديث ذاكرة التطبيق</span>
+            </button>
+            {this.props.onGoHome && (
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false });
+                  this.props.onGoHome?.();
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold"
+              >
+                <Home className="w-3.5 h-3.5" />
+                <span>الرئيسية</span>
+              </button>
+            )}
+          </div>
         </div>
       );
     }
@@ -275,9 +383,44 @@ export default function App() {
     () => initialNav?.contextDrugId ?? null
   );
 
-  const [filters, setFilters] = useState<DrugSearchFilters>(() =>
-    initialNav?.filters ? { ...DEFAULT_FILTERS, ...initialNav.filters } : DEFAULT_FILTERS
-  );
+  const [filters, setFilters] = useState<DrugSearchFilters>(() => {
+    const f = initialNav?.filters;
+    if (!f || typeof f !== 'object') return DEFAULT_FILTERS;
+    return {
+      query: typeof f.query === 'string' ? f.query : DEFAULT_FILTERS.query,
+      categoryId: typeof f.categoryId === 'string' ? f.categoryId : DEFAULT_FILTERS.categoryId,
+      includeSubcategories:
+        typeof f.includeSubcategories === 'boolean'
+          ? f.includeSubcategories
+          : DEFAULT_FILTERS.includeSubcategories,
+      dosageForm: typeof f.dosageForm === 'string' ? f.dosageForm : DEFAULT_FILTERS.dosageForm,
+      administration:
+        typeof f.administration === 'string' ? f.administration : DEFAULT_FILTERS.administration,
+      country: typeof f.country === 'string' ? f.country : DEFAULT_FILTERS.country,
+      favoritesOnly:
+        typeof f.favoritesOnly === 'boolean' ? f.favoritesOnly : DEFAULT_FILTERS.favoritesOnly,
+      hasAlternativesOnly:
+        typeof f.hasAlternativesOnly === 'boolean'
+          ? f.hasAlternativesOnly
+          : DEFAULT_FILTERS.hasAlternativesOnly,
+      hasImagesOnly:
+        typeof f.hasImagesOnly === 'boolean' ? f.hasImagesOnly : DEFAULT_FILTERS.hasImagesOnly,
+      marketAvailability:
+        f.marketAvailability === 'available' ||
+        f.marketAvailability === 'unavailable' ||
+        f.marketAvailability === 'all'
+          ? f.marketAvailability
+          : DEFAULT_FILTERS.marketAvailability,
+      sortBy:
+        f.sortBy === 'newest' ||
+        f.sortBy === 'brand' ||
+        f.sortBy === 'generic' ||
+        f.sortBy === 'price_asc' ||
+        f.sortBy === 'price_desc'
+          ? f.sortBy
+          : DEFAULT_FILTERS.sortBy,
+    };
+  });
   const [compareIds, setCompareIds] = useState<string[]>([]);
 
   const [categoryModal, setCategoryModal] = useState<CategoryModalState>(null);
@@ -540,49 +683,52 @@ export default function App() {
     };
   }, [loading]);
 
-  // Idle background prewarming of secondary views & modals for instant navigation and offline readiness
+  // Staggered idle background prewarming in production only (avoids flooding Vite dev server or mobile connections)
   useEffect(() => {
-    if (loading || typeof window === 'undefined') return;
+    if (loading || typeof window === 'undefined' || import.meta.env.DEV) return;
     let cancelled = false;
-    const prewarm = () => {
-      if (cancelled) return;
-      void Promise.allSettled([
-        import('./views/CategoriesView'),
-        import('./views/DrugsSearchView'),
-        import('./views/DrugDetailView'),
-        import('./views/DrugFormView'),
-        import('./views/EmergencyPosView'),
-        import('./views/EmergencySalesLogView'),
-        import('./views/NotesView'),
-        import('./views/DashboardView'),
-        import('./views/AlternativesView'),
-        import('./views/InteractionCheckerView'),
-        import('./views/ExpiryBatchView'),
-        import('./views/ReferencesView'),
-        import('./views/FavoritesView'),
-        import('./views/CompareView'),
-        import('./views/HistoryView'),
-        import('./views/BackupView'),
-        import('./views/GeneralPharmacologyView'),
-        import('./components/SmartDrugEntryModal'),
-        import('./components/BarcodeScannerModal'),
-        import('./components/CategoryModal'),
-        import('./components/DrugFullSheetView'),
-        import('./components/SyncStatusModal'),
-      ]);
+    const loaders: Array<() => Promise<unknown>> = [
+      () => import('./views/DrugDetailView'),
+      () => import('./views/DrugFormView'),
+      () => import('./components/DrugFullSheetView'),
+      () => import('./components/CategoryModal'),
+      () => import('./components/SmartDrugEntryModal'),
+      () => import('./components/BarcodeScannerModal'),
+      () => import('./components/SyncStatusModal'),
+      () => import('./views/DashboardView'),
+      () => import('./views/AlternativesView'),
+      () => import('./views/InteractionCheckerView'),
+      () => import('./views/ExpiryBatchView'),
+      () => import('./views/ReferencesView'),
+      () => import('./views/FavoritesView'),
+      () => import('./views/CompareView'),
+      () => import('./views/NotesView'),
+      () => import('./views/HistoryView'),
+      () => import('./views/BackupView'),
+      () => import('./views/EmergencyPosView'),
+      () => import('./views/EmergencySalesLogView'),
+      () => import('./views/GeneralPharmacologyView'),
+    ];
+    const prewarm = async () => {
+      for (let i = 0; i < loaders.length; i += 2) {
+        if (cancelled) return;
+        await Promise.allSettled(loaders.slice(i, i + 2).map((fn) => fn()));
+        if (cancelled) return;
+        await new Promise((r) => window.setTimeout(r, 350));
+      }
     };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     if (typeof w.requestIdleCallback === 'function') {
-      const idleId = w.requestIdleCallback(prewarm, { timeout: 2500 });
+      const idleId = w.requestIdleCallback(() => void prewarm(), { timeout: 3000 });
       return () => {
         cancelled = true;
         w.cancelIdleCallback?.(idleId);
       };
     }
-    const timer = window.setTimeout(prewarm, 900);
+    const timer = window.setTimeout(() => void prewarm(), 1500);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -1597,12 +1743,10 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <LazyViewErrorBoundary>
+            <LazyViewErrorBoundary key={view} onGoHome={() => setView('home')}>
               <Suspense
                 fallback={
-                  <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
-                    جاري فتح القسم...
-                  </div>
+                  <SuspenseFallbackWithWatchdog onGoHome={() => setView('home')} />
                 }
               >
               {view === 'home' && (

@@ -95,9 +95,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
     .slice(0, 6);
 
   const uniqueActiveIngredients = new Set(
-    drugs.flatMap((d) => d.ingredients.map((i) => i.normalizedName)).filter(Boolean)
+    drugs.flatMap((d) => (d.ingredients || []).map((i) => i?.normalizedName)).filter(Boolean)
   ).size;
-  const totalImages = drugs.reduce((sum, d) => sum + d.images.length, 0);
+  const totalImages = drugs.reduce((sum, d) => sum + (d.images || []).length, 0);
 
   const isEmpty = categories.length === 0 && drugs.length === 0;
 
