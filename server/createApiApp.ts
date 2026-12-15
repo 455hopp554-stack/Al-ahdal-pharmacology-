@@ -74,6 +74,14 @@ import {
   sanitizeEnglishIdentityField,
   type AutoTranslationBatchMeta,
 } from './googleCloudTranslator.ts';
+import {
+  appendServerConflictAudit,
+  listServerConflictAudits,
+  releaseServerIntakeLock,
+  resolveServerConflictAudit,
+  runPackagingImageComparison,
+  runServerDuplicateCheck,
+} from './drugConflictServer.ts';
 
 const PRIMARY_MODEL_ID = CENTRAL_GEMINI_PRIMARY_MODEL;
 const FALLBACK_MODEL_ID = CENTRAL_GEMINI_FALLBACK_MODEL;
@@ -4534,6 +4542,168 @@ Output ONLY JSON:
   app.use(['/manifest.webmanifest', '/sw.js', '/dev-sw.js'], (_req: Request, res: Response, next) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     next();
+  });
+
+  // ---------- DRUG ANTI-DUPLICATION, CONCURRENCY LOCK & CONFLICT AUDIT APIs ----------
+
+  app.post('/api/drugs/check-duplicate', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const candidate =
+        body.candidate && typeof body.candidate === 'object'
+          ? (body.candidate as Record<string, unknown>)
+          : {};
+      const existingDrugs = Array.isArray(body.existingDrugs)
+        ? (body.existingDrugs as Array<Record<string, unknown>>)
+        : [];
+      const excludeDrugId =
+        typeof body.excludeDrugId === 'string' && body.excludeDrugId.trim()
+          ? body.excludeDrugId.trim()
+          : undefined;
+      const barcodeExceptionReason =
+        typeof body.barcodeExceptionReason === 'string'
+          ? body.barcodeExceptionReason
+          : undefined;
+      const source = typeof body.source === 'string' ? body.source : 'manual_form';
+      const acquireLock = body.acquireLock !== false;
+      const existingLockToken =
+        typeof body.existingLockToken === 'string' ? body.existingLockToken : undefined;
+      const allowOverride = Boolean(body.allowOverride);
+      const packagingAdvisories = Array.isArray(body.packagingAdvisories)
+        ? body.packagingAdvisories
+        : undefined;
+
+      const result = runServerDuplicateCheck({
+        candidate,
+        existingDrugs,
+        excludeDrugId,
+        barcodeExceptionReason,
+        source,
+        acquireLock,
+        existingLockToken,
+        allowOverride,
+        packagingAdvisories,
+      });
+
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'فشل فحص التكرار على الخادم.';
+      res.status(500).json({ error: message, code: 'CONFLICT_CHECK_ERROR' });
+    }
+  });
+
+  app.post('/api/drugs/release-lock', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const lockToken = typeof body.lockToken === 'string' ? body.lockToken : null;
+    const committed = Boolean(body.committed);
+    const drugId = typeof body.drugId === 'string' ? body.drugId : undefined;
+    releaseServerIntakeLock(lockToken, committed, drugId);
+    res.json({ released: true });
+  });
+
+  app.post('/api/drugs/compare-packaging-images', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const candidateImages = Array.isArray(body.candidateImages) ? body.candidateImages : [];
+      const existingCatalog = Array.isArray(body.existingCatalog) ? body.existingCatalog : [];
+      const candidateMetadata =
+        body.candidateMetadata && typeof body.candidateMetadata === 'object'
+          ? body.candidateMetadata
+          : undefined;
+      const useAiVision = Boolean(body.useAiVision);
+
+      const comparison = await runPackagingImageComparison({
+        candidateImages,
+        candidateMetadata,
+        existingCatalog,
+        useAiVision,
+      });
+      res.json(comparison);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'تعذر إجراء مقارنة صور العبوات.';
+      res.status(500).json({ error: message, code: 'IMAGE_COMPARE_ERROR' });
+    }
+  });
+
+  app.get('/api/drugs/conflict-audit', (_req: Request, res: Response) => {
+    res.json({ items: listServerConflictAudits() });
+  });
+
+  app.post('/api/drugs/conflict-audit', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const created = appendServerConflictAudit({
+        id: typeof body.id === 'string' ? body.id : undefined,
+        source: typeof body.source === 'string' ? body.source : 'manual_form',
+        conflictStatus:
+          body.conflictStatus === 'needs_review' ? 'needs_review' : 'confirmed_duplicate',
+        relation: typeof body.relation === 'string' ? body.relation : 'exact_duplicate',
+        relationLabelAr:
+          typeof body.relationLabelAr === 'string' ? body.relationLabelAr : 'تطابق مؤكد',
+        auditStatus:
+          body.auditStatus === 'needs_review' ||
+          body.auditStatus === 'confirmed_distinct' ||
+          body.auditStatus === 'opened_existing' ||
+          body.auditStatus === 'cancelled' ||
+          body.auditStatus === 'resolved'
+            ? body.auditStatus
+            : 'blocked',
+        matchScore: typeof body.matchScore === 'number' ? body.matchScore : 100,
+        reasonAr: typeof body.reasonAr === 'string' ? body.reasonAr : '',
+        candidateBrandName:
+          typeof body.candidateBrandName === 'string' ? body.candidateBrandName : '',
+        candidateGenericName:
+          typeof body.candidateGenericName === 'string' ? body.candidateGenericName : '',
+        candidateStrength:
+          typeof body.candidateStrength === 'string' ? body.candidateStrength : '',
+        candidateDosageForm:
+          typeof body.candidateDosageForm === 'string' ? body.candidateDosageForm : '',
+        candidateAdministration:
+          typeof body.candidateAdministration === 'string' ? body.candidateAdministration : '',
+        candidateBarcode:
+          typeof body.candidateBarcode === 'string' ? body.candidateBarcode : '',
+        matchedDrugId: typeof body.matchedDrugId === 'string' ? body.matchedDrugId : null,
+        matchedDrugName: typeof body.matchedDrugName === 'string' ? body.matchedDrugName : '',
+        matchedDrugGeneric:
+          typeof body.matchedDrugGeneric === 'string' ? body.matchedDrugGeneric : '',
+        matchedDrugStrength:
+          typeof body.matchedDrugStrength === 'string' ? body.matchedDrugStrength : '',
+        matchedDrugForm: typeof body.matchedDrugForm === 'string' ? body.matchedDrugForm : '',
+        matchedDrugBarcode:
+          typeof body.matchedDrugBarcode === 'string' ? body.matchedDrugBarcode : '',
+        differencesAr: Array.isArray(body.differencesAr)
+          ? body.differencesAr.filter((x): x is string => typeof x === 'string')
+          : [],
+        similaritiesAr: Array.isArray(body.similaritiesAr)
+          ? body.similaritiesAr.filter((x): x is string => typeof x === 'string')
+          : [],
+        resolutionNote: typeof body.resolutionNote === 'string' ? body.resolutionNote : undefined,
+      });
+      res.json({ item: created });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'تعذر تسجيل التعارض.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.post('/api/drugs/conflict-audit/resolve', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const id = typeof body.id === 'string' ? body.id : '';
+    const auditStatus =
+      body.auditStatus === 'confirmed_distinct' ||
+      body.auditStatus === 'opened_existing' ||
+      body.auditStatus === 'cancelled' ||
+      body.auditStatus === 'resolved'
+        ? body.auditStatus
+        : 'resolved';
+    const resolutionNote =
+      typeof body.resolutionNote === 'string' ? body.resolutionNote : undefined;
+    const updated = resolveServerConflictAudit(id, auditStatus, resolutionNote);
+    if (!updated) {
+      res.status(404).json({ error: 'السجل غير موجود' });
+      return;
+    }
+    res.json({ item: updated });
   });
 
   return app;

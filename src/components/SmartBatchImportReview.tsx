@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   FolderTree,
+  GitCompare,
   Layers,
   Loader2,
   PenLine,
@@ -23,11 +24,24 @@ import type {
   ImportedDrugCandidate,
   SmartBatchImportAnalysisResult,
 } from '../types/smartEntry';
-import { capitalizeFirstLetter, generateId, saveCategory, saveDrug, type DrugSavePayload } from '../db/database';
+import {
+  capitalizeFirstLetter,
+  DrugConflictError,
+  generateId,
+  logDrugIntakeConflict,
+  saveCategory,
+  saveDrug,
+  type DrugSavePayload,
+} from '../db/database';
 import { downloadJsonBackup, exportDatabaseBackup } from '../db/backup';
 import { findDuplicateDrugMatch, normalizeComparableText } from '../utils/drugDeduplication';
+import {
+  evaluateDrugConflict,
+  type DrugConflictEvaluationResult,
+} from '../../shared/drugConflictEngine';
 import { findCategoryByNormalizedName, normalizeCategoryToken } from '../utils/smartCategoryMatcher';
 import { getCategoryDepth, MAX_CATEGORY_DEPTH } from '../utils/categoriesTree';
+import { DrugConflictModal } from './DrugConflictModal';
 
 interface SmartBatchImportReviewProps {
   result: SmartBatchImportAnalysisResult;
@@ -35,6 +49,7 @@ interface SmartBatchImportReviewProps {
   existingDrugs: DrugFull[];
   onBack: () => void;
   onOpenSingleInForm?: (candidate: ImportedDrugCandidate) => void;
+  onOpenExistingDrug?: (drugId: string) => void;
   onApproved: (summary: {
     createdCategories: number;
     linkedCategories: number;
@@ -113,6 +128,7 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
   existingDrugs,
   onBack,
   onOpenSingleInForm,
+  onOpenExistingDrug,
   onApproved,
 }) => {
   const [categoriesState, setCategoriesState] = useState<EditableCategoryState[]>(() =>
@@ -131,7 +147,10 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
           genericName: d.genericName,
           strength: d.strength,
           dosageForm: d.dosageForm,
+          administration: d.administration,
           manufacturer: d.manufacturer,
+          fullComposition: d.fullComposition,
+          ingredients: d.ingredients,
         },
         existingDrugs
       );
@@ -151,6 +170,7 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
   );
 
   const [expandedDrugId, setExpandedDrugId] = useState<string | null>(null);
+  const [inspectedEvaluation, setInspectedEvaluation] = useState<DrugConflictEvaluationResult<DrugFull> | null>(null);
   const [backingUp, setBackingUp] = useState(false);
   const [backupDoneMsg, setBackupDoneMsg] = useState('');
   const [applying, setApplying] = useState(false);
@@ -168,7 +188,10 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
             genericName: d.genericName,
             strength: d.strength,
             dosageForm: d.dosageForm,
+            administration: d.administration,
             manufacturer: d.manufacturer,
+            fullComposition: d.fullComposition,
+            ingredients: d.ingredients,
           },
           existingDrugs
         )
@@ -365,17 +388,22 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
           }
         }
 
-        const dupMatch = findDuplicateDrugMatch(
-          {
-            barcode: item.barcode,
-            brandName: item.brandName,
-            genericName: item.genericName,
-            strength: item.strength,
-            dosageForm: item.dosageForm,
-            manufacturer: item.manufacturer,
-          },
+        const candidateConflictInput = {
+          barcode: item.barcode,
+          brandName: item.brandName,
+          genericName: item.genericName,
+          strength: item.strength,
+          dosageForm: item.dosageForm,
+          administration: item.administration,
+          manufacturer: item.manufacturer,
+          fullComposition: item.fullComposition,
+          ingredients: item.ingredients,
+        };
+        const liveEvaluation = evaluateDrugConflict<DrugFull>(
+          candidateConflictInput,
           workingDrugs
         );
+        const dupMatch = findDuplicateDrugMatch(candidateConflictInput, workingDrugs);
 
         const candidateName = item.brandName || item.genericName || 'دواء مستورد';
 
@@ -482,13 +510,45 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
               enhancedFromImageId: im.enhancedFromImageId,
               studioPreset: im.studioPreset,
             })),
+            intakeSource: 'batch_import',
+            allowDuplicateOverride: true,
+            skipIdentityConflictOnEdit: true,
           };
 
-          await saveDrug(payload);
-          if (overwrite) updatedDrugs++;
-          else mergedDrugs++;
+          try {
+            await saveDrug(payload);
+            if (overwrite) updatedDrugs++;
+            else mergedDrugs++;
+          } catch (mergeErr) {
+            if (mergeErr instanceof DrugConflictError) {
+              runWarnings.push(`تم تجاوز دمج "${candidateName}": ${mergeErr.message}`);
+              skippedDrugs++;
+            } else {
+              throw mergeErr;
+            }
+          }
         } else {
-          // Create new record
+          // Create new record: enforce hard block on confirmed_duplicate & barcode conflicts
+          if (liveEvaluation.status === 'confirmed_duplicate' || liveEvaluation.isHardBlocked) {
+            skippedDrugs++;
+            await logDrugIntakeConflict({
+              source: 'batch_import',
+              conflictStatus: 'confirmed_duplicate',
+              relation: liveEvaluation.relation,
+              relationLabelAr: liveEvaluation.relationLabelAr,
+              auditStatus: 'blocked',
+              matchScore: liveEvaluation.matchScore,
+              reasonAr: liveEvaluation.reasonAr,
+              candidate: candidateConflictInput,
+              matchedDrug: liveEvaluation.matchedDrug || liveEvaluation.barcodeConflictDrug,
+              differencesAr: liveEvaluation.differencesAr,
+              similaritiesAr: liveEvaluation.similaritiesAr,
+            }).catch(() => undefined);
+            runWarnings.push(
+              `تم منع إضافة الدواء المكرر "${candidateName}": ${liveEvaluation.reasonAr}`
+            );
+            continue;
+          }
           let safeBarcode = (item.barcode || '').trim();
           if (safeBarcode) {
             const barcodeTaken = workingDrugs.find(
@@ -567,38 +627,73 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
               recommendation: ix.recommendation,
             })),
             images: [],
+            intakeSource: 'batch_import',
+            allowDuplicateOverride: liveEvaluation.status === 'needs_review',
           };
 
-          const savedId = await saveDrug(payload);
-          workingDrugs.push({
-            id: savedId,
-            categoryId: resolvedCategoryId,
-            genericName: payload.genericName,
-            brandName: payload.brandName,
-            mechanismOfAction: payload.mechanismOfAction,
-            indications: payload.indications,
-            contraindications: payload.contraindications,
-            sideEffects: payload.sideEffects,
-            dosageForm: payload.dosageForm,
-            strength: payload.strength,
-            dosage: payload.dosage,
-            administration: payload.administration,
-            manufacturer: payload.manufacturer,
-            countryOfOrigin: payload.countryOfOrigin,
-            price: payload.price,
-            currency: payload.currency,
-            pharmacistNotes: payload.pharmacistNotes,
-            barcode: payload.barcode,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            ingredients: [],
-            barcodes: [],
-            images: [],
-            interactions: [],
-            isFavorite: false,
-            isMarketAvailable: false,
-          });
-          createdDrugs++;
+          try {
+            const savedId = await saveDrug(payload);
+            const nowIso = new Date().toISOString();
+            workingDrugs.push({
+              id: savedId,
+              categoryId: resolvedCategoryId,
+              genericName: payload.genericName,
+              brandName: payload.brandName,
+              fullComposition: payload.fullComposition,
+              mechanismOfAction: payload.mechanismOfAction,
+              indications: payload.indications,
+              contraindications: payload.contraindications,
+              sideEffects: payload.sideEffects,
+              dosageForm: payload.dosageForm,
+              strength: payload.strength,
+              dosage: payload.dosage,
+              administration: payload.administration,
+              manufacturer: payload.manufacturer,
+              countryOfOrigin: payload.countryOfOrigin,
+              price: payload.price,
+              currency: payload.currency,
+              pharmacistNotes: payload.pharmacistNotes,
+              barcode: payload.barcode,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              ingredients: payload.ingredients.map((ing) => ({
+                id: ing.id || generateId(),
+                drugId: savedId,
+                name: ing.name,
+                normalizedName: normalizeComparableText(ing.name),
+                strength: ing.strength || '',
+                unit: ing.unit || '',
+                percentage: ing.percentage || '',
+              })),
+              barcodes: payload.barcode
+                ? [
+                    {
+                      id: generateId(),
+                      drugId: savedId,
+                      code: payload.barcode,
+                      symbology: /^\d{13}$/.test(payload.barcode) ? 'EAN_13' : 'CODE_128',
+                      description: 'الباركود الأساسي',
+                      status: 'current',
+                      isPrimary: true,
+                      createdAt: nowIso,
+                      updatedAt: nowIso,
+                    },
+                  ]
+                : [],
+              images: [],
+              interactions: [],
+              isFavorite: false,
+              isMarketAvailable: false,
+            });
+            createdDrugs++;
+          } catch (saveErr) {
+            if (saveErr instanceof DrugConflictError) {
+              skippedDrugs++;
+              runWarnings.push(`تم منع إضافة "${candidateName}": ${saveErr.message}`);
+            } else {
+              throw saveErr;
+            }
+          }
         }
       }
 
@@ -1037,7 +1132,14 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
                         }}
                         className="w-full min-w-0 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold"
                       >
-                        <option value="create">إضافة كدواء جديد</option>
+                        <option
+                          value="create"
+                          disabled={dup?.tier === 'confirmed_duplicate'}
+                        >
+                          {dup?.tier === 'confirmed_duplicate'
+                            ? 'ممنوع — دواء مطابق مسبقاً (اختر الدمج أو التجاهل)'
+                            : 'إضافة كدواء جديد'}
+                        </option>
                         {dup && (
                           <option value="merge_empty">
                             دمج آمن مع المسجل (تعبئة الحقول الناقصة فقط)
@@ -1055,12 +1157,37 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
 
                   {/* Duplicate & Conflict Warning Box */}
                   {dup && (
-                    <div className="p-2.5 rounded-lg bg-amber-100/70 dark:bg-amber-950/45 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-950 dark:text-amber-200 space-y-1">
-                      <div className="font-bold flex items-center gap-1.5">
-                        <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
-                        <span>
-                          تشابه/تطابق مع دواء مسجل: {dup.drug.brandName || dup.drug.genericName} ({dup.reason})
-                        </span>
+                    <div
+                      className={`p-2.5 rounded-lg border text-[11px] space-y-1.5 ${
+                        dup.tier === 'confirmed_duplicate'
+                          ? 'bg-rose-100/70 dark:bg-rose-950/45 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-200'
+                          : 'bg-amber-100/70 dark:bg-amber-950/45 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold flex items-center gap-1.5">
+                          <ShieldAlert
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              dup.tier === 'confirmed_duplicate'
+                                ? 'text-rose-700 dark:text-rose-300'
+                                : 'text-amber-700 dark:text-amber-300'
+                            }`}
+                          />
+                          <span>
+                            {dup.tier === 'confirmed_duplicate' ? 'تطابق مؤكد (يُمنع التكرار)' : 'تشابه للمراجعة'}:{' '}
+                            {dup.drug.brandName || dup.drug.genericName} ({dup.reason})
+                          </span>
+                        </div>
+                        {dup.evaluation && (
+                          <button
+                            type="button"
+                            onClick={() => setInspectedEvaluation(dup.evaluation!)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900/70 border border-current/25 text-[10px] font-bold hover:bg-white"
+                          >
+                            <GitCompare className="w-3 h-3" />
+                            <span>مقارنة تفصيلية</span>
+                          </button>
+                        )}
                       </div>
                       {conflicts.length > 0 && (
                         <div className="text-rose-800 dark:text-rose-300 font-medium">
@@ -1156,6 +1283,16 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
           </button>
         </div>
       </div>
+
+      <DrugConflictModal
+        isOpen={Boolean(inspectedEvaluation)}
+        evaluation={inspectedEvaluation}
+        onClose={() => setInspectedEvaluation(null)}
+        onOpenExistingDrug={(drugId) => {
+          setInspectedEvaluation(null);
+          onOpenExistingDrug?.(drugId);
+        }}
+      />
     </div>
   );
 };

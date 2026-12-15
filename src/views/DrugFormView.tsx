@@ -13,7 +13,9 @@ import {
   ExternalLink,
   Eye,
   FolderPlus,
+  GitCompare,
   GitCompareArrows,
+  History,
   ImagePlus,
   Link2,
   Loader2,
@@ -37,6 +39,7 @@ import type {
   DrugFieldTranslation,
   DrugFull,
   DrugImage,
+  DrugIntakeSource,
   DrugInteraction,
   ImageCategory,
 } from '../types/pharmacology';
@@ -58,6 +61,7 @@ import {
 import {
   capitalizeFirstLetter,
   deleteDrugFieldTranslation,
+  DrugConflictError,
   generateId,
   getDrugFieldTranslations,
   getPublicDrugFieldTranslations,
@@ -88,6 +92,15 @@ import { PriceSourceDropdownButton } from '../components/PriceSourceDropdownButt
 import { evaluateDrugProfileCompleteness } from '../utils/drugProfileCompleteness';
 import { findCategoryByNormalizedName } from '../utils/smartCategoryMatcher';
 import { findDuplicateDrugMatch } from '../utils/drugDeduplication';
+import type { DrugConflictEvaluationResult } from '../../shared/drugConflictEngine';
+import {
+  recordConflictOutcomeDecision,
+  releaseServerIntakeLockClient,
+  verifyDrugIntakeBeforeSave,
+  type PreSaveVerificationResponse,
+} from '../utils/drugConflictClient';
+import { DrugConflictModal } from '../components/DrugConflictModal';
+import { DrugConflictLogModal } from '../components/DrugConflictLogModal';
 import {
   describeAlternativeDifferences,
   findAlternativeCandidates,
@@ -479,6 +492,11 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [allowDuplicateSaveOverride, setAllowDuplicateSaveOverride] = useState(false);
   const [dismissedDuplicateKey, setDismissedDuplicateKey] = useState<string | null>(null);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [conflictVerification, setConflictVerification] = useState<PreSaveVerificationResponse | null>(null);
+  const [conflictPreviewEvaluation, setConflictPreviewEvaluation] =
+    useState<DrugConflictEvaluationResult<DrugFull> | null>(null);
+  const [conflictLogOpen, setConflictLogOpen] = useState(false);
 
   const pastSnapshotsRef = useRef<FormUndoSnapshot[]>([]);
   const futureSnapshotsRef = useRef<FormUndoSnapshot[]>([]);
@@ -2098,12 +2116,28 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         genericName,
         strength,
         dosageForm,
+        administration,
         manufacturer,
+        fullComposition,
+        ingredients,
       },
       allDrugs,
       editingDrug?.id
     );
-  }, [editingDrug?.id, barcode, barcodesDraft, brandName, genericName, strength, dosageForm, manufacturer, allDrugs]);
+  }, [
+    editingDrug?.id,
+    barcode,
+    barcodesDraft,
+    brandName,
+    genericName,
+    strength,
+    dosageForm,
+    administration,
+    manufacturer,
+    fullComposition,
+    ingredients,
+    allDrugs,
+  ]);
 
   const duplicateMatchKey = duplicateDrugMatch
     ? `${duplicateDrugMatch.drug.id}:${duplicateDrugMatch.level}`
@@ -2627,30 +2661,24 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     );
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!brandName.trim() && !genericName.trim()) {
-      setError('يرجى إدخال الاسم التجاري أو الاسم العلمي للدواء على الأقل.');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    if (duplicateBarcodeDrug && !(isSuperAdmin && barcodeExceptionReason.trim())) {
-      const existingName = duplicateBarcodeDrug.brandName || duplicateBarcodeDrug.genericName;
-      setError(`رقم الباركود مسجل مسبقاً للدواء "${existingName}" ولا يمكن تكراره.`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    if (duplicateDrugMatch && duplicateDrugMatch.level === 'exact-identity' && !allowDuplicateSaveOverride) {
-      const existingName = duplicateDrugMatch.drug.brandName || duplicateDrugMatch.drug.genericName;
-      setError(
-        `تنبيه: الدواء "${existingName}" مسجل مسبقاً في الموسوعة (${duplicateDrugMatch.reason}). افتح السجل المسجل أو اضغط «متابعة الحفظ رغم التكرار» إذا كان صنفاً مستقلاً.`
-      );
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
+  const resolveCurrentIntakeSource = (): DrugIntakeSource => {
+    if (!smartDraft) return 'manual_form';
+    const rec = smartDraft.draft.recognitionMode;
+    if (rec === 'barcode') return 'smart_ai_barcode';
+    if (rec === 'pdf_document') return 'smart_ai_document';
+    if (rec === 'paste_content') return 'smart_ai_paste';
+    if (rec === 'generic_search') return 'smart_ai_generic';
+    return 'smart_ai_image';
+  };
 
+  const executeSaveDrug = async (
+    allowOverrideFlag: boolean,
+    activeVerification?: PreSaveVerificationResponse | null
+  ) => {
+    const intakeSource = resolveCurrentIntakeSource();
     setError('');
     setSaving(true);
+    let activeLockToken = activeVerification?.lockToken || null;
     try {
       const existingPrimaryRow =
         editingDrug?.barcodes?.find((b) => b.isPrimary) ||
@@ -2691,6 +2719,54 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
             createdAt: b.createdAt,
           })),
       ];
+
+      // Acquire server concurrency lock if not already held from precheck
+      if (!activeLockToken) {
+        const lockOnly = await verifyDrugIntakeBeforeSave({
+          candidate: {
+            id: editingDrug?.id,
+            barcode,
+            barcodes: barcodesDraft.map((b) => ({ code: b.code })),
+            brandName,
+            genericName,
+            strength,
+            dosageForm,
+            administration,
+            manufacturer,
+            fullComposition,
+            ingredients,
+          },
+          existingDrugs: allDrugs,
+          excludeDrugId: editingDrug?.id,
+          barcodeExceptionReason: isSuperAdmin ? barcodeExceptionReason.trim() : undefined,
+          source: intakeSource,
+          allowOverride: allowOverrideFlag,
+          includeImageCheck: !editingDrug && images.length > 0,
+          candidateImages: !editingDrug
+            ? images.slice(0, 3).map((img) => ({ mimeType: img.mimeType, blob: img.blob }))
+            : undefined,
+        });
+        activeLockToken = lockOnly.lockToken;
+        if (
+          !editingDrug &&
+          (lockOnly.evaluation.status === 'confirmed_duplicate' || lockOnly.evaluation.isHardBlocked)
+        ) {
+          await releaseServerIntakeLockClient(activeLockToken, false);
+          activeLockToken = null;
+          setConflictPreviewEvaluation(null);
+          setConflictVerification(lockOnly);
+          setConflictModalOpen(true);
+          setError(lockOnly.evaluation.reasonAr);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+        if (!editingDrug && lockOnly.evaluation.status === 'needs_review' && !allowOverrideFlag) {
+          setConflictPreviewEvaluation(null);
+          setConflictVerification(lockOnly);
+          setConflictModalOpen(true);
+          return;
+        }
+      }
 
       const savedId = await saveDrug({
         id: editingDrug?.id,
@@ -2740,7 +2816,10 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         pharmacistNotes,
         barcode,
         barcodes: mergedBarcodesPayload,
-        barcodeExceptionReason: barcodeExceptionReason.trim() || undefined,
+        barcodeExceptionReason:
+          isSuperAdmin && barcodeExceptionReason.trim()
+            ? barcodeExceptionReason.trim()
+            : undefined,
         ingredients,
         interactions: interactions.map((int) => ({
           ...int,
@@ -2764,7 +2843,14 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
           drugId,
           matchType,
         })),
+        intakeSource,
+        allowDuplicateOverride: allowOverrideFlag,
+        skipIdentityConflictOnEdit: Boolean(editingDrug?.id),
       });
+
+      await releaseServerIntakeLockClient(activeLockToken, true, savedId);
+      activeLockToken = null;
+
       if (smartDraft && saveRefsOnSave && smartDraft.draft.externalSources.length > 0) {
         for (const src of smartDraft.draft.externalSources) {
           await saveMedicalReference({
@@ -2820,10 +2906,40 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       onClearSmartDraft?.();
       onSaved(savedId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر حفظ بيانات الدواء');
+      await releaseServerIntakeLockClient(activeLockToken, false);
+      if (err instanceof DrugConflictError) {
+        setConflictPreviewEvaluation(err.evaluation);
+        setConflictVerification(null);
+        setConflictModalOpen(true);
+        setError(err.message);
+      } else {
+        setError(err instanceof Error ? err.message : 'تعذر حفظ بيانات الدواء');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!brandName.trim() && !genericName.trim()) {
+      setError('يرجى إدخال الاسم التجاري أو الاسم العلمي للدواء على الأقل.');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (duplicateBarcodeDrug && !(isSuperAdmin && barcodeExceptionReason.trim())) {
+      const existingName = duplicateBarcodeDrug.brandName || duplicateBarcodeDrug.genericName;
+      setError(`رقم الباركود مسجل مسبقاً للدواء "${existingName}" ولا يمكن تكراره.`);
+      if (duplicateDrugMatch?.evaluation) {
+        setConflictPreviewEvaluation(duplicateDrugMatch.evaluation);
+        setConflictVerification(null);
+        setConflictModalOpen(true);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    await executeSaveDrug(allowDuplicateSaveOverride);
   };
 
   const lightboxImages: DrugImage[] = images.map((img, idx) => ({
@@ -2848,6 +2964,14 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setConflictLogOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold"
+          >
+            <History className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <span>سجل التعارضات</span>
+          </button>
           {onOpenSmartEntry && (
             <button
               type="button"
@@ -2891,7 +3015,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         <div
           role="alert"
           className={`p-4 rounded-2xl border-2 space-y-2.5 shadow-sm ${
-            duplicateDrugMatch.level === 'probable-name'
+            duplicateDrugMatch.tier === 'needs_review'
               ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100'
               : 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100'
           }`}
@@ -2899,14 +3023,16 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
           <div className="flex items-start gap-2.5">
             <ShieldAlert
               className={`w-5 h-5 shrink-0 mt-0.5 ${
-                duplicateDrugMatch.level === 'probable-name'
+                duplicateDrugMatch.tier === 'needs_review'
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-rose-600 dark:text-rose-400'
               }`}
             />
             <div className="min-w-0 flex-1 space-y-1 text-xs">
               <div className="font-bold text-sm">
-                إشعار تلقائي: هذا الدواء مسجل مسبقاً في الموسوعة
+                {duplicateDrugMatch.tier === 'confirmed_duplicate'
+                  ? 'هذا الدواء موجود مسبقاً في قاعدة البيانات — الحفظ موقوف لمنع التكرار'
+                  : 'تشابه يحتاج إلى مراجعة قبل الحفظ'}
               </div>
               <p className="leading-relaxed opacity-90">
                 {duplicateDrugMatch.reason} —{' '}
@@ -2939,28 +3065,30 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
               type="button"
               onClick={() => onOpenExistingDrug(duplicateDrugMatch.drug.id)}
               className={`px-3.5 py-1.5 rounded-lg text-white text-xs font-semibold ${
-                duplicateDrugMatch.level === 'probable-name'
+                duplicateDrugMatch.tier === 'needs_review'
                   ? 'bg-amber-600 hover:bg-amber-700'
                   : 'bg-rose-600 hover:bg-rose-700'
               }`}
             >
-              فتح الدواء المسجل
+              فتح الدواء الموجود
             </button>
-            {duplicateDrugMatch.level === 'exact-identity' && !allowDuplicateSaveOverride && (
+            {duplicateDrugMatch.evaluation && (
               <button
                 type="button"
                 onClick={() => {
-                  setAllowDuplicateSaveOverride(true);
-                  setError('');
+                  setConflictVerification(null);
+                  setConflictPreviewEvaluation(duplicateDrugMatch.evaluation || null);
+                  setConflictModalOpen(true);
                 }}
-                className="px-3.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-700 bg-white/80 dark:bg-slate-900/70 text-rose-800 dark:text-rose-200 text-xs font-semibold hover:bg-white"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/90 dark:bg-slate-900/80 text-slate-800 dark:text-slate-100 text-xs font-semibold hover:bg-white"
               >
-                متابعة الحفظ رغم التكرار
+                <GitCompare className="w-3.5 h-3.5" />
+                <span>مقارنة تفصيلية</span>
               </button>
             )}
-            {allowDuplicateSaveOverride && (
+            {duplicateDrugMatch.tier === 'needs_review' && allowDuplicateSaveOverride && (
               <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                ✓ تم السماح بالحفظ كسجل مستقل
+                ✓ تم تأكيد الفروق والحفظ كصنف مستقل
               </span>
             )}
           </div>
@@ -5789,12 +5917,30 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 left-4 sm:left-auto z-40 sm:max-w-md rounded-2xl border-2 border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 shadow-2xl p-3.5 flex items-start gap-2.5"
+          className={`fixed bottom-4 right-4 left-4 sm:left-auto z-40 sm:max-w-md rounded-2xl border-2 bg-white dark:bg-slate-900 shadow-2xl p-3.5 flex items-start gap-2.5 ${
+            duplicateDrugMatch.tier === 'needs_review'
+              ? 'border-amber-300 dark:border-amber-700'
+              : 'border-rose-300 dark:border-rose-700'
+          }`}
         >
-          <BellRing className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5 animate-pulse" />
+          <BellRing
+            className={`w-5 h-5 shrink-0 mt-0.5 ${
+              duplicateDrugMatch.tier === 'needs_review'
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-rose-600 dark:text-rose-400'
+            }`}
+          />
           <div className="min-w-0 flex-1 text-xs space-y-1.5">
-            <div className="font-bold text-rose-800 dark:text-rose-300">
-              تنبيه: هذا الدواء مسجل مسبقاً!
+            <div
+              className={`font-bold ${
+                duplicateDrugMatch.tier === 'needs_review'
+                  ? 'text-amber-800 dark:text-amber-300'
+                  : 'text-rose-800 dark:text-rose-300'
+              }`}
+            >
+              {duplicateDrugMatch.tier === 'confirmed_duplicate'
+                ? 'تنبيه: هذا الدواء موجود مسبقاً!'
+                : 'تنبيه: تشابه يحتاج إلى مراجعة'}
             </div>
             <div className="text-slate-700 dark:text-slate-200 truncate">
               {duplicateDrugMatch.drug.brandName || duplicateDrugMatch.drug.genericName}
@@ -5804,10 +5950,27 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenExistingDrug(duplicateDrugMatch.drug.id)}
-                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold"
+                className={`px-3 py-1 rounded-lg text-white text-[11px] font-semibold ${
+                  duplicateDrugMatch.tier === 'needs_review'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
               >
-                فتح الدواء المسجل
+                فتح الدواء الموجود
               </button>
+              {duplicateDrugMatch.evaluation && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConflictVerification(null);
+                    setConflictPreviewEvaluation(duplicateDrugMatch.evaluation || null);
+                    setConflictModalOpen(true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  مقارنة تفصيلية
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setDismissedDuplicateKey(duplicateMatchKey)}
@@ -5827,6 +5990,72 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
           </button>
         </div>
       )}
+
+      <DrugConflictModal
+        isOpen={conflictModalOpen}
+        evaluation={conflictVerification?.evaluation || conflictPreviewEvaluation}
+        clarityWarningAr={conflictVerification?.clarityWarningAr}
+        confirmingSave={saving}
+        onClose={() => {
+          const activeVer = conflictVerification;
+          setConflictModalOpen(false);
+          if (activeVer) {
+            void releaseServerIntakeLockClient(activeVer.lockToken, false);
+            void recordConflictOutcomeDecision({
+              localAuditId: activeVer.localAuditId,
+              serverAuditId: activeVer.serverAuditId,
+              auditStatus: 'cancelled',
+              resolutionNote: 'تم إلغاء الإدخال من نافذة مراجعة التعارض',
+            });
+            setConflictVerification(null);
+          }
+          setConflictPreviewEvaluation(null);
+        }}
+        onOpenExistingDrug={(drugId) => {
+          const activeVer = conflictVerification;
+          setConflictModalOpen(false);
+          if (activeVer) {
+            void releaseServerIntakeLockClient(activeVer.lockToken, false);
+            void recordConflictOutcomeDecision({
+              localAuditId: activeVer.localAuditId,
+              serverAuditId: activeVer.serverAuditId,
+              auditStatus: 'opened_existing',
+              resolutionNote: 'تم فتح الدواء الموجود بدلاً من إضافة سجل مكرر',
+            });
+            setConflictVerification(null);
+          }
+          setConflictPreviewEvaluation(null);
+          onOpenExistingDrug(drugId);
+        }}
+        onConfirmProceed={
+          (conflictVerification?.evaluation || conflictPreviewEvaluation)?.status === 'needs_review'
+            ? () => {
+                const activeVer = conflictVerification;
+                setAllowDuplicateSaveOverride(true);
+                setConflictModalOpen(false);
+                if (activeVer) {
+                  void recordConflictOutcomeDecision({
+                    localAuditId: activeVer.localAuditId,
+                    serverAuditId: activeVer.serverAuditId,
+                    auditStatus: 'confirmed_distinct',
+                    resolutionNote: 'تم تأكيد الاختلافات وحفظ الدواء كصنف مستقل',
+                  });
+                  setConflictVerification(null);
+                  setConflictPreviewEvaluation(null);
+                  void executeSaveDrug(true, activeVer);
+                } else {
+                  setConflictPreviewEvaluation(null);
+                }
+              }
+            : undefined
+        }
+      />
+
+      <DrugConflictLogModal
+        isOpen={conflictLogOpen}
+        onClose={() => setConflictLogOpen(false)}
+        onOpenExistingDrug={onOpenExistingDrug}
+      />
     </form>
   );
 };

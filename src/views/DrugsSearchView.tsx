@@ -3,6 +3,7 @@ import {
   BadgeCheck,
   CheckSquare,
   Filter,
+  History,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -34,6 +35,7 @@ import { DrugCard } from '../components/DrugCard';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { BatchSfdaPriceModal } from '../components/BatchSfdaPriceModal';
 import { VoiceSearchButton } from '../components/VoiceSearchButton';
+import { DrugConflictLogModal } from '../components/DrugConflictLogModal';
 
 interface DrugsSearchViewProps {
   categories: Category[];
@@ -77,6 +79,7 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkSaving, setBulkSaving] = useState(false);
   const [batchPriceOpen, setBatchPriceOpen] = useState(false);
+  const [conflictLogOpen, setConflictLogOpen] = useState(false);
   const duplicateGroups = useMemo(() => findExistingDuplicateDrugGroups(drugs), [drugs]);
   const flatTree = useMemo(
     () => flattenCategoryTree(buildCategoryTree(categories, drugs)),
@@ -307,6 +310,14 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
               <span>الإدخال الذكي بالذكاء الاصطناعي</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setConflictLogOpen(true)}
+            className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold whitespace-nowrap"
+          >
+            <History className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <span>سجل التعارضات</span>
+          </button>
           <button
             type="button"
             onClick={onAddDrug}
@@ -830,6 +841,12 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
         drugs={drugs}
         onClose={() => setBatchPriceOpen(false)}
         onDataChanged={onDataChanged}
+      />
+
+      <DrugConflictLogModal
+        isOpen={conflictLogOpen}
+        onClose={() => setConflictLogOpen(false)}
+        onOpenExistingDrug={onOpenDrug}
       />
     </div>
   );

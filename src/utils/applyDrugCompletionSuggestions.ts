@@ -259,9 +259,13 @@ export async function persistApprovedCompletionToExistingDrug(params: {
       mimeType: im.mimeType,
       isPrimary: im.isPrimary,
       order: typeof im.order === 'number' ? im.order : idx,
+      createdAt: im.createdAt,
       enhancedFromImageId: im.enhancedFromImageId,
       studioPreset: im.studioPreset,
     })),
+    intakeSource: 'completion_ai',
+    allowDuplicateOverride: true,
+    skipIdentityConflictOnEdit: true,
   };
 
   await saveDrug(payload);

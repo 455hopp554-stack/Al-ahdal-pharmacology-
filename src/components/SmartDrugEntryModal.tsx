@@ -18,6 +18,7 @@ import {
   ExternalLink,
   FileUp,
   FlaskConical,
+  GitCompare,
   Globe,
   ImagePlus,
   Languages,
@@ -87,6 +88,12 @@ import { BlobImage } from './BlobImage';
 import { IMAGE_CATEGORY_LABELS } from './ImageLightboxModal';
 import { autoIsolateCartonImage, revokeStudioResultUrls } from '../utils/imageStudioEngine';
 import { findDuplicateDrugMatch } from '../utils/drugDeduplication';
+import { comparePackagingImagesWithExisting } from '../utils/drugConflictClient';
+import type {
+  DrugConflictEvaluationResult,
+  PackagingImageMatchAdvisory,
+} from '../../shared/drugConflictEngine';
+import { DrugConflictModal } from './DrugConflictModal';
 import {
   loadDraftImages,
   loadSmartEntryDraft,
@@ -596,6 +603,45 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     };
   }, [open]);
 
+  const [packagingCheckResult, setPackagingCheckResult] = useState<{
+    advisories: PackagingImageMatchAdvisory[];
+    clarityWarningAr: string | null;
+  } | null>(null);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open || step !== 'preview' || !draft || draft.images.length === 0 || drugs.length === 0) {
+      setPackagingCheckResult(null);
+      return;
+    }
+    let cancelled = false;
+    void comparePackagingImagesWithExisting({
+      candidateImages: draft.images.map((im) => ({
+        mimeType: im.mimeType,
+        blob: im.blob,
+      })),
+      candidateMetadata: {
+        barcode: draft.barcode || hintBarcode,
+        brandName: draft.brandName,
+        genericName: draft.genericName,
+        strength: draft.strength,
+        dosageForm: draft.dosageForm,
+        administration: draft.administration,
+        manufacturer: draft.manufacturer,
+        fullComposition: draft.fullComposition,
+        ingredients: draft.ingredients,
+      },
+      existingDrugs: drugs,
+    }).then((res) => {
+      if (!cancelled) {
+        setPackagingCheckResult(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, step, draft, hintBarcode, drugs]);
+
   const previewDuplicateMatch = useMemo(() => {
     if (!draft) return null;
     return findDuplicateDrugMatch(
@@ -605,11 +651,22 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         genericName: draft.genericName,
         strength: draft.strength,
         dosageForm: draft.dosageForm,
+        administration: draft.administration,
         manufacturer: draft.manufacturer,
+        fullComposition: draft.fullComposition,
+        ingredients: draft.ingredients,
       },
       drugs
     );
   }, [draft, hintBarcode, drugs]);
+
+  const previewEvaluationWithPackaging = useMemo<DrugConflictEvaluationResult<DrugFull> | null>(() => {
+    if (!previewDuplicateMatch?.evaluation) return null;
+    return {
+      ...previewDuplicateMatch.evaluation,
+      packagingAdvisories: packagingCheckResult?.advisories || [],
+    };
+  }, [previewDuplicateMatch, packagingCheckResult]);
 
   const localAlternativeMatches = useMemo(() => {
     if (!draft || draft.recognitionMode !== 'generic_search') {
@@ -2571,6 +2628,10 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                 onBack={() =>
                   setStep(mode === 'paste_content' ? 'paste-input' : 'choose')
                 }
+                onOpenExistingDrug={(drugId) => {
+                  onOpenExistingDrug(drugId);
+                  onClose();
+                }}
                 onOpenSingleInForm={(candidate) => {
                   const singleDraft = importedCandidateToSmartDraft(
                     candidate,
@@ -3170,15 +3231,39 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                 {previewDuplicateMatch && (
                   <div
                     role="alert"
-                    className="p-3.5 sm:p-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-300 dark:border-rose-700 space-y-2.5 shadow-sm"
+                    className={`p-3.5 sm:p-4 rounded-xl border-2 space-y-2.5 shadow-sm ${
+                      previewDuplicateMatch.tier === 'confirmed_duplicate'
+                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700'
+                        : 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700'
+                    }`}
                   >
                     <div className="flex items-start gap-2.5">
-                      <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <ShieldAlert
+                        className={`w-5 h-5 shrink-0 mt-0.5 ${
+                          previewDuplicateMatch.tier === 'confirmed_duplicate'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      />
                       <div className="min-w-0 flex-1 space-y-1 text-xs">
-                        <div className="font-bold text-rose-900 dark:text-rose-200 text-sm">
-                          إشعار تلقائي: هذا الدواء مسجل مسبقاً في الموسوعة!
+                        <div
+                          className={`font-bold text-sm ${
+                            previewDuplicateMatch.tier === 'confirmed_duplicate'
+                              ? 'text-rose-900 dark:text-rose-200'
+                              : 'text-amber-900 dark:text-amber-200'
+                          }`}
+                        >
+                          {previewDuplicateMatch.tier === 'confirmed_duplicate'
+                            ? 'تطابق مؤكد: هذا الدواء موجود مسبقاً في قاعدة البيانات'
+                            : 'تشابه يحتاج إلى مراجعة قبل الحفظ'}
                         </div>
-                        <p className="text-rose-800 dark:text-rose-300 leading-relaxed">
+                        <p
+                          className={`leading-relaxed ${
+                            previewDuplicateMatch.tier === 'confirmed_duplicate'
+                              ? 'text-rose-800 dark:text-rose-300'
+                              : 'text-amber-900 dark:text-amber-200'
+                          }`}
+                        >
                           {previewDuplicateMatch.reason}:{' '}
                           <strong className="font-bold">
                             {previewDuplicateMatch.drug.brandName ||
@@ -3211,14 +3296,47 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                           onOpenExistingDrug(previewDuplicateMatch.drug.id);
                           onClose();
                         }}
-                        className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                        className={`px-3.5 py-1.5 rounded-lg text-white text-xs font-semibold ${
+                          previewDuplicateMatch.tier === 'confirmed_duplicate'
+                            ? 'bg-rose-600 hover:bg-rose-700'
+                            : 'bg-amber-600 hover:bg-amber-700'
+                        }`}
                       >
                         فتح الدواء المسجل مسبقاً
                       </button>
-                      <span className="text-[11px] text-rose-700 dark:text-rose-300">
-                        يُفضّل فتح السجل الحالي لتفادي تكرار الدواء
+                      {previewEvaluationWithPackaging && (
+                        <button
+                          type="button"
+                          onClick={() => setConflictModalOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <GitCompare className="w-3.5 h-3.5" />
+                          <span>مقارنة تفصيلية</span>
+                        </button>
+                      )}
+                      <span className="text-[11px] opacity-85">
+                        {previewDuplicateMatch.tier === 'confirmed_duplicate'
+                          ? 'سيُمنع الحفظ المكرر — افتح الدواء الموجود أو عدّل البيانات المميزة'
+                          : 'راجع الفروق ثم أكّد إذا كان صنفاً مستقلاً'}
                       </span>
                     </div>
+                  </div>
+                )}
+
+                {(packagingCheckResult?.clarityWarningAr ||
+                  (packagingCheckResult?.advisories &&
+                    packagingCheckResult.advisories.length > 0)) && (
+                  <div className="p-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-xs text-sky-900 dark:text-sky-200 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <Camera className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span>تنبيه التحقق البصري من صورة العبوة (استرشادي)</span>
+                    </div>
+                    {packagingCheckResult.clarityWarningAr && (
+                      <p>{packagingCheckResult.clarityWarningAr}</p>
+                    )}
+                    {packagingCheckResult.advisories.map((adv) => (
+                      <p key={adv.drugId}>• {adv.reasonAr}</p>
+                    ))}
                   </div>
                 )}
 
@@ -4375,22 +4493,30 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (previewDuplicateMatch && previewEvaluationWithPackaging) {
+                          setConflictModalOpen(true);
+                          return;
+                        }
                         onApplyDraft({ draft, mergePolicy });
                         onClose();
                       }}
                       className={`w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-white text-xs sm:text-sm font-semibold ${
-                        previewDuplicateMatch
-                          ? 'bg-amber-600 hover:bg-amber-700'
-                          : 'bg-sky-600 hover:bg-sky-700'
+                        previewDuplicateMatch?.tier === 'confirmed_duplicate'
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : previewDuplicateMatch
+                            ? 'bg-amber-600 hover:bg-amber-700'
+                            : 'bg-sky-600 hover:bg-sky-700'
                       }`}
                     >
                       <Sparkles className="w-4 h-4 shrink-0" />
                       <span>
-                        {previewDuplicateMatch
-                          ? 'نقل للنموذج رغم التنبيه (مراجعة قبل الحفظ)'
-                          : draft.recognitionMode === 'generic_search'
-                            ? 'إضافة إلى ملف الدواء'
-                            : 'نقل البيانات إلى نموذج الدواء للمراجعة'}
+                        {previewDuplicateMatch?.tier === 'confirmed_duplicate'
+                          ? 'فحص التطابق المؤكد قبل الإدخال'
+                          : previewDuplicateMatch
+                            ? 'مراجعة التشابه قبل النقل للنموذج'
+                            : draft.recognitionMode === 'generic_search'
+                              ? 'إضافة إلى ملف الدواء'
+                              : 'نقل البيانات إلى نموذج الدواء للمراجعة'}
                       </span>
                     </button>
                   </div>
@@ -4423,6 +4549,27 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         initialIndex={studioStartIndex}
         onClose={() => setStudioOpen(false)}
         onSaveEnhanced={handleSmartStudioSaved}
+      />
+
+      <DrugConflictModal
+        isOpen={conflictModalOpen}
+        evaluation={previewEvaluationWithPackaging}
+        clarityWarningAr={packagingCheckResult?.clarityWarningAr}
+        onClose={() => setConflictModalOpen(false)}
+        onOpenExistingDrug={(drugId) => {
+          setConflictModalOpen(false);
+          onOpenExistingDrug(drugId);
+          onClose();
+        }}
+        onConfirmProceed={
+          previewDuplicateMatch?.tier === 'needs_review' && draft
+            ? () => {
+                setConflictModalOpen(false);
+                onApplyDraft({ draft, mergePolicy });
+                onClose();
+              }
+            : undefined
+        }
       />
     </>
   );

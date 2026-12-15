@@ -760,5 +760,55 @@ export interface GpAiExtractedDraft {
   } | null;
 }
 
+export type DrugIntakeSource =
+  | 'manual_form'
+  | 'smart_ai_image'
+  | 'smart_ai_barcode'
+  | 'smart_ai_document'
+  | 'smart_ai_paste'
+  | 'smart_ai_generic'
+  | 'batch_import'
+  | 'backup_restore'
+  | 'barcode_link'
+  | 'completion_ai';
+
+export type DrugIntakeAuditStatus =
+  | 'blocked'
+  | 'needs_review'
+  | 'confirmed_distinct'
+  | 'opened_existing'
+  | 'cancelled'
+  | 'resolved';
+
+export interface DrugIntakeConflictRecord {
+  id: string;
+  source: DrugIntakeSource;
+  conflictStatus: 'confirmed_duplicate' | 'needs_review';
+  relation: string;
+  relationLabelAr: string;
+  auditStatus: DrugIntakeAuditStatus;
+  matchScore: number;
+  reasonAr: string;
+  candidateBrandName: string;
+  candidateGenericName: string;
+  candidateStrength: string;
+  candidateDosageForm: string;
+  candidateAdministration: string;
+  candidateBarcode: string;
+  matchedDrugId: string | null;
+  matchedDrugName: string;
+  matchedDrugGeneric: string;
+  matchedDrugStrength: string;
+  matchedDrugForm: string;
+  matchedDrugBarcode: string;
+  differencesAr: string[];
+  similaritiesAr: string[];
+  resolutionNote?: string;
+  resolvedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+
 
 

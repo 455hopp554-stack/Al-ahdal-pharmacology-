@@ -14,6 +14,9 @@ import type {
   DrugFieldTranslation,
   DrugFull,
   DrugImage,
+  DrugIntakeAuditStatus,
+  DrugIntakeConflictRecord,
+  DrugIntakeSource,
   DrugInteraction,
   DrugTranslationMode,
   DrugTranslationVersion,
@@ -50,6 +53,10 @@ import type {
   SyncedAppSettings,
   TitanSyncStatus,
 } from '../types/pharmacology';
+import {
+  evaluateDrugConflict,
+  type DrugConflictEvaluationResult,
+} from '../../shared/drugConflictEngine';
 import { barcodesMatch, parseGS1Barcode } from '../utils/gs1Parser';
 import {
   inferBarcodeSymbology,
@@ -62,7 +69,7 @@ import { compareCategoriesByOrder } from '../utils/categoriesTree';
 import { INITIAL_GP_SECTIONS, INITIAL_GP_TOPICS } from '../data/generalPharmacologySeed';
 
 export const DB_NAME = 'pharmacology_encyclopedia_db';
-export const DB_VERSION = 10;
+export const DB_VERSION = 11;
 
 interface PharmacologyDBSchema extends DBSchema {
   categories: {
@@ -212,9 +219,32 @@ interface PharmacologyDBSchema extends DBSchema {
     value: GpAttachment;
     indexes: { 'by-topicId': string; 'by-createdAt': string };
   };
+  // v11.0 Safe Additive Migration — drug intake deduplication & conflict audit log
+  drugIntakeConflicts: {
+    key: string;
+    value: DrugIntakeConflictRecord;
+    indexes: { 'by-createdAt': string; 'by-auditStatus': string; 'by-matchedDrugId': string };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<PharmacologyDBSchema>> | null = null;
+
+// Async FIFO write mutex preventing concurrent/race-condition duplicate saves & barcode writes
+let drugWriteMutexChain: Promise<void> = Promise.resolve();
+
+export async function withDrugSaveMutex<T>(operation: () => Promise<T>): Promise<T> {
+  let releaseLock!: () => void;
+  const previousLock = drugWriteMutexChain;
+  drugWriteMutexChain = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
+  await previousLock;
+  try {
+    return await operation();
+  } finally {
+    releaseLock();
+  }
+}
 
 export function generateId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -381,6 +411,13 @@ export async function getDB(): Promise<IDBPDatabase<PharmacologyDBSchema>> {
           const store = db.createObjectStore('gpAttachments', { keyPath: 'id' });
           store.createIndex('by-topicId', 'topicId');
           store.createIndex('by-createdAt', 'createdAt');
+        }
+        // v11.0 Safe Additive Migration — drug intake deduplication & conflict audit log
+        if (!db.objectStoreNames.contains('drugIntakeConflicts')) {
+          const store = db.createObjectStore('drugIntakeConflicts', { keyPath: 'id' });
+          store.createIndex('by-createdAt', 'createdAt');
+          store.createIndex('by-auditStatus', 'auditStatus');
+          store.createIndex('by-matchedDrugId', 'matchedDrugId');
         }
       },
       blocked() {
@@ -1368,6 +1405,29 @@ export interface DrugSavePayload {
   }>;
   barcodeExceptionReason?: string;
   linkedAlternativeIds?: Array<{ drugId: string; matchType: AlternativeMatchType }>;
+  // Transient pre-save control flags (never persisted to IndexedDB Drug record)
+  allowDuplicateOverride?: boolean;
+  intakeSource?: DrugIntakeSource;
+  skipIdentityConflictOnEdit?: boolean;
+}
+
+export class DrugConflictError extends Error {
+  code: 'BARCODE_CONFLICT' | 'CONFIRMED_DUPLICATE' | 'NEEDS_REVIEW';
+  evaluation: DrugConflictEvaluationResult<DrugFull>;
+  auditRecordId?: string;
+
+  constructor(
+    message: string,
+    code: 'BARCODE_CONFLICT' | 'CONFIRMED_DUPLICATE' | 'NEEDS_REVIEW',
+    evaluation: DrugConflictEvaluationResult<DrugFull>,
+    auditRecordId?: string
+  ) {
+    super(message);
+    this.name = 'DrugConflictError';
+    this.code = code;
+    this.evaluation = evaluation;
+    this.auditRecordId = auditRecordId;
+  }
 }
 
 const DRUG_FIELD_LABELS: Record<keyof Drug, string> = {
@@ -1628,26 +1688,47 @@ export async function addDrugBarcode(input: {
   isPrimary?: boolean;
   exceptionReason?: string;
 }): Promise<DrugBarcode> {
-  const db = await getDB();
-  const drug = await db.get('drugs', input.drugId);
-  if (!drug) throw new Error('لم يتم العثور على الدواء المطلوب ربط الباركود به.');
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const drug = await db.get('drugs', input.drugId);
+    if (!drug) throw new Error('لم يتم العثور على الدواء المطلوب ربط الباركود به.');
 
-  const cleanCode = normalizePreservedBarcodeString(input.code);
-  if (!cleanCode) throw new Error('يرجى إدخال رقم الباركود أولاً.');
+    const cleanCode = normalizePreservedBarcodeString(input.code);
+    if (!cleanCode) throw new Error('يرجى إدخال رقم الباركود أولاً.');
 
-  const conflict = await findBarcodeConflict(cleanCode, drug.id);
-  if (conflict) {
-    if (conflict.type === 'same-drug') {
-      throw new Error(`الباركود "${cleanCode}" مضاف مسبقاً لهذا الدواء.`);
+    const conflict = await findBarcodeConflict(cleanCode, drug.id);
+    if (conflict) {
+      if (conflict.type === 'same-drug') {
+        throw new Error(`الباركود "${cleanCode}" مضاف مسبقاً لهذا الدواء.`);
+      }
+      const exc = (input.exceptionReason || '').trim();
+      if (!exc) {
+        const otherName = conflict.drug.brandName || conflict.drug.genericName || 'دواء آخر';
+        await writeDrugIntakeConflictRecord(db, {
+          source: 'barcode_link',
+          conflictStatus: 'confirmed_duplicate',
+          relation: 'barcode_conflict',
+          relationLabelAr: 'تعارض باركود مسجل لدواء آخر',
+          auditStatus: 'blocked',
+          matchScore: 100,
+          reasonAr: `محاولة ربط الباركود "${cleanCode}" بالدواء "${drug.brandName || drug.genericName}" بينما هو مسجل مسبقاً للدواء "${otherName}".`,
+          candidate: {
+            brandName: drug.brandName,
+            genericName: drug.genericName,
+            strength: drug.strength,
+            dosageForm: drug.dosageForm,
+            administration: drug.administration,
+            barcode: cleanCode,
+          },
+          matchedDrug: conflict.drug,
+          differencesAr: [],
+          similaritiesAr: [`تطابق الباركود (${cleanCode})`],
+        });
+        throw new Error(`الباركود "${cleanCode}" مسجل مسبقاً للدواء "${otherName}" ولا يمكن تكراره.`);
+      }
     }
-    const exc = (input.exceptionReason || '').trim();
-    if (!exc) {
-      const otherName = conflict.drug.brandName || conflict.drug.genericName || 'دواء آخر';
-      throw new Error(`الباركود "${cleanCode}" مسجل مسبقاً للدواء "${otherName}" ولا يمكن تكراره.`);
-    }
-  }
 
-  const now = new Date().toISOString();
+    const now = new Date().toISOString();
   const syncBatch: Array<{
     entityType: SyncEntityType;
     entityId: string;
@@ -1726,8 +1807,9 @@ export async function addDrugBarcode(input: {
     baseUpdatedAt: null,
   });
 
-  await queueSyncEntries(syncBatch);
-  return record;
+    await queueSyncEntries(syncBatch);
+    return record;
+  });
 }
 
 export async function updateDrugBarcode(
@@ -1742,46 +1824,67 @@ export async function updateDrugBarcode(
     exceptionReason?: string;
   }
 ): Promise<DrugBarcode> {
-  const db = await getDB();
-  const now = new Date().toISOString();
-  const syncBatch: Array<{
-    entityType: SyncEntityType;
-    entityId: string;
-    action: SyncQueueAction;
-    updatedAt: string;
-    baseUpdatedAt?: string | null;
-  }> = [];
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const now = new Date().toISOString();
+    const syncBatch: Array<{
+      entityType: SyncEntityType;
+      entityId: string;
+      action: SyncQueueAction;
+      updatedAt: string;
+      baseUpdatedAt?: string | null;
+    }> = [];
 
-  let existing = await db.get('drugBarcodes', barcodeId);
-  // Handle synthetic legacy-primary-<drugId> on first direct edit
-  if (!existing && barcodeId.startsWith('legacy-primary-')) {
-    const legacyDrugId = barcodeId.slice('legacy-primary-'.length);
-    const drug = await db.get('drugs', legacyDrugId);
-    if (drug) {
-      const materialized = await ensureMaterializedPrimaryBarcode(db, drug, now, syncBatch);
-      existing = materialized[0];
-    }
-  }
-  if (!existing) throw new Error('لم يتم العثور على سجل الباركود المطلوب تعديله.');
-
-  const drug = await db.get('drugs', existing.drugId);
-  const nextCode =
-    patch.code !== undefined ? normalizePreservedBarcodeString(patch.code) : existing.code;
-  if (!nextCode) throw new Error('لا يمكن ترك رقم الباركود فارغاً.');
-
-  if (nextCode !== existing.code) {
-    const conflict = await findBarcodeConflict(nextCode, existing.drugId, existing.id);
-    if (conflict) {
-      if (conflict.type === 'same-drug') {
-        throw new Error(`الباركود "${nextCode}" مسجل مسبقاً لهذا الدواء.`);
-      }
-      const exc = (patch.exceptionReason ?? existing.exceptionReason ?? '').trim();
-      if (!exc) {
-        const otherName = conflict.drug.brandName || conflict.drug.genericName || 'دواء آخر';
-        throw new Error(`الباركود "${nextCode}" مسجل مسبقاً للدواء "${otherName}" ولا يمكن تكراره.`);
+    let existing = await db.get('drugBarcodes', barcodeId);
+    // Handle synthetic legacy-primary-<drugId> on first direct edit
+    if (!existing && barcodeId.startsWith('legacy-primary-')) {
+      const legacyDrugId = barcodeId.slice('legacy-primary-'.length);
+      const drug = await db.get('drugs', legacyDrugId);
+      if (drug) {
+        const materialized = await ensureMaterializedPrimaryBarcode(db, drug, now, syncBatch);
+        existing = materialized[0];
       }
     }
-  }
+    if (!existing) throw new Error('لم يتم العثور على سجل الباركود المطلوب تعديله.');
+
+    const drug = await db.get('drugs', existing.drugId);
+    const nextCode =
+      patch.code !== undefined ? normalizePreservedBarcodeString(patch.code) : existing.code;
+    if (!nextCode) throw new Error('لا يمكن ترك رقم الباركود فارغاً.');
+
+    if (nextCode !== existing.code) {
+      const conflict = await findBarcodeConflict(nextCode, existing.drugId, existing.id);
+      if (conflict) {
+        if (conflict.type === 'same-drug') {
+          throw new Error(`الباركود "${nextCode}" مسجل مسبقاً لهذا الدواء.`);
+        }
+        const exc = (patch.exceptionReason ?? existing.exceptionReason ?? '').trim();
+        if (!exc) {
+          const otherName = conflict.drug.brandName || conflict.drug.genericName || 'دواء آخر';
+          await writeDrugIntakeConflictRecord(db, {
+            source: 'barcode_link',
+            conflictStatus: 'confirmed_duplicate',
+            relation: 'barcode_conflict',
+            relationLabelAr: 'تعارض باركود مسجل لدواء آخر',
+            auditStatus: 'blocked',
+            matchScore: 100,
+            reasonAr: `محاولة تعديل باركود إلى "${nextCode}" المسجل مسبقاً للدواء "${otherName}".`,
+            candidate: {
+              brandName: drug?.brandName || '',
+              genericName: drug?.genericName || '',
+              strength: drug?.strength || '',
+              dosageForm: drug?.dosageForm || '',
+              administration: drug?.administration || '',
+              barcode: nextCode,
+            },
+            matchedDrug: conflict.drug,
+            differencesAr: [],
+            similaritiesAr: [`تطابق الباركود (${nextCode})`],
+          });
+          throw new Error(`الباركود "${nextCode}" مسجل مسبقاً للدواء "${otherName}" ولا يمكن تكراره.`);
+        }
+      }
+    }
 
   const siblings = await db.getAllFromIndex('drugBarcodes', 'by-drugId', existing.drugId);
   if (patch.isPrimary === true) {
@@ -1870,8 +1973,9 @@ export async function updateDrugBarcode(
     });
   }
 
-  await queueSyncEntries(syncBatch);
-  return updated;
+    await queueSyncEntries(syncBatch);
+    return updated;
+  });
 }
 
 export async function deleteDrugBarcode(barcodeId: string): Promise<void> {
@@ -2179,16 +2283,269 @@ async function restoreFullDrugSnapshot(snap: FullDrugRestoreSnapshot): Promise<v
   await queueRestoredSyncEntries(syncBatch);
 }
 
-export async function saveDrug(payload: DrugSavePayload): Promise<string> {
-  const db = await getDB();
+async function writeDrugIntakeConflictRecord(
+  db: IDBPDatabase<PharmacologyDBSchema>,
+  input: {
+    source: DrugIntakeSource;
+    conflictStatus: 'confirmed_duplicate' | 'needs_review';
+    relation: string;
+    relationLabelAr: string;
+    auditStatus: DrugIntakeAuditStatus;
+    matchScore: number;
+    reasonAr: string;
+    candidate: {
+      brandName?: string;
+      genericName?: string;
+      strength?: string;
+      dosageForm?: string;
+      administration?: string;
+      barcode?: string;
+    };
+    matchedDrug: Drug | null;
+    differencesAr: string[];
+    similaritiesAr: string[];
+    resolutionNote?: string;
+  }
+): Promise<string> {
   const now = new Date().toISOString();
-  const isEdit = Boolean(payload.id);
-  const drugId = payload.id || generateId();
-  const existing = isEdit ? await db.get('drugs', drugId) : undefined;
-  const prevDrugSnapshot =
-    existing && !isUndoSuspended() ? await captureFullDrugSnapshot(db, drugId) : null;
+  const id = `conflict-${generateId()}`;
+  const record: DrugIntakeConflictRecord = {
+    id,
+    source: input.source,
+    conflictStatus: input.conflictStatus,
+    relation: input.relation,
+    relationLabelAr: input.relationLabelAr,
+    auditStatus: input.auditStatus,
+    matchScore: input.matchScore,
+    reasonAr: input.reasonAr,
+    candidateBrandName: (input.candidate.brandName || '').trim(),
+    candidateGenericName: (input.candidate.genericName || '').trim(),
+    candidateStrength: (input.candidate.strength || '').trim(),
+    candidateDosageForm: (input.candidate.dosageForm || '').trim(),
+    candidateAdministration: (input.candidate.administration || '').trim(),
+    candidateBarcode: (input.candidate.barcode || '').trim(),
+    matchedDrugId: input.matchedDrug?.id || null,
+    matchedDrugName: input.matchedDrug?.brandName || input.matchedDrug?.genericName || '',
+    matchedDrugGeneric: input.matchedDrug?.genericName || '',
+    matchedDrugStrength: input.matchedDrug?.strength || '',
+    matchedDrugForm: input.matchedDrug?.dosageForm || '',
+    matchedDrugBarcode: input.matchedDrug?.barcode || '',
+    differencesAr: input.differencesAr,
+    similaritiesAr: input.similaritiesAr,
+    ...(input.resolutionNote ? { resolutionNote: input.resolutionNote } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.put('drugIntakeConflicts', record);
+  notifyMutationSubscribers();
+  return id;
+}
 
-  const trimmedBarcodeInput = normalizePreservedBarcodeString(payload.barcode || '');
+export async function logDrugIntakeConflict(input: {
+  source: DrugIntakeSource;
+  conflictStatus: 'confirmed_duplicate' | 'needs_review';
+  relation: string;
+  relationLabelAr: string;
+  auditStatus: DrugIntakeAuditStatus;
+  matchScore: number;
+  reasonAr: string;
+  candidate: {
+    brandName?: string;
+    genericName?: string;
+    strength?: string;
+    dosageForm?: string;
+    administration?: string;
+    barcode?: string;
+  };
+  matchedDrug: Drug | null;
+  differencesAr: string[];
+  similaritiesAr: string[];
+  resolutionNote?: string;
+}): Promise<string> {
+  const db = await getDB();
+  return writeDrugIntakeConflictRecord(db, input);
+}
+
+export async function getDrugIntakeConflicts(): Promise<DrugIntakeConflictRecord[]> {
+  const db = await getDB();
+  const items = await db.getAll('drugIntakeConflicts');
+  return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+}
+
+export async function updateDrugIntakeConflictStatus(
+  id: string,
+  auditStatus: DrugIntakeAuditStatus,
+  resolutionNote?: string
+): Promise<void> {
+  const db = await getDB();
+  const existing = await db.get('drugIntakeConflicts', id);
+  if (!existing) return;
+  await db.put('drugIntakeConflicts', {
+    ...existing,
+    auditStatus,
+    ...(resolutionNote !== undefined ? { resolutionNote } : {}),
+    updatedAt: new Date().toISOString(),
+  });
+  notifyMutationSubscribers();
+}
+
+export async function clearResolvedDrugIntakeConflicts(): Promise<void> {
+  const db = await getDB();
+  const items = await db.getAll('drugIntakeConflicts');
+  const tx = db.transaction('drugIntakeConflicts', 'readwrite');
+  for (const item of items) {
+    if (item.auditStatus === 'resolved' || item.auditStatus === 'cancelled' || item.auditStatus === 'confirmed_distinct') {
+      await tx.store.delete(item.id);
+    }
+  }
+  await tx.done;
+  notifyMutationSubscribers();
+}
+
+async function assembleConflictSnapshotDrugs(
+  db: IDBPDatabase<PharmacologyDBSchema>
+): Promise<DrugFull[]> {
+  const [drugs, ingredients, barcodes] = await Promise.all([
+    db.getAll('drugs'),
+    db.getAll('activeIngredients'),
+    db.getAll('drugBarcodes'),
+  ]);
+  const ingsByDrug = new Map<string, ActiveIngredient[]>();
+  for (const ing of ingredients) {
+    const arr = ingsByDrug.get(ing.drugId);
+    if (arr) arr.push(ing);
+    else ingsByDrug.set(ing.drugId, [ing]);
+  }
+  const bcByDrug = new Map<string, DrugBarcode[]>();
+  for (const bc of barcodes) {
+    const arr = bcByDrug.get(bc.drugId);
+    if (arr) arr.push(bc);
+    else bcByDrug.set(bc.drugId, [bc]);
+  }
+  return drugs.map((d) => ({
+    ...d,
+    ingredients: ingsByDrug.get(d.id) || [],
+    barcodes: bcByDrug.get(d.id) || [],
+    images: [],
+    interactions: [],
+    isFavorite: false,
+    isMarketAvailable: false,
+  }));
+}
+
+export async function saveDrug(payload: DrugSavePayload): Promise<string> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const now = new Date().toISOString();
+    const isEdit = Boolean(payload.id);
+    const drugId = payload.id || generateId();
+    const existing = isEdit ? await db.get('drugs', drugId) : undefined;
+    const prevDrugSnapshot =
+      existing && !isUndoSuspended() ? await captureFullDrugSnapshot(db, drugId) : null;
+
+    const trimmedBarcodeInput = normalizePreservedBarcodeString(payload.barcode || '');
+
+    // Pre-save authoritative conflict & anti-duplication inspection inside write lock
+    if (!payload.skipIdentityConflictOnEdit || !existing) {
+      const allSnapshotDrugs = await assembleConflictSnapshotDrugs(db);
+      const evaluation = evaluateDrugConflict<DrugFull>(
+        {
+          id: existing ? drugId : undefined,
+          brandName: payload.brandName,
+          genericName: payload.genericName,
+          strength: payload.strength,
+          dosageForm: payload.dosageForm,
+          administration: payload.administration,
+          manufacturer: payload.manufacturer,
+          fullComposition: payload.fullComposition,
+          barcode: trimmedBarcodeInput,
+          barcodes: payload.barcodes,
+          ingredients: payload.ingredients,
+        },
+        allSnapshotDrugs,
+        {
+          excludeDrugId: existing ? drugId : undefined,
+          barcodeExceptionReason: payload.barcodeExceptionReason,
+        }
+      );
+
+      if (evaluation.status === 'confirmed_duplicate') {
+        const auditId = await writeDrugIntakeConflictRecord(db, {
+          source: payload.intakeSource || 'manual_form',
+          conflictStatus: 'confirmed_duplicate',
+          relation: evaluation.relation,
+          relationLabelAr: evaluation.relationLabelAr,
+          auditStatus: 'blocked',
+          matchScore: evaluation.matchScore,
+          reasonAr: evaluation.reasonAr,
+          candidate: {
+            brandName: payload.brandName,
+            genericName: payload.genericName,
+            strength: payload.strength,
+            dosageForm: payload.dosageForm,
+            administration: payload.administration,
+            barcode: trimmedBarcodeInput,
+          },
+          matchedDrug: evaluation.matchedDrug,
+          differencesAr: evaluation.differencesAr,
+          similaritiesAr: evaluation.similaritiesAr,
+        });
+        throw new DrugConflictError(
+          evaluation.reasonAr,
+          evaluation.relation === 'barcode_conflict' ? 'BARCODE_CONFLICT' : 'CONFIRMED_DUPLICATE',
+          evaluation,
+          auditId
+        );
+      }
+
+      if (evaluation.status === 'needs_review' && !existing) {
+        if (!payload.allowDuplicateOverride) {
+          const auditId = await writeDrugIntakeConflictRecord(db, {
+            source: payload.intakeSource || 'manual_form',
+            conflictStatus: 'needs_review',
+            relation: evaluation.relation,
+            relationLabelAr: evaluation.relationLabelAr,
+            auditStatus: 'needs_review',
+            matchScore: evaluation.matchScore,
+            reasonAr: evaluation.reasonAr,
+            candidate: {
+              brandName: payload.brandName,
+              genericName: payload.genericName,
+              strength: payload.strength,
+              dosageForm: payload.dosageForm,
+              administration: payload.administration,
+              barcode: trimmedBarcodeInput,
+            },
+            matchedDrug: evaluation.matchedDrug,
+            differencesAr: evaluation.differencesAr,
+            similaritiesAr: evaluation.similaritiesAr,
+          });
+          throw new DrugConflictError(evaluation.reasonAr, 'NEEDS_REVIEW', evaluation, auditId);
+        } else {
+          await writeDrugIntakeConflictRecord(db, {
+            source: payload.intakeSource || 'manual_form',
+            conflictStatus: 'needs_review',
+            relation: evaluation.relation,
+            relationLabelAr: evaluation.relationLabelAr,
+            auditStatus: 'confirmed_distinct',
+            matchScore: evaluation.matchScore,
+            reasonAr: evaluation.reasonAr,
+            candidate: {
+              brandName: payload.brandName,
+              genericName: payload.genericName,
+              strength: payload.strength,
+              dosageForm: payload.dosageForm,
+              administration: payload.administration,
+              barcode: trimmedBarcodeInput,
+            },
+            matchedDrug: evaluation.matchedDrug,
+            differencesAr: evaluation.differencesAr,
+            similaritiesAr: evaluation.similaritiesAr,
+            resolutionNote: 'تمت المراجعة اليدوية وتأكيد الحفظ كصنف مستقل.',
+          });
+        }
+      }
+    }
 
   // Prepare normalized multi-barcode items if passed (or build primary from payload.barcode)
   const existingBarcodesInDb = existing
@@ -2638,22 +2995,23 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
 
   await queueSyncEntries(syncBatch);
 
-  if (prevDrugSnapshot && !isUndoSuspended()) {
-    const nextDrugSnapshot = await captureFullDrugSnapshot(db, drugId);
-    if (nextDrugSnapshot) {
-      pushDbUndoEntry({
-        label: `تعديل الدواء "${displayName}"`,
-        undo: async () => {
-          await restoreFullDrugSnapshot(prevDrugSnapshot);
-        },
-        redo: async () => {
-          await restoreFullDrugSnapshot(nextDrugSnapshot);
-        },
-      });
+    if (prevDrugSnapshot && !isUndoSuspended()) {
+      const nextDrugSnapshot = await captureFullDrugSnapshot(db, drugId);
+      if (nextDrugSnapshot) {
+        pushDbUndoEntry({
+          label: `تعديل الدواء "${displayName}"`,
+          undo: async () => {
+            await restoreFullDrugSnapshot(prevDrugSnapshot);
+          },
+          redo: async () => {
+            await restoreFullDrugSnapshot(nextDrugSnapshot);
+          },
+        });
+      }
     }
-  }
 
-  return drugId;
+    return drugId;
+  });
 }
 
 export async function updateDrugPriceOnly(

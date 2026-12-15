@@ -34,16 +34,20 @@ import {
   clearAllDatabase,
   generateId,
   getDB,
+  logDrugIntakeConflict,
   makeDrugTranslationId,
   markBackupRestoredForSync,
   queueRestoredSyncEntries,
   setSyncMeta,
+  withDrugSaveMutex,
 } from './database';
 import {
-  findDuplicateDrugMatch,
+  evaluateDrugConflict,
   normalizeComparableText,
   normalizeStrengthToken,
+  type ConflictDrugInput,
 } from '../utils/drugDeduplication';
+import { barcodesMatch } from '../utils/gs1Parser';
 import { findCategoryByNormalizedName } from '../utils/smartCategoryMatcher';
 import { stripRichTextFormatting } from '../utils/richText';
 
@@ -386,24 +390,61 @@ function orderCategoriesTopDown(items: Category[]): Category[] {
   return [...items].sort((a, b) => getDepth(a) - getDepth(b));
 }
 
-function isDuplicateDrugForRestore(candidate: Drug, existingDrugs: Drug[]): Drug | undefined {
+function isDuplicateDrugForRestore(
+  candidate: Drug,
+  existingDrugs: Drug[],
+  candidateExtras?: {
+    ingredients?: ActiveIngredient[];
+    barcodes?: DrugBarcode[];
+  },
+  existingExtrasMap?: Map<
+    string,
+    { ingredients?: ActiveIngredient[]; barcodes?: DrugBarcode[] }
+  >
+): { matched: Drug; reasonAr: string; relation: string; relationLabelAr: string; score: number } | undefined {
   const byId = existingDrugs.find((d) => d.id === candidate.id);
-  if (byId) return byId;
+  if (byId) {
+    return {
+      matched: byId,
+      reasonAr: 'معرّف الدواء موجود مسبقاً في قاعدة البيانات.',
+      relation: 'exact_duplicate',
+      relationLabelAr: 'دواء مكرر بالكامل',
+      score: 100,
+    };
+  }
 
-  const matched = findDuplicateDrugMatch(
-    {
-      barcode: candidate.barcode,
-      brandName: candidate.brandName,
-      genericName: candidate.genericName,
-      strength: candidate.strength,
-      dosageForm: candidate.dosageForm,
-      manufacturer: candidate.manufacturer,
-    },
-    existingDrugs
-  );
+  const candInput: ConflictDrugInput = {
+    id: candidate.id,
+    brandName: candidate.brandName,
+    genericName: candidate.genericName,
+    strength: candidate.strength,
+    dosageForm: candidate.dosageForm,
+    administration: candidate.administration,
+    manufacturer: candidate.manufacturer,
+    fullComposition: candidate.fullComposition,
+    barcode: candidate.barcode,
+    barcodes: candidateExtras?.barcodes,
+    ingredients: candidateExtras?.ingredients,
+  };
 
-  if (matched && (matched.level === 'exact-barcode' || matched.level === 'exact-identity')) {
-    return matched.drug;
+  const existingInputs: Array<Drug & ConflictDrugInput> = existingDrugs.map((d) => {
+    const ext = existingExtrasMap?.get(d.id);
+    return {
+      ...d,
+      barcodes: ext?.barcodes,
+      ingredients: ext?.ingredients,
+    };
+  });
+
+  const evaluation = evaluateDrugConflict(candInput, existingInputs);
+  if (evaluation.status === 'confirmed_duplicate' && evaluation.matchedDrug) {
+    return {
+      matched: evaluation.matchedDrug,
+      reasonAr: evaluation.reasonAr,
+      relation: evaluation.relation,
+      relationLabelAr: evaluation.relationLabelAr,
+      score: evaluation.matchScore,
+    };
   }
 
   return undefined;
@@ -413,9 +454,11 @@ export async function previewBackupMerge(
   backup: PharmacologyBackupFile
 ): Promise<BackupMergePreview> {
   const db = await getDB();
-  const [existingCats, existingDrugs, existingGpTopics] = await Promise.all([
+  const [existingCats, existingDrugs, existingIngs, existingBcs, existingGpTopics] = await Promise.all([
     db.getAll('categories'),
     db.getAll('drugs'),
+    db.getAll('activeIngredients'),
+    db.getAll('drugBarcodes'),
     db.getAll('gpTopics'),
   ]);
 
@@ -451,12 +494,28 @@ export async function previewBackupMerge(
     newCategories++;
   }
 
+  const extrasMap = new Map<string, { ingredients: ActiveIngredient[]; barcodes: DrugBarcode[] }>();
+  const ensureExtra = (id: string) => {
+    let e = extrasMap.get(id);
+    if (!e) {
+      e = { ingredients: [], barcodes: [] };
+      extrasMap.set(id, e);
+    }
+    return e;
+  };
+  for (const ing of [...existingIngs, ...(backup.data.activeIngredients || [])]) {
+    ensureExtra(ing.drugId).ingredients.push(ing);
+  }
+  for (const bc of [...existingBcs, ...(backup.data.drugBarcodes || [])]) {
+    ensureExtra(bc.drugId).barcodes.push(bc);
+  }
+
   const workingDrugs: Drug[] = [...existingDrugs];
   let newDrugs = 0;
   let duplicateDrugs = 0;
 
   for (const d of backup.data.drugs || []) {
-    const existing = isDuplicateDrugForRestore(d, workingDrugs);
+    const existing = isDuplicateDrugForRestore(d, workingDrugs, extrasMap.get(d.id), extrasMap);
     if (existing) {
       duplicateDrugs++;
       continue;
@@ -487,6 +546,7 @@ export async function restoreDatabaseBackup(
   backup: PharmacologyBackupFile,
   mode: 'replace' | 'merge'
 ): Promise<RestoreDatabaseReport> {
+  return withDrugSaveMutex(async () => {
   const db = await getDB();
   const now = new Date().toISOString();
 
@@ -672,6 +732,22 @@ export async function restoreDatabaseBackup(
   }
 
   // 2. Deduplicate & remap Drugs
+  const extrasMap = new Map<string, { ingredients: ActiveIngredient[]; barcodes: DrugBarcode[] }>();
+  const ensureExtra = (id: string) => {
+    let e = extrasMap.get(id);
+    if (!e) {
+      e = { ingredients: [], barcodes: [] };
+      extrasMap.set(id, e);
+    }
+    return e;
+  };
+  for (const ing of [...curIngredients, ...activeIngredients]) {
+    ensureExtra(ing.drugId).ingredients.push(ing);
+  }
+  for (const bc of [...curBarcodes, ...drugBarcodes]) {
+    ensureExtra(bc.drugId).barcodes.push(bc);
+  }
+
   const workingDrugs: Drug[] = [...curDrugs];
   const drugIdMap = new Map<string, string>();
   const drugsToPut: Drug[] = [];
@@ -685,10 +761,38 @@ export async function restoreDatabaseBackup(
       genericName: capitalizeFirstLetter(d.genericName || ''),
       categoryId: mappedCategoryId,
     };
-    const dupDrug = isDuplicateDrugForRestore(candidateDrug, workingDrugs);
-    if (dupDrug) {
-      drugIdMap.set(d.id, dupDrug.id);
+    const dupInfo = isDuplicateDrugForRestore(
+      candidateDrug,
+      workingDrugs,
+      extrasMap.get(d.id),
+      extrasMap
+    );
+    if (dupInfo) {
+      drugIdMap.set(d.id, dupInfo.matched.id);
       skippedDrugs++;
+      if (mode === 'merge') {
+        await logDrugIntakeConflict({
+          source: 'backup_restore',
+          conflictStatus: 'confirmed_duplicate',
+          relation: dupInfo.relation,
+          relationLabelAr: dupInfo.relationLabelAr,
+          auditStatus: 'blocked',
+          matchScore: dupInfo.score,
+          reasonAr: dupInfo.reasonAr,
+          candidate: {
+            brandName: candidateDrug.brandName,
+            genericName: candidateDrug.genericName,
+            strength: candidateDrug.strength,
+            dosageForm: candidateDrug.dosageForm,
+            administration: candidateDrug.administration,
+            barcode: candidateDrug.barcode,
+          },
+          matchedDrug: dupInfo.matched,
+          differencesAr: [],
+          similaritiesAr: [],
+          resolutionNote: 'تم تجاوز الدواء المكرر تلقائياً أثناء دمج النسخة الاحتياطية.',
+        });
+      }
       continue;
     }
     workingDrugs.push(candidateDrug);
@@ -706,9 +810,13 @@ export async function restoreDatabaseBackup(
   let restoredOther = 0;
   let skippedOther = 0;
 
-  // 2b. Deduplicate & remap Drug Barcodes
+  // 2b. Deduplicate & remap Drug Barcodes (and guard against cross-drug collisions)
   const barcodeIds = new Set(curBarcodes.map((b) => b.id));
   const barcodeSigSet = new Set(curBarcodes.map((b) => `${b.drugId}|${b.code.trim()}`));
+  const allBoundBarcodes: Array<{ drugId: string; code: string }> = [
+    ...curBarcodes.map((b) => ({ drugId: b.drugId, code: b.code.trim() })),
+    ...curDrugs.filter((d) => d.barcode?.trim()).map((d) => ({ drugId: d.id, code: d.barcode.trim() })),
+  ];
   const drugsWithPrimaryBc = new Set(curBarcodes.filter((b) => b.isPrimary).map((b) => b.drugId));
   const barcodesToPut: DrugBarcode[] = [];
   for (const bc of drugBarcodes) {
@@ -716,12 +824,16 @@ export async function restoreDatabaseBackup(
     const cleanCode = (bc.code || '').trim();
     if (!cleanCode) continue;
     const sig = `${mappedDrugId}|${cleanCode}`;
-    if (barcodeIds.has(bc.id) || barcodeSigSet.has(sig)) {
+    const ownedByOtherDrug = allBoundBarcodes.some(
+      (b) => b.drugId !== mappedDrugId && b.code && barcodesMatch(b.code, cleanCode)
+    );
+    if (barcodeIds.has(bc.id) || barcodeSigSet.has(sig) || ownedByOtherDrug) {
       skippedOther++;
       continue;
     }
     barcodeIds.add(bc.id);
     barcodeSigSet.add(sig);
+    allBoundBarcodes.push({ drugId: mappedDrugId, code: cleanCode });
     const shouldBePrimary = Boolean(bc.isPrimary) && !drugsWithPrimaryBc.has(mappedDrugId);
     if (shouldBePrimary) drugsWithPrimaryBc.add(mappedDrugId);
     const cleanBc: DrugBarcode = {
@@ -1423,6 +1535,7 @@ export async function restoreDatabaseBackup(
     restoredOther,
     skippedOther,
   };
+  });
 }
 
 function escapeCsvCell(value: string): string {
