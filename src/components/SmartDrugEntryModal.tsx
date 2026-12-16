@@ -733,6 +733,27 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     };
   }, [draft, drugs]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !barcodeScannerOpen &&
+        !cameraModalOpen &&
+        !studioOpen &&
+        !conflictModalOpen
+      ) {
+        activeAbortRef.current?.abort();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, barcodeScannerOpen, cameraModalOpen, studioOpen, conflictModalOpen, onClose]);
+
+  const [editingPreviewKey, setEditingPreviewKey] = useState<keyof SmartDrugDraft | null>(null);
+  const [editingPreviewValue, setEditingPreviewValue] = useState('');
+
   if (!open) return null;
 
   const appendImageBlobs = (
@@ -1528,9 +1549,6 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     }
   };
 
-  const [editingPreviewKey, setEditingPreviewKey] = useState<keyof SmartDrugDraft | null>(null);
-  const [editingPreviewValue, setEditingPreviewValue] = useState('');
-
   const clearDraftField = (key: keyof SmartDrugDraft) => {
     if (!draft) return;
     if (editingPreviewKey === key) {
@@ -1896,24 +1914,6 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     activeAbortRef.current?.abort();
     onClose();
   };
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (
-        e.key === 'Escape' &&
-        !barcodeScannerOpen &&
-        !cameraModalOpen &&
-        !studioOpen &&
-        !conflictModalOpen
-      ) {
-        activeAbortRef.current?.abort();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, barcodeScannerOpen, cameraModalOpen, studioOpen, conflictModalOpen, onClose]);
 
   const modalContent = (
     <>

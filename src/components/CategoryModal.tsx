@@ -207,6 +207,17 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
     return getOrderedSubtreeUnderParent(selectedFineForDetail, categories);
   }, [selectedFineForDetail, categories]);
 
+  useEffect(() => {
+    if (!state) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [state, saving, onClose]);
+
   if (!state) return null;
 
   const handleSubmitForm = async (e: React.FormEvent) => {
@@ -365,17 +376,6 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                   ? `إضافة تصنيف فرعي داخل "${formatCategoryOptionLabel(parentCat)}"`
                   : 'إضافة تصنيف رئيسي جديد'
       : '';
-
-  useEffect(() => {
-    if (!state) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [state, saving, onClose]);
 
   const modalContent = (
     <div

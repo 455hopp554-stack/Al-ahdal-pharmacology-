@@ -153,6 +153,17 @@ export const DrugAiCompletionModal: React.FC<DrugAiCompletionModalProps> = ({
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !applying) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, applying, onClose]);
+
   if (!open) return null;
 
   const suggestions: DrugFieldCompletionSuggestion[] = response?.suggestions || [];
@@ -187,17 +198,6 @@ export const DrugAiCompletionModal: React.FC<DrugAiCompletionModalProps> = ({
   const identitySpecs = [drug.genericName, drug.strength, drug.dosageForm, drug.manufacturer]
     .filter(Boolean)
     .join(' · ');
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !applying) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, applying, onClose]);
 
   const modalContent = (
     <div

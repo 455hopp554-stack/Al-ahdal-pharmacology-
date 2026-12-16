@@ -84,6 +84,17 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
     };
   }, [open, stats.conflictsCount, stats.lastSyncAt, stats.state]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busyAction && !resolvingId) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, busyAction, resolvingId, onClose]);
+
   if (!open) return null;
 
   const isSyncing = stats.state === 'syncing' || busyAction || checkingPermissions;
@@ -239,17 +250,6 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
       setResolvingId(null);
     }
   };
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busyAction && !resolvingId) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, busyAction, resolvingId, onClose]);
 
   return (
     <div

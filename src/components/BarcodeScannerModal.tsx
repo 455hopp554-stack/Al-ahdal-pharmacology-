@@ -150,6 +150,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const scanTimerRef = useRef<number | null>(null);
   const scanLockedRef = useRef(false);
   const isUnmountedOrClosedRef = useRef(false);
+  const cameraSessionIdRef = useRef(0);
   const engineStateRef = useRef(createBarcodeScannerEngineState());
   const beepGuardRef = useRef(createScanBeepGuard(1900, 700));
   const flashTimerRef = useRef<number | null>(null);
@@ -157,6 +158,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
   const [cameraError, setCameraError] = useState('');
+  const [permissionState, setPermissionState] = useState<'unknown' | 'prompt' | 'granted' | 'denied'>('unknown');
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | undefined>(undefined);
   const [facingPreference, setFacingPreference] = useState<'environment' | 'user'>('environment');
@@ -614,32 +616,55 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             focusMode: 'continuous',
           };
 
+      const isTerminalCameraError = (err: unknown): boolean => {
+        const name = err instanceof Error ? err.name : '';
+        return (
+          name === 'NotAllowedError' ||
+          name === 'PermissionDeniedError' ||
+          name === 'NotReadableError' ||
+          name === 'TrackStartError' ||
+          name === 'SecurityError'
+        );
+      };
+
       try {
         return await navigator.mediaDevices.getUserMedia({
           video: highResConstraints,
           audio: false,
         });
       } catch (firstErr) {
-        const name = firstErr instanceof Error ? firstErr.name : '';
-        // Fallback gracefully if device refuses min 1280x720 or focusMode constraint
-        if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError' || name === 'TypeError') {
+        if (isTerminalCameraError(firstErr)) {
+          throw firstErr;
+        }
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: overrideDeviceId
+              ? { deviceId: { exact: overrideDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+              : { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          });
+        } catch (secondErr) {
+          if (isTerminalCameraError(secondErr)) {
+            throw secondErr;
+          }
           try {
-            return await navigator.mediaDevices.getUserMedia({
-              video: overrideDeviceId
-                ? { deviceId: { exact: overrideDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
-                : { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-              audio: false,
-            });
-          } catch {
             return await navigator.mediaDevices.getUserMedia({
               video: overrideDeviceId
                 ? { deviceId: { exact: overrideDeviceId } }
                 : { facingMode: { ideal: facing } },
               audio: false,
             });
+          } catch (thirdErr) {
+            if (isTerminalCameraError(thirdErr)) {
+              throw thirdErr;
+            }
+            // Final universal fallback for Android WebViews / devices rejecting facingMode or stale deviceId
+            return await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            });
           }
         }
-        throw firstErr;
       }
     },
     []
@@ -647,6 +672,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   const startLiveScanner = useCallback(
     async (overrideDeviceId?: string, overrideFacing?: 'environment' | 'user') => {
+      const sessionId = ++cameraSessionIdRef.current;
       stopCameraTracks();
       scanLockedRef.current = false;
       setCameraError('');
@@ -665,14 +691,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         window.location.hostname !== '127.0.0.1'
       ) {
         const msg =
-          'يتطلب تشغيل الكاميرا اتصالاً آمناً (HTTPS). يمكنك قراءة الباركود من صورة محفوظة أو إدخاله يدوياً.';
+          'يتطلب تشغيل الكاميرا اتصالاً آمناً (HTTPS). افتح التطبيق عبر رابط HTTPS أو استخدم قراءة الباركود من صورة أو الإدخال اليدوي.';
         setCameraStarting(false);
         setCameraError(msg);
         setDiagnostics((prev) => ({ ...prev, cameraStatus: 'error', errorMessage: msg }));
         return;
       }
 
-      if (!navigator.mediaDevices?.getUserMedia) {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
         const msg =
           'المتصفح الحالي لا يدعم تشغيل الكاميرا مباشرة. يمكنك رفع صورة الباركود أو إدخاله يدوياً.';
         setCameraStarting(false);
@@ -681,15 +707,29 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         return;
       }
 
+      // Inspect browser permission state when Permissions API supports 'camera'
+      if (typeof navigator.permissions?.query === 'function') {
+        try {
+          const status = await navigator.permissions.query({ name: 'camera' as PermissionName });
+          if (sessionId !== cameraSessionIdRef.current || isUnmountedOrClosedRef.current) return;
+          if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
+            setPermissionState(status.state);
+          }
+        } catch {
+          // Permissions API for 'camera' is optional (not supported in all browsers)
+        }
+      }
+
       try {
         const facing = overrideFacing || facingPreference;
         const stream = await acquireCameraStream(overrideDeviceId, facing);
 
-        if (isUnmountedOrClosedRef.current) {
+        if (sessionId !== cameraSessionIdRef.current || isUnmountedOrClosedRef.current) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
 
+        setPermissionState('granted');
         const videoEl = videoRef.current;
         if (!videoEl) {
           stream.getTracks().forEach((t) => t.stop());
@@ -698,8 +738,28 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         }
 
         streamRef.current = stream;
+        videoEl.muted = true;
+        videoEl.playsInline = true;
+        videoEl.autoplay = true;
         videoEl.srcObject = stream;
-        await videoEl.play();
+        try {
+          await videoEl.play();
+        } catch (playErr) {
+          // On some Android Chrome versions, play() can be interrupted cleanly only if session changed
+          if (sessionId !== cameraSessionIdRef.current || isUnmountedOrClosedRef.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          const playName = playErr instanceof Error ? playErr.name : '';
+          if (playName !== 'AbortError') {
+            throw playErr;
+          }
+        }
+
+        if (sessionId !== cameraSessionIdRef.current || isUnmountedOrClosedRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
 
         setCameraActive(true);
         setCameraStarting(false);
@@ -713,23 +773,39 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
         try {
           const allDevices = await navigator.mediaDevices.enumerateDevices();
-          setDevices(allDevices.filter((d) => d.kind === 'videoinput'));
+          if (sessionId === cameraSessionIdRef.current && !isUnmountedOrClosedRef.current) {
+            setDevices(allDevices.filter((d) => d.kind === 'videoinput'));
+          }
         } catch {
           // ignore enumeration errors
         }
 
         scheduleNextScanLoop();
       } catch (err) {
+        if (sessionId !== cameraSessionIdRef.current || isUnmountedOrClosedRef.current) {
+          return;
+        }
         stopCameraTracks();
         const name = err instanceof Error ? err.name : '';
         let msg =
-          'تعذر تشغيل الكاميرا حالياً. تأكد من عدم استخدامها في تطبيق آخر أو استخدم القراءة من صورة.';
+          'تعذر تشغيل الكاميرا حالياً. تأكد من عدم استخدامها في تطبيق آخر أو استخدم الإدخال اليدوي / قراءة من صورة.';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setPermissionState('denied');
           msg =
-            'تم رفض إذن الوصول إلى الكاميرا. يرجى السماح بالوصول للكاميرا من إعدادات المتصفح أو رفع صورة الباركود.';
+            'تم رفض إذن الوصول إلى الكاميرا. اسمح بالوصول للكاميرا من إعدادات الموقع في المتصفح (أيقونة الإعدادات بجانب العنوان ← الأذونات ← الكاميرا ← سماح) ثم اضغط «إعادة المحاولة»، أو أدخل الباركود يدوياً.';
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setSelectedDeviceId(undefined);
           msg =
-            'لم يتم العثور على كاميرا متصلة بهذا الجهاز. يمكنك قراءة الباركود من صورة محفوظة أو إدخاله يدوياً.';
+            'لم يتم العثور على كاميرا متاحة على هذا الجهاز. يمكنك إدخال الباركود يدوياً أو قراءته من صورة محفوظة.';
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          msg =
+            'الكاميرا مشغولة حالياً بتطبيق آخر أو تعذر فتحها من النظام. أغلق التطبيقات التي تستخدم الكاميرا ثم أعد المحاولة، أو أدخل الباركود يدوياً.';
+        } else if (name === 'SecurityError') {
+          msg =
+            'منع المتصفح تشغيل الكاميرا لأسباب أمنية. تأكد من فتح التطبيق عبر اتصال HTTPS آمن، أو استخدم الإدخال اليدوي.';
+        } else if (name === 'AbortError') {
+          msg =
+            'توقف تشغيل الكاميرا قبل اكتماله. اضغط «إعادة المحاولة» أو استخدم الإدخال اليدوي.';
         }
         setCameraError(msg);
         setDiagnostics((prev) => ({
@@ -748,10 +824,11 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     ]
   );
 
-  // Auto-open rear camera whenever modal opens
+  // Auto-open rear camera whenever modal opens and release resources cleanly when hidden/left/closed
   useEffect(() => {
     if (!open) {
       isUnmountedOrClosedRef.current = true;
+      cameraSessionIdRef.current += 1;
       stopCameraTracks();
       scanLockedRef.current = false;
       beepGuardRef.current.reset();
@@ -770,6 +847,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       setManualCode('');
       setLastParsedGS1(null);
       setCameraError('');
+      setPermissionState('unknown');
       setVerifyMatchedCurrent(false);
       setAssignDuplicateDrug(null);
       setDiagnostics(INITIAL_DIAGNOSTICS);
@@ -785,13 +863,32 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     beepGuardRef.current.reset();
     unlockScannerAudio();
 
-    const timer = window.setTimeout(() => {
-      void startLiveScanner(undefined, 'environment');
-    }, 80);
+    const rafId = window.requestAnimationFrame(() => {
+      if (!isUnmountedOrClosedRef.current) {
+        void startLiveScanner(undefined, 'environment');
+      }
+    });
+
+    const handlePageExit = () => {
+      cameraSessionIdRef.current += 1;
+      stopCameraTracks();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        cameraSessionIdRef.current += 1;
+        stopCameraTracks();
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageExit);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       isUnmountedOrClosedRef.current = true;
-      window.clearTimeout(timer);
+      cameraSessionIdRef.current += 1;
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('pagehide', handlePageExit);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current);
         flashTimerRef.current = null;
@@ -927,26 +1024,26 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  if (!open) return null;
-
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     isUnmountedOrClosedRef.current = true;
+    cameraSessionIdRef.current += 1;
     stopCameraTracks();
     onClose();
-  };
+  }, [stopCameraTracks, onClose]);
 
+  // All hooks MUST stay unconditionally above `if (!open) return null;`
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !linkingBusy) {
-        isUnmountedOrClosedRef.current = true;
-        stopCameraTracks();
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, linkingBusy, stopCameraTracks, onClose]);
+  }, [open, linkingBusy, handleClose]);
+
+  if (!open) return null;
 
   const modalContent = (
     <div
@@ -1081,21 +1178,33 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 {cameraStarting ? (
                   <>
                     <Camera className="w-9 h-9 text-sky-400 animate-pulse" />
-                    <div className="text-sm font-medium">جاري تشغيل الكاميرا عالية الدقة...</div>
+                    <div className="text-sm font-medium">
+                      {permissionState === 'prompt'
+                        ? 'يرجى الموافقة على إذن استخدام الكاميرا...'
+                        : 'جاري تشغيل الكاميرا عالية الدقة...'}
+                    </div>
                   </>
                 ) : (
                   <>
-                    <Camera className="w-9 h-9 text-slate-400" />
-                    <div className="text-sm text-slate-300">
-                      {scannedCode ? `تمت قراءة الباركود: ${scannedCode}` : 'الكاميرا متوقفة'}
+                    {cameraError ? (
+                      <AlertTriangle className="w-9 h-9 text-amber-400" />
+                    ) : (
+                      <Camera className="w-9 h-9 text-slate-400" />
+                    )}
+                    <div className="text-sm text-slate-200 max-w-sm leading-relaxed">
+                      {cameraError
+                        ? 'تعذر فتح الكاميرا — راجع التنبيه بالأسفل أو أدخل الباركود يدوياً'
+                        : scannedCode
+                          ? `تمت قراءة الباركود: ${scannedCode}`
+                          : 'الكاميرا متوقفة'}
                     </div>
                     <button
                       type="button"
-                      onClick={() => void startLiveScanner(selectedDeviceId)}
+                      onClick={() => void startLiveScanner(undefined, facingPreference)}
                       className="flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
                     >
                       <Camera className="w-4 h-4" />
-                      <span>إعادة تشغيل الكاميرا</span>
+                      <span>{cameraError ? 'طلب الإذن / إعادة المحاولة' : 'إعادة تشغيل الكاميرا'}</span>
                     </button>
                   </>
                 )}

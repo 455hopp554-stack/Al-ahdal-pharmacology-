@@ -82,6 +82,17 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
     return { updated, notFound, unchanged, needsReview, errors };
   }, [reports]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !running) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, running, onClose]);
+
   if (!open) return null;
 
   const handleStart = async () => {
@@ -317,17 +328,6 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
     if (onDataChanged) await onDataChanged();
   };
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !running) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, running, onClose]);
-
   const content = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
@@ -540,5 +540,5 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
     </div>
   );
 
-  return createPortal(content, document.body);
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
