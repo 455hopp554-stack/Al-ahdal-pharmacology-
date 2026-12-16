@@ -366,11 +366,27 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                   : 'إضافة تصنيف رئيسي جديد'
       : '';
 
+  useEffect(() => {
+    if (!state) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [state, saving, onClose]);
+
   const modalContent = (
     <div
       className="fixed inset-0 z-50 w-full max-w-full h-[100dvh] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-2 sm:p-4 overflow-hidden"
       role="dialog"
       aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) {
+          onClose();
+        }
+      }}
     >
       <div className="w-full max-w-[calc(100vw-1rem)] sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl overflow-hidden max-h-[calc(100dvh-1rem)] sm:max-h-[92dvh] flex flex-col">
         <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0">
@@ -394,7 +410,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
         </div>
 
         {(state.mode === 'create' || state.mode === 'edit') && (
-          <form onSubmit={handleSubmitForm} className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
+          <form onSubmit={handleSubmitForm} className="p-4 sm:p-6 space-y-4 overflow-y-auto overscroll-contain flex-1">
             {error && (
               <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-sm">
                 {error}

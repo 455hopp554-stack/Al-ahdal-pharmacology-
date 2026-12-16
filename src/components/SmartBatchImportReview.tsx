@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -176,12 +176,25 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState('');
 
+  const dupMatchCacheRef = useRef<{
+    existingDrugs: DrugFull[] | null;
+    byFingerprint: Map<string, ReturnType<typeof findDuplicateDrugMatch<DrugFull>>>;
+  }>({ existingDrugs: null, byFingerprint: new Map() });
+
   const duplicateMatchesByTempId = useMemo(() => {
+    if (dupMatchCacheRef.current.existingDrugs !== existingDrugs) {
+      dupMatchCacheRef.current = { existingDrugs, byFingerprint: new Map() };
+    }
+    const cache = dupMatchCacheRef.current.byFingerprint;
     const map = new Map<string, ReturnType<typeof findDuplicateDrugMatch<DrugFull>>>();
     for (const d of drugsState) {
-      map.set(
-        d.tempId,
-        findDuplicateDrugMatch(
+      const ingSig = Array.isArray(d.ingredients)
+        ? d.ingredients.map((i) => `${i.name || ''}:${i.strength || ''}`).join(',')
+        : '';
+      const fp = `${d.barcode || ''}\0${d.brandName || ''}\0${d.genericName || ''}\0${d.strength || ''}\0${d.dosageForm || ''}\0${d.administration || ''}\0${d.manufacturer || ''}\0${d.fullComposition || ''}\0${ingSig}`;
+      let match = cache.get(fp);
+      if (match === undefined && !cache.has(fp)) {
+        match = findDuplicateDrugMatch(
           {
             barcode: d.barcode,
             brandName: d.brandName,
@@ -194,8 +207,10 @@ export const SmartBatchImportReview: React.FC<SmartBatchImportReviewProps> = ({
             ingredients: d.ingredients,
           },
           existingDrugs
-        )
-      );
+        );
+        cache.set(fp, match);
+      }
+      map.set(d.tempId, match ?? null);
     }
     return map;
   }, [drugsState, existingDrugs]);

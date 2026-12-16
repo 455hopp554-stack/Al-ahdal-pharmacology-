@@ -935,11 +935,29 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     onClose();
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !linkingBusy) {
+        isUnmountedOrClosedRef.current = true;
+        stopCameraTracks();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, linkingBusy, stopCameraTracks, onClose]);
+
   const modalContent = (
     <div
       className="fixed inset-0 z-50 w-full max-w-full h-[100dvh] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-2 sm:p-4 overflow-hidden"
       role="dialog"
       aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !linkingBusy) {
+          handleClose();
+        }
+      }}
     >
       <div className="w-full max-w-[calc(100vw-1rem)] sm:max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh] flex flex-col">
         {/* Header */}

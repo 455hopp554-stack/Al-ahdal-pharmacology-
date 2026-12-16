@@ -317,6 +317,101 @@ class LazyViewErrorBoundary extends React.Component<
   }
 }
 
+const ModalLoadingFallback: React.FC<{ onClose: () => void; label?: string }> = ({
+  onClose,
+  label = 'جاري فتح النافذة...',
+}) => {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 text-center space-y-3 shadow-2xl">
+        <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">{label}</div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+        >
+          إغلاق
+        </button>
+      </div>
+    </div>
+  );
+};
+
+class LazyModalBoundary extends React.Component<
+  { children: React.ReactNode; onClose: () => void },
+  { hasError: boolean }
+> {
+  constructor(props: { children: React.ReactNode; onClose: () => void }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              this.setState({ hasError: false });
+              this.props.onClose();
+            }
+          }}
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-white dark:bg-slate-900 p-5 text-center space-y-3 shadow-2xl">
+            <WifiOff className="w-7 h-7 text-amber-600 mx-auto" />
+            <div className="text-sm font-bold text-slate-900 dark:text-white">
+              تعذر تحميل هذه النافذة حالياً
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              تأكد من الاتصال أو أعد المحاولة دون فقدان بياناتك.
+            </p>
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false })}
+                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+              >
+                إعادة المحاولة
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false });
+                  this.props.onClose();
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const DEFAULT_FILTERS: DrugSearchFilters = {
   query: '',
   categoryId: 'all',
@@ -425,9 +520,9 @@ export default function App() {
 
   const [categoryModal, setCategoryModal] = useState<CategoryModalState>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [smartEntryOpen, setSmartEntryOpen] = useState(() =>
-    Boolean(initialNav?.smartEntryOpen)
-  );
+  // Keep transient smart-entry modal closed on cold startup so a modal never traps launch;
+  // any in-progress smart draft remains safely stored and auto-restores when reopened.
+  const [smartEntryOpen, setSmartEntryOpen] = useState(false);
   const [smartEntryHasManualInput, setSmartEntryHasManualInput] = useState(() =>
     Boolean(initialNav?.smartEntryHasManualInput)
   );
@@ -548,6 +643,29 @@ export default function App() {
     sheetDrugId,
     showInstallGuide,
   ]);
+
+  // Safety guard: guarantee document scroll is never left stuck hidden when no scroll-locking modal is open
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (document.documentElement.style.overflow === 'hidden') {
+      document.documentElement.style.overflow = '';
+    }
+    if (!smartEntryOpen && document.body.style.overflow === 'hidden') {
+      document.body.style.overflow = '';
+    }
+  }, [smartEntryOpen, view]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen && !showInstallGuide) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showInstallGuide) setShowInstallGuide(false);
+        else if (mobileMenuOpen) setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileMenuOpen, showInstallGuide]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -2162,99 +2280,128 @@ export default function App() {
 
       {/* Modals */}
       {syncModalOpen && (
-        <Suspense fallback={null}>
-          <SyncStatusModal
-            open={syncModalOpen}
-            stats={syncStats}
-            onClose={() => setSyncModalOpen(false)}
-          />
-        </Suspense>
+        <LazyModalBoundary onClose={() => setSyncModalOpen(false)}>
+          <Suspense fallback={<ModalLoadingFallback onClose={() => setSyncModalOpen(false)} />}>
+            <SyncStatusModal
+              open={syncModalOpen}
+              stats={syncStats}
+              onClose={() => setSyncModalOpen(false)}
+            />
+          </Suspense>
+        </LazyModalBoundary>
       )}
 
       {categoryModal && (
-        <Suspense fallback={null}>
-          <CategoryModal
-            state={categoryModal}
-            categories={snapshot.categories}
-            drugs={snapshot.drugs}
-            onClose={() => setCategoryModal(null)}
-            onSuccess={refreshData}
-          />
-        </Suspense>
+        <LazyModalBoundary onClose={() => setCategoryModal(null)}>
+          <Suspense fallback={<ModalLoadingFallback onClose={() => setCategoryModal(null)} />}>
+            <CategoryModal
+              state={categoryModal}
+              categories={snapshot.categories}
+              drugs={snapshot.drugs}
+              onClose={() => setCategoryModal(null)}
+              onSuccess={refreshData}
+            />
+          </Suspense>
+        </LazyModalBoundary>
       )}
 
       {scannerOpen && (
-        <Suspense fallback={null}>
-          <BarcodeScannerModal
-            open={scannerOpen}
-            mode="lookup"
-            drugs={snapshot.drugs}
-            onClose={() => setScannerOpen(false)}
-            onSelectDrug={openDrugDetail}
-            onCreateDrugWithBarcode={handleCreateDrugFromBarcodeWithPrefill}
-            onOpenSmartEntryWithBarcode={(code) => {
-              setScannerOpen(false);
-              openSmartEntryModal(false, code);
-            }}
-            onDataChanged={refreshData}
-          />
-        </Suspense>
+        <LazyModalBoundary onClose={() => setScannerOpen(false)}>
+          <Suspense fallback={<ModalLoadingFallback onClose={() => setScannerOpen(false)} />}>
+            <BarcodeScannerModal
+              open={scannerOpen}
+              mode="lookup"
+              drugs={snapshot.drugs}
+              onClose={() => setScannerOpen(false)}
+              onSelectDrug={openDrugDetail}
+              onCreateDrugWithBarcode={handleCreateDrugFromBarcodeWithPrefill}
+              onOpenSmartEntryWithBarcode={(code) => {
+                setScannerOpen(false);
+                openSmartEntryModal(false, code);
+              }}
+              onDataChanged={refreshData}
+            />
+          </Suspense>
+        </LazyModalBoundary>
       )}
 
       {smartEntryOpen && (
-        <Suspense fallback={null}>
-          <SmartDrugEntryModal
-            open={smartEntryOpen}
-            drugs={snapshot.drugs}
-            categories={snapshot.categories}
-            hasExistingManualInput={view === 'drug-form' && smartEntryHasManualInput}
-            initialBarcode={smartEntryInitialBarcode}
-            onClose={() => {
-              clearSmartEntryDraft();
-              void clearDraftImages('smart');
-              setSmartEntryInitialBarcode(null);
-              setSmartEntryOpen(false);
-            }}
-            onApplyDraft={(payload) => {
-              clearSmartEntryDraft();
-              void clearDraftImages('smart');
-              setPendingFallbackImages(null);
-              setPendingSmartDraft(payload);
-              if (view !== 'drug-form') {
-                clearDrugFormDraft();
-                void clearDraftImages('form');
-                setEditingDrugId(null);
-                setPresetCategoryId(null);
-                setPresetBarcode(payload.draft.barcode || null);
-                setView('drug-form');
-              }
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onOpenExistingDrug={openDrugDetail}
-            onDataChanged={refreshData}
-            onFallbackManual={(opts) => {
-              clearSmartEntryDraft();
-              void clearDraftImages('smart');
-              setPendingSmartDraft(null);
-              setPendingFallbackImages(opts?.images || null);
-              if (view !== 'drug-form') {
-                clearDrugFormDraft();
-                void clearDraftImages('form');
-                setEditingDrugId(null);
-                setPresetCategoryId(null);
-                setPresetBarcode(opts?.barcode || null);
-                setView('drug-form');
-              } else if (opts?.barcode) {
-                setPresetBarcode(opts.barcode);
-              }
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        </Suspense>
+        <LazyModalBoundary
+          onClose={() => {
+            setSmartEntryInitialBarcode(null);
+            setSmartEntryOpen(false);
+          }}
+        >
+          <Suspense
+            fallback={
+              <ModalLoadingFallback
+                onClose={() => {
+                  setSmartEntryInitialBarcode(null);
+                  setSmartEntryOpen(false);
+                }}
+              />
+            }
+          >
+            <SmartDrugEntryModal
+              open={smartEntryOpen}
+              drugs={snapshot.drugs}
+              categories={snapshot.categories}
+              hasExistingManualInput={view === 'drug-form' && smartEntryHasManualInput}
+              initialBarcode={smartEntryInitialBarcode}
+              onClose={() => {
+                clearSmartEntryDraft();
+                void clearDraftImages('smart');
+                setSmartEntryInitialBarcode(null);
+                setSmartEntryOpen(false);
+              }}
+              onApplyDraft={(payload) => {
+                clearSmartEntryDraft();
+                void clearDraftImages('smart');
+                setPendingFallbackImages(null);
+                setPendingSmartDraft(payload);
+                if (view !== 'drug-form') {
+                  clearDrugFormDraft();
+                  void clearDraftImages('form');
+                  setEditingDrugId(null);
+                  setPresetCategoryId(null);
+                  setPresetBarcode(payload.draft.barcode || null);
+                  setView('drug-form');
+                }
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onOpenExistingDrug={openDrugDetail}
+              onDataChanged={refreshData}
+              onFallbackManual={(opts) => {
+                clearSmartEntryDraft();
+                void clearDraftImages('smart');
+                setPendingSmartDraft(null);
+                setPendingFallbackImages(opts?.images || null);
+                if (view !== 'drug-form') {
+                  clearDrugFormDraft();
+                  void clearDraftImages('form');
+                  setEditingDrugId(null);
+                  setPresetCategoryId(null);
+                  setPresetBarcode(opts?.barcode || null);
+                  setView('drug-form');
+                } else if (opts?.barcode) {
+                  setPresetBarcode(opts.barcode);
+                }
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          </Suspense>
+        </LazyModalBoundary>
       )}
 
       {showInstallGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowInstallGuide(false);
+          }}
+        >
           <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 shadow-xl">
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               {isIOS ? 'تثبيت التطبيق على iPhone / iPad' : 'تثبيت التطبيق على هاتف Android'}
@@ -2289,41 +2436,43 @@ export default function App() {
       )}
 
       {sheetDrug && (
-        <Suspense fallback={null}>
-          <DrugFullSheetView
-            drug={sheetDrug}
-            categories={snapshot.categories}
-            allDrugs={snapshot.drugs}
-            allAlternatives={snapshot.alternatives}
-            notes={snapshot.notes}
-            history={snapshot.changeHistory}
-            batches={snapshot.batches}
-            references={snapshot.references}
-            isCompared={compareIds.includes(sheetDrug.id)}
-            onClose={() => setSheetDrugId(null)}
-            onEdit={(id) => {
-              setSheetDrugId(null);
-              openDrugForm({ drugId: id });
-            }}
-            onOpenFullSheet={openDrugSheet}
-            onOpenDetail={openDrugDetail}
-            onOpenCategory={(catId) => {
-              setSheetDrugId(null);
-              setSelectedCategoryId(catId);
-              setView('categories');
-            }}
-            onToggleFavorite={handleToggleFavorite}
-            onToggleCompare={handleToggleCompare}
-            onToggleMarketAvailable={handleToggleMarketAvailability}
-            onCheckInteractions={(id) => {
-              setSheetDrugId(null);
-              setContextDrugId(id);
-              setView('interactions');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onDataChanged={refreshData}
-          />
-        </Suspense>
+        <LazyModalBoundary onClose={() => setSheetDrugId(null)}>
+          <Suspense fallback={<ModalLoadingFallback onClose={() => setSheetDrugId(null)} />}>
+            <DrugFullSheetView
+              drug={sheetDrug}
+              categories={snapshot.categories}
+              allDrugs={snapshot.drugs}
+              allAlternatives={snapshot.alternatives}
+              notes={snapshot.notes}
+              history={snapshot.changeHistory}
+              batches={snapshot.batches}
+              references={snapshot.references}
+              isCompared={compareIds.includes(sheetDrug.id)}
+              onClose={() => setSheetDrugId(null)}
+              onEdit={(id) => {
+                setSheetDrugId(null);
+                openDrugForm({ drugId: id });
+              }}
+              onOpenFullSheet={openDrugSheet}
+              onOpenDetail={openDrugDetail}
+              onOpenCategory={(catId) => {
+                setSheetDrugId(null);
+                setSelectedCategoryId(catId);
+                setView('categories');
+              }}
+              onToggleFavorite={handleToggleFavorite}
+              onToggleCompare={handleToggleCompare}
+              onToggleMarketAvailable={handleToggleMarketAvailability}
+              onCheckInteractions={(id) => {
+                setSheetDrugId(null);
+                setContextDrugId(id);
+                setView('interactions');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onDataChanged={refreshData}
+            />
+          </Suspense>
+        </LazyModalBoundary>
       )}
       </div>
       <BarcodePrintPortal />

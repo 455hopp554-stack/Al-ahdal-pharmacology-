@@ -372,9 +372,23 @@ const SALT_AND_FORMULATION_STOPWORDS = new Set([
   'سيليكسيتيل',
 ]);
 
+const MAX_CACHE_ENTRIES = 2500;
+function cacheSet<K, V>(map: Map<K, V>, key: K, val: V): V {
+  if (map.size >= MAX_CACHE_ENTRIES) {
+    map.clear();
+  }
+  map.set(key, val);
+  return val;
+}
+
+const baseTextCache = new Map<string, string>();
+const phoneticLatinCache = new Map<string, string>();
+
 export function normalizeBaseText(value?: string | null): string {
   if (!value) return '';
-  return value
+  const cached = baseTextCache.get(value);
+  if (cached !== undefined) return cached;
+  const result = value
     .trim()
     .toLowerCase()
     // Normalize Arabic-Indic digits to ASCII digits
@@ -391,6 +405,7 @@ export function normalizeBaseText(value?: string | null): string {
     .replace(/[^\p{L}\p{N}\s.+/%-]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  return cacheSet(baseTextCache, value, result);
 }
 
 const AR_TO_LATIN: Record<string, string> = {
@@ -429,8 +444,11 @@ const AR_TO_LATIN: Record<string, string> = {
 };
 
 export function transliterateToPhoneticLatin(value?: string | null): string {
+  if (!value) return '';
+  const cached = phoneticLatinCache.get(value);
+  if (cached !== undefined) return cached;
   const norm = normalizeBaseText(value);
-  if (!norm) return '';
+  if (!norm) return cacheSet(phoneticLatinCache, value, '');
   let out = '';
   for (const ch of norm) {
     if (ch in AR_TO_LATIN) {
@@ -439,7 +457,7 @@ export function transliterateToPhoneticLatin(value?: string | null): string {
       out += ch;
     }
   }
-  return out
+  const result = out
     .replace(/ph/g, 'f')
     .replace(/qu/g, 'kw')
     .replace(/x/g, 'ks')
@@ -449,9 +467,10 @@ export function transliterateToPhoneticLatin(value?: string | null): string {
     .replace(/w/g, 'o')
     .replace(/ou|oo|u/g, 'o')
     .replace(/ee|ea|ie|ei/g, 'i')
-    .replace(/(.)\1+/g, '$1') // collapse double consonants/vowels e.g. ll->l
+    .replace(/([a-z])\1+/g, '$1') // collapse double consonants/vowels e.g. ll->l without altering digits
     .replace(/\s+/g, ' ')
     .trim();
+  return cacheSet(phoneticLatinCache, value, result);
 }
 
 function diceSimilarity(a: string, b: string): number {
@@ -477,9 +496,14 @@ function diceSimilarity(a: string, b: string): number {
 
 // --- Barcode / GS1 Normalization (Pure TypeScript) ---
 
+const barcodeVariantsCache = new Map<string, string[]>();
+
 export function extractBarcodeVariants(rawInput?: string | null): string[] {
   const raw = (rawInput || '').trim();
   if (!raw) return [];
+  const cached = barcodeVariantsCache.get(raw);
+  if (cached !== undefined) return cached;
+
   const variants = new Set<string>();
   const addCode = (code?: string | null) => {
     const clean = (code || '').trim().toLowerCase();
@@ -503,7 +527,7 @@ export function extractBarcodeVariants(rawInput?: string | null): string[] {
   } else if (/^01\d{14}/.test(cleaned)) {
     addCode(cleaned.slice(2, 16));
   }
-  return Array.from(variants);
+  return cacheSet(barcodeVariantsCache, raw, Array.from(variants));
 }
 
 export function getCandidateBarcodes(input: ConflictDrugInput): string[] {
@@ -568,17 +592,24 @@ const FORM_SYNONYMS: Array<[string, string, string[]]> = [
   ['solution', 'solution', ['solution', 'محلول']],
 ];
 
+const dosageFormCache = new Map<string, CanonicalDosageForm>();
+const EMPTY_DOSAGE_FORM: CanonicalDosageForm = {
+  canonical: '',
+  baseGroup: '',
+  isExtendedRelease: false,
+  isTopical: false,
+  displayRaw: '',
+};
+
 export function normalizeDosageForm(raw?: string | null): CanonicalDosageForm {
   const displayRaw = (raw || '').trim();
+  if (!displayRaw) return EMPTY_DOSAGE_FORM;
+  const cached = dosageFormCache.get(displayRaw);
+  if (cached !== undefined) return cached;
+
   const norm = normalizeBaseText(displayRaw);
   if (!norm) {
-    return {
-      canonical: '',
-      baseGroup: '',
-      isExtendedRelease: false,
-      isTopical: false,
-      displayRaw,
-    };
+    return cacheSet(dosageFormCache, displayRaw, { ...EMPTY_DOSAGE_FORM, displayRaw });
   }
 
   const isER = /\b(er|sr|xr|cr|mr|xl|la|od|retard|sustained|extended|controlled|modified|depot)\b|ممتد|مديد/i.test(
@@ -591,36 +622,36 @@ export function normalizeDosageForm(raw?: string | null): CanonicalDosageForm {
   // Specific match first
   for (const [canonical, baseGroup, aliases] of FORM_SYNONYMS) {
     if (aliases.some((alias) => norm === alias)) {
-      return {
+      return cacheSet(dosageFormCache, displayRaw, {
         canonical,
         baseGroup,
         isExtendedRelease: isER || canonical.startsWith('er_'),
         isTopical: isTopical || baseGroup === 'topical_semisolid',
         displayRaw,
-      };
+      });
     }
   }
   for (const [canonical, baseGroup, aliases] of FORM_SYNONYMS) {
     if (aliases.some((alias) => norm.includes(alias))) {
       const resolvedCanonical =
         isER && (canonical === 'tablet' || canonical === 'capsule') ? `er_${canonical}` : canonical;
-      return {
+      return cacheSet(dosageFormCache, displayRaw, {
         canonical: resolvedCanonical,
         baseGroup,
         isExtendedRelease: isER || resolvedCanonical.startsWith('er_'),
         isTopical: isTopical || baseGroup === 'topical_semisolid',
         displayRaw,
-      };
+      });
     }
   }
 
-  return {
+  return cacheSet(dosageFormCache, displayRaw, {
     canonical: norm,
     baseGroup: norm,
     isExtendedRelease: isER,
     isTopical,
     displayRaw,
-  };
+  });
 }
 
 // --- Route of Administration Normalization ---
@@ -722,13 +753,20 @@ function toBaseComponent(num: number, unit: string): ParsedStrengthComponent {
   return { numeric: num, unit: normU, baseValue: num, dimension: 'other' };
 }
 
+const strengthCache = new Map<string, NormalizedStrength>();
+const EMPTY_STRENGTH: NormalizedStrength = { raw: '', signature: '', components: [] };
+
 export function normalizeStrength(raw?: string | null): NormalizedStrength {
   const cleanRaw = (raw || '').trim();
+  if (!cleanRaw) return EMPTY_STRENGTH;
+  const cached = strengthCache.get(cleanRaw);
+  if (cached !== undefined) return cached;
+
   const norm = normalizeBaseText(cleanRaw)
     .replace(/,/g, '')
     .replace(/\s+/g, ' ');
   if (!norm) {
-    return { raw: cleanRaw, signature: '', components: [] };
+    return cacheSet(strengthCache, cleanRaw, { raw: cleanRaw, signature: '', components: [] });
   }
 
   // Handle concentration ratios like "250 mg / 5 ml" or "500mg/125mg"
@@ -778,11 +816,11 @@ export function normalizeStrength(raw?: string | null): NormalizedStrength {
     return `${valStr}${dimTag}`;
   });
 
-  return {
+  return cacheSet(strengthCache, cleanRaw, {
     raw: cleanRaw,
     signature: sigParts.join('+'),
     components,
-  };
+  });
 }
 
 export function compareStrengths(
@@ -847,11 +885,25 @@ export interface NormalizedBrand {
   canonicalSynonym: string;
 }
 
+const brandCache = new Map<string, NormalizedBrand>();
+const EMPTY_BRAND: NormalizedBrand = {
+  raw: '',
+  base: '',
+  strippedStrength: '',
+  phonetic: '',
+  canonicalSynonym: '',
+};
+
 export function normalizeBrandName(raw?: string | null, knownStrength?: string | null): NormalizedBrand {
   const cleanRaw = (raw || '').trim();
+  if (!cleanRaw) return EMPTY_BRAND;
+  const cacheKey = `${cleanRaw}\0${knownStrength || ''}`;
+  const cached = brandCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const base = normalizeBaseText(cleanRaw);
   if (!base) {
-    return { raw: cleanRaw, base: '', strippedStrength: '', phonetic: '', canonicalSynonym: '' };
+    return cacheSet(brandCache, cacheKey, { ...EMPTY_BRAND, raw: cleanRaw });
   }
 
   const synonymHit = BRAND_SYNONYMS[base] || BRAND_SYNONYMS[base.replace(/\s+/g, '')];
@@ -874,13 +926,13 @@ export function normalizeBrandName(raw?: string | null, knownStrength?: string |
   const baseToken = synonymHit || stripped;
   const phonetic = transliterateToPhoneticLatin(baseToken).replace(/\s+/g, '');
 
-  return {
+  return cacheSet(brandCache, cacheKey, {
     raw: cleanRaw,
     base,
     strippedStrength: baseToken,
     phonetic,
     canonicalSynonym: synonymHit || '',
-  };
+  });
 }
 
 export function compareBrands(
@@ -914,21 +966,47 @@ export function compareBrands(
 
 // --- Active Ingredients & Multi-Ingredient Composition Canonicalization ---
 
+// Precompute English phonetic synonym entries once at module initialization
+const PRECOMPUTED_EN_SYNONYM_PHONETICS: Array<{ phonetic: string; tokens: string[] }> = (() => {
+  const list: Array<{ phonetic: string; tokens: string[] }> = [];
+  for (const [k, canon] of Object.entries(GENERIC_SYNONYMS)) {
+    if (/^[a-z\s-]+$/.test(k)) {
+      const kPhon = transliterateToPhoneticLatin(k);
+      if (kPhon) {
+        list.push({
+          phonetic: kPhon,
+          tokens: canon.includes('+') ? canon.split('+').map((s) => s.trim()).filter(Boolean) : [canon],
+        });
+      }
+    }
+  }
+  return list;
+})();
+
+const singleIngredientCache = new Map<string, string[]>();
+
 function canonicalizeSingleIngredientName(raw: string): string[] {
+  const cached = singleIngredientCache.get(raw);
+  if (cached !== undefined) return cached;
+
   const base = normalizeBaseText(raw)
     .replace(/\([^)]*\)/g, ' ')
     .replace(/\b\d+(?:\.\d+)?\s*(?:mg|mcg|ug|g|gm|ml|iu|%|ملغ|مجم|جم|مل)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!base) return [];
+  if (!base) return cacheSet(singleIngredientCache, raw, []);
 
   // Direct multi-ingredient shorthand (e.g., co-amoxiclav)
   const synFull = GENERIC_SYNONYMS[base] || GENERIC_SYNONYMS[base.replace(/-/g, ' ')];
   if (synFull && synFull.includes('+')) {
-    return synFull.split('+').map((s) => s.trim()).filter(Boolean);
+    return cacheSet(
+      singleIngredientCache,
+      raw,
+      synFull.split('+').map((s) => s.trim()).filter(Boolean)
+    );
   }
-  if (synFull) return [synFull];
+  if (synFull) return cacheSet(singleIngredientCache, raw, [synFull]);
 
   // Strip common pharmaceutical salts (trihydrate, sodium, hcl...)
   const words = base
@@ -939,22 +1017,24 @@ function canonicalizeSingleIngredientName(raw: string): string[] {
 
   const synCore = GENERIC_SYNONYMS[core] || GENERIC_SYNONYMS[core.replace(/\s+/g, '')];
   if (synCore && synCore.includes('+')) {
-    return synCore.split('+').map((s) => s.trim()).filter(Boolean);
+    return cacheSet(
+      singleIngredientCache,
+      raw,
+      synCore.split('+').map((s) => s.trim()).filter(Boolean)
+    );
   }
-  if (synCore) return [synCore];
+  if (synCore) return cacheSet(singleIngredientCache, raw, [synCore]);
 
   const phonetic = transliterateToPhoneticLatin(core);
-  // Check phonetic match against English synonym keys
-  for (const [k, canon] of Object.entries(GENERIC_SYNONYMS)) {
-    if (/^[a-z\s-]+$/.test(k)) {
-      const kPhon = transliterateToPhoneticLatin(k);
-      if (kPhon && phonetic && (kPhon === phonetic || diceSimilarity(kPhon, phonetic) >= 0.91)) {
-        return canon.includes('+') ? canon.split('+') : [canon];
+  if (phonetic) {
+    for (const entry of PRECOMPUTED_EN_SYNONYM_PHONETICS) {
+      if (entry.phonetic === phonetic || diceSimilarity(entry.phonetic, phonetic) >= 0.91) {
+        return cacheSet(singleIngredientCache, raw, entry.tokens);
       }
     }
   }
 
-  return [phonetic || core];
+  return cacheSet(singleIngredientCache, raw, [phonetic || core]);
 }
 
 export function extractCanonicalIngredients(input: ConflictDrugInput): string[] {
@@ -1248,7 +1328,22 @@ export function evaluateDrugConflict<T extends ConflictDrugInput>(
     const routeExact = Boolean(candRoute && exRoute && candRoute === exRoute);
     const routeDifferent = Boolean(candRoute && exRoute && candRoute !== exRoute);
 
-    // Build human-readable similarities & differences in Arabic
+    // Fast skip before building Arabic comparison rows / explanatory strings when no overlap or conflict exists
+    const isHardBarcodeHit = Boolean(barcodeHit && !options?.barcodeExceptionReason?.trim());
+    const hasRelevantBrandMatch = brandComp === 'exact' || brandComp === 'similar';
+    if (!isHardBarcodeHit) {
+      if (ingComp.status === 'different' && !hasRelevantBrandMatch) {
+        continue;
+      }
+      if (
+        ingComp.status === 'missing' &&
+        !(hasRelevantBrandMatch && strengthComp !== 'different' && !formDifferent && !routeDifferent)
+      ) {
+        continue;
+      }
+    }
+
+    // Build human-readable similarities & differences in Arabic ONLY for matching/related drugs
     const similaritiesAr: string[] = [];
     const differencesAr: string[] = [];
 
@@ -1323,7 +1418,7 @@ export function evaluateDrugConflict<T extends ConflictDrugInput>(
     );
 
     // --- Priority 1: Hard Barcode Conflict ---
-    if (barcodeHit && !options?.barcodeExceptionReason?.trim()) {
+    if (isHardBarcodeHit && barcodeHit) {
       if (!barcodeConflictDrug) {
         barcodeConflictDrug = existing;
         matchedBarcodeValue = barcodeHit;
@@ -1362,7 +1457,7 @@ export function evaluateDrugConflict<T extends ConflictDrugInput>(
     // --- Priority 3: Different Active Ingredients ---
     if (ingComp.status === 'different') {
       // Brand similarity ONLY -> NEVER block, flag ONLY if brands genuinely match/very similar
-      if (brandComp === 'exact' || brandComp === 'similar') {
+      if (hasRelevantBrandMatch) {
         reviewMatches.push({
           drug: existing,
           status: 'needs_review',
@@ -1480,7 +1575,7 @@ export function evaluateDrugConflict<T extends ConflictDrugInput>(
         relationLabelAr: RELATION_LABELS_AR.ambiguous_overlap,
         reasonAr:
           'يوجد تطابق قريب أو نقص في أحد حقول التركيز/الشكل الصيدلاني مقارنة بسجل موجود — يرجى مراجعة الفروق قبل الحفظ.',
-        matchScore: brandComp === 'exact' || brandComp === 'similar' ? 88 : 76,
+        matchScore: hasRelevantBrandMatch ? 88 : 76,
         similaritiesAr,
         differencesAr,
         comparisonRows,
@@ -1490,7 +1585,7 @@ export function evaluateDrugConflict<T extends ConflictDrugInput>(
 
     // --- Priority 5: Ingredient info missing on one/both sides — fall back cautiously to brand checks ---
     if (ingComp.status === 'missing') {
-      if ((brandComp === 'exact' || brandComp === 'similar') && strengthComp !== 'different' && !formDifferent && !routeDifferent) {
+      if (hasRelevantBrandMatch && strengthComp !== 'different' && !formDifferent && !routeDifferent) {
         const bothMissingIng = candIngs.length === 0 && exIngs.length === 0;
         if (bothMissingIng && brandComp === 'exact' && strengthComp === 'exact' && formExact) {
           confirmedMatches.push({

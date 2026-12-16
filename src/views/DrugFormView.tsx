@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -2106,38 +2106,40 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     return null;
   }, [barcode, barcodesDraft, allDrugs, editingDrug?.id]);
 
+  const rawDuplicateCandidate = useMemo(
+    () => ({
+      id: editingDrug?.id,
+      barcode,
+      barcodes: barcodesDraft.map((b) => ({ code: b.code })),
+      brandName,
+      genericName,
+      strength,
+      dosageForm,
+      administration,
+      manufacturer,
+      fullComposition,
+      ingredients,
+    }),
+    [
+      editingDrug?.id,
+      barcode,
+      barcodesDraft,
+      brandName,
+      genericName,
+      strength,
+      dosageForm,
+      administration,
+      manufacturer,
+      fullComposition,
+      ingredients,
+    ]
+  );
+
+  const deferredDuplicateCandidate = useDeferredValue(rawDuplicateCandidate);
+
   const duplicateDrugMatch = useMemo(() => {
-    return findDuplicateDrugMatch(
-      {
-        id: editingDrug?.id,
-        barcode,
-        barcodes: barcodesDraft.map((b) => ({ code: b.code })),
-        brandName,
-        genericName,
-        strength,
-        dosageForm,
-        administration,
-        manufacturer,
-        fullComposition,
-        ingredients,
-      },
-      allDrugs,
-      editingDrug?.id
-    );
-  }, [
-    editingDrug?.id,
-    barcode,
-    barcodesDraft,
-    brandName,
-    genericName,
-    strength,
-    dosageForm,
-    administration,
-    manufacturer,
-    fullComposition,
-    ingredients,
-    allDrugs,
-  ]);
+    return findDuplicateDrugMatch(deferredDuplicateCandidate, allDrugs, editingDrug?.id);
+  }, [deferredDuplicateCandidate, allDrugs, editingDrug?.id]);
 
   const duplicateMatchKey = duplicateDrugMatch
     ? `${duplicateDrugMatch.drug.id}:${duplicateDrugMatch.level}`

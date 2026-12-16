@@ -218,6 +218,7 @@ export function convertRichTextToSafeHtml(raw?: string | null): string {
     out += `<span ${attrs.join(' ')}>${escapedLines}</span>`;
   };
 
+  TOKEN_RE.lastIndex = 0;
   while ((match = TOKEN_RE.exec(raw)) !== null) {
     const [full, slash, tagName, arg] = match;
     const isClose = slash === '/';

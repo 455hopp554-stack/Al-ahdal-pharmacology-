@@ -1,6 +1,9 @@
 import type { Drug, DrugFull } from '../types/pharmacology';
 import {
   evaluateDrugConflict,
+  extractBarcodeVariants,
+  extractCanonicalIngredients,
+  getCandidateBarcodes,
   normalizeBaseText,
   normalizeBrandName,
   normalizeDosageForm,
@@ -162,6 +165,49 @@ function scoreDrugCompleteness(drug: DrugFull): number {
 }
 
 export function findExistingDuplicateDrugGroups(drugs: DrugFull[]): DuplicateDrugGroup[] {
+  if (drugs.length < 2) return [];
+
+  // Build lossless candidate buckets matching every condition that can ever produce `confirmed_duplicate`:
+  // (1) overlapping barcode variants, (2) identical canonical active ingredient set,
+  // (3) identical un-ingrediented brand keys.
+  const buckets = new Map<string, number[]>();
+  const drugKeys: string[][] = new Array(drugs.length);
+
+  const addBucket = (key: string, idx: number, list: string[]) => {
+    list.push(key);
+    let arr = buckets.get(key);
+    if (!arr) {
+      arr = [idx];
+      buckets.set(key, arr);
+    } else {
+      arr.push(idx);
+    }
+  };
+
+  for (let i = 0; i < drugs.length; i++) {
+    const d = drugs[i];
+    const keys: string[] = [];
+
+    for (const bc of getCandidateBarcodes(d)) {
+      for (const variant of extractBarcodeVariants(bc)) {
+        addBucket(`bc:${variant}`, i, keys);
+      }
+    }
+
+    const ings = extractCanonicalIngredients(d);
+    if (ings.length > 0) {
+      addBucket(`ing:${ings.join('\0')}`, i, keys);
+    } else {
+      const brand = normalizeBrandName(d.brandName, d.strength);
+      if (brand.base) addBucket(`br_b:${brand.base}`, i, keys);
+      if (brand.canonicalSynonym) addBucket(`br_s:${brand.canonicalSynonym}`, i, keys);
+      if (brand.strippedStrength) addBucket(`br_t:${brand.strippedStrength}`, i, keys);
+      if (brand.phonetic) addBucket(`br_p:${brand.phonetic}`, i, keys);
+    }
+
+    drugKeys[i] = keys;
+  }
+
   const groups: DuplicateDrugGroup[] = [];
   const consumed = new Set<string>();
 
@@ -169,10 +215,25 @@ export function findExistingDuplicateDrugGroups(drugs: DrugFull[]): DuplicateDru
     const base = drugs[i];
     if (consumed.has(base.id)) continue;
 
+    // Collect unique candidate indices j > i sharing at least one index key
+    const candidateIdxSet = new Set<number>();
+    for (const key of drugKeys[i]) {
+      const bucket = buckets.get(key);
+      if (!bucket || bucket.length < 2) continue;
+      for (const j of bucket) {
+        if (j > i && !consumed.has(drugs[j].id)) {
+          candidateIdxSet.add(j);
+        }
+      }
+    }
+
+    if (candidateIdxSet.size === 0) continue;
+
+    const sortedCandidateIndices = Array.from(candidateIdxSet).sort((a, b) => a - b);
     const cluster: DrugFull[] = [base];
     let clusterReason = '';
 
-    for (let j = i + 1; j < drugs.length; j++) {
+    for (const j of sortedCandidateIndices) {
       const other = drugs[j];
       if (consumed.has(other.id)) continue;
 

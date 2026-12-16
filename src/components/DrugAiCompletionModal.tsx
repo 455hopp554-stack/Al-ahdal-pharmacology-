@@ -188,14 +188,30 @@ export const DrugAiCompletionModal: React.FC<DrugAiCompletionModalProps> = ({
     .filter(Boolean)
     .join(' · ');
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !applying) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, applying, onClose]);
+
   const modalContent = (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/65 backdrop-blur-[1px] p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="إكمال ملف الدواء بالذكاء الاصطناعي"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !applying) {
+          onClose();
+        }
+      }}
     >
-      <div className="w-full max-w-3xl max-h-[92vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[92dvh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-l from-indigo-50/80 via-white to-sky-50/70 dark:from-indigo-950/35 dark:via-slate-900 dark:to-sky-950/20 flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -221,7 +237,7 @@ export const DrugAiCompletionModal: React.FC<DrugAiCompletionModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
           {actionableMissingFields.length === 0 ? (
             <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
               <CheckCircle2 className="w-5 h-5 shrink-0" />

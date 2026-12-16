@@ -404,6 +404,17 @@ export const DrugImageStudioModal: React.FC<DrugImageStudioModalProps> = ({
     handleDownload();
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const studioContent = (
@@ -412,6 +423,11 @@ export const DrugImageStudioModal: React.FC<DrugImageStudioModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="استوديو تحسين صور الأدوية"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div className="w-full max-w-[calc(100vw-1rem)] sm:max-w-5xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden max-h-[calc(100dvh-1rem)] sm:max-h-[92dvh] flex flex-col">
         {/* Header */}

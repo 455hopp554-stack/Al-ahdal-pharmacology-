@@ -69,6 +69,17 @@ export const DrugConflictLogModal: React.FC<DrugConflictLogModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const filtered = items.filter((item) => {
@@ -103,8 +114,13 @@ export const DrugConflictLogModal: React.FC<DrugConflictLogModalProps> = ({
       role="dialog"
       aria-modal="true"
       dir="rtl"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
-      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
+      <div className="w-full max-w-4xl max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
           <div className="flex items-center gap-2.5">
@@ -175,7 +191,7 @@ export const DrugConflictLogModal: React.FC<DrugConflictLogModalProps> = ({
         </div>
 
         {/* List */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-3">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-3">
           {filtered.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
               لا توجد محاولات تعارض مسجلة ضمن هذا التصنيف حالياً.

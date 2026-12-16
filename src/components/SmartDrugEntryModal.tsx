@@ -590,16 +590,13 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
     const prevBodyOverflow = document.body.style.overflow;
-    document.documentElement.style.overflow = 'hidden';
     document.body.style.overflow = 'hidden';
     if (window.scrollX !== 0) {
       window.scrollTo({ left: 0 });
     }
     return () => {
-      document.documentElement.style.overflow = prevHtmlOverflow;
-      document.body.style.overflow = prevBodyOverflow;
+      document.body.style.overflow = prevBodyOverflow || '';
     };
   }, [open]);
 
@@ -609,38 +606,53 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
   } | null>(null);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
 
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const packagingImagesKey = useMemo(
+    () => (draft?.images ? draft.images.map((im) => im.id).join('|') : ''),
+    [draft?.images]
+  );
+  const effectiveCandidateBarcode = draft?.barcode || hintBarcode;
+
   useEffect(() => {
-    if (!open || step !== 'preview' || !draft || draft.images.length === 0 || drugs.length === 0) {
+    const currentDraft = draftRef.current;
+    if (!open || step !== 'preview' || !currentDraft || currentDraft.images.length === 0 || drugs.length === 0) {
       setPackagingCheckResult(null);
       return;
     }
     let cancelled = false;
-    void comparePackagingImagesWithExisting({
-      candidateImages: draft.images.map((im) => ({
-        mimeType: im.mimeType,
-        blob: im.blob,
-      })),
-      candidateMetadata: {
-        barcode: draft.barcode || hintBarcode,
-        brandName: draft.brandName,
-        genericName: draft.genericName,
-        strength: draft.strength,
-        dosageForm: draft.dosageForm,
-        administration: draft.administration,
-        manufacturer: draft.manufacturer,
-        fullComposition: draft.fullComposition,
-        ingredients: draft.ingredients,
-      },
-      existingDrugs: drugs,
-    }).then((res) => {
-      if (!cancelled) {
-        setPackagingCheckResult(res);
-      }
-    });
+    const timer = window.setTimeout(() => {
+      const latest = draftRef.current;
+      if (!latest || latest.images.length === 0 || cancelled) return;
+      void comparePackagingImagesWithExisting({
+        candidateImages: latest.images.map((im) => ({
+          mimeType: im.mimeType,
+          blob: im.blob,
+        })),
+        candidateMetadata: {
+          barcode: latest.barcode || hintBarcode,
+          brandName: latest.brandName,
+          genericName: latest.genericName,
+          strength: latest.strength,
+          dosageForm: latest.dosageForm,
+          administration: latest.administration,
+          manufacturer: latest.manufacturer,
+          fullComposition: latest.fullComposition,
+          ingredients: latest.ingredients,
+        },
+        existingDrugs: drugs,
+      }).then((res) => {
+        if (!cancelled) {
+          setPackagingCheckResult(res);
+        }
+      });
+    }, 220);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [open, step, draft, hintBarcode, drugs]);
+  }, [open, step, packagingImagesKey, effectiveCandidateBarcode, hintBarcode, drugs]);
 
   const previewDuplicateMatch = useMemo(() => {
     if (!draft) return null;
@@ -1880,6 +1892,29 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
     );
   };
 
+  const handleSafeClose = () => {
+    activeAbortRef.current?.abort();
+    onClose();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !barcodeScannerOpen &&
+        !cameraModalOpen &&
+        !studioOpen &&
+        !conflictModalOpen
+      ) {
+        activeAbortRef.current?.abort();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, barcodeScannerOpen, cameraModalOpen, studioOpen, conflictModalOpen, onClose]);
+
   const modalContent = (
     <>
       <div
@@ -1887,6 +1922,18 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="الإدخال الذكي بالذكاء الاصطناعي"
+        onClick={(e) => {
+          if (
+            e.target === e.currentTarget &&
+            !barcodeScannerOpen &&
+            !cameraModalOpen &&
+            !studioOpen &&
+            !conflictModalOpen &&
+            step !== 'analyzing'
+          ) {
+            handleSafeClose();
+          }
+        }}
       >
         <div className="w-full max-w-[calc(100vw-1rem)] sm:max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh] flex flex-col">
           {/* Header */}
@@ -1929,7 +1976,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
 
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleSafeClose}
                 className="p-1.5 sm:p-2 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
                 aria-label="إغلاق"
               >

@@ -240,14 +240,30 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
     }
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busyAction && !resolvingId) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, busyAction, resolvingId, onClose]);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="حالة المزامنة السحابية"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busyAction && !resolvingId) {
+          onClose();
+        }
+      }}
     >
-      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden my-auto max-h-[92dvh] flex flex-col">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -275,7 +291,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-5 overflow-y-auto flex-1">
+        <div className="p-5 space-y-5 overflow-y-auto overscroll-contain flex-1">
           {/* Status Banner */}
           <div className={`p-4 rounded-xl border flex items-start gap-3 ${stateBanner.classes}`}>
             {stateBanner.icon}

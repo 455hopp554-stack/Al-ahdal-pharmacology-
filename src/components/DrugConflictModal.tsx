@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -31,6 +31,17 @@ export const DrugConflictModal: React.FC<DrugConflictModalProps> = ({
   onConfirmProceed,
   confirmingSave = false,
 }) => {
+  useEffect(() => {
+    if (!isOpen || !evaluation) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !confirmingSave) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, evaluation, confirmingSave, onClose]);
+
   if (!isOpen || !evaluation) return null;
 
   const isBlocked = evaluation.status === 'confirmed_duplicate' || evaluation.isHardBlocked;
@@ -55,8 +66,13 @@ export const DrugConflictModal: React.FC<DrugConflictModalProps> = ({
       role="dialog"
       aria-modal="true"
       dir="rtl"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !confirmingSave) {
+          onClose();
+        }
+      }}
     >
-      <div className="w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
+      <div className="w-full max-w-3xl max-h-[92dvh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
         {/* Header */}
         <div
           className={`flex items-start justify-between gap-3 px-5 py-4 border-b ${
@@ -103,7 +119,7 @@ export const DrugConflictModal: React.FC<DrugConflictModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-4">
           {/* Primary reason summary */}
           <div
             className={`rounded-xl border p-3.5 text-sm leading-relaxed ${
