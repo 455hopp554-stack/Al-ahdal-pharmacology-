@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   ArrowLeft,
   BadgeCheck,
@@ -56,7 +56,7 @@ interface HomeViewProps {
   emergencyPendingCount?: number;
 }
 
-export const HomeView: React.FC<HomeViewProps> = ({
+const HomeViewInner: React.FC<HomeViewProps> = ({
   categories,
   drugs,
   recentlyViewed,
@@ -84,20 +84,37 @@ export const HomeView: React.FC<HomeViewProps> = ({
   emergencyTodayCount = 0,
   emergencyPendingCount = 0,
 }) => {
-  const tree = buildCategoryTree(categories, drugs);
-  const recentDrugs = drugs.slice(0, 8);
-  const favoriteDrugs = sortDrugsMarketAvailableFirst(drugs.filter((d) => d.isFavorite)).slice(0, 8);
+  const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
+  const tree = useMemo(() => buildCategoryTree(categories, drugs), [categories, drugs]);
+  const recentDrugs = useMemo(() => drugs.slice(0, 8), [drugs]);
+  const favoriteDrugs = useMemo(
+    () => sortDrugsMarketAvailableFirst(drugs.filter((d) => d.isFavorite)).slice(0, 8),
+    [drugs]
+  );
 
-  const drugMap = new Map(drugs.map((d) => [d.id, d]));
-  const viewedDrugs = recentlyViewed
-    .map((r) => drugMap.get(r.drugId))
-    .filter((d): d is DrugFull => Boolean(d))
-    .slice(0, 6);
+  const viewedDrugs = useMemo(() => {
+    const drugMap = new Map(drugs.map((d) => [d.id, d]));
+    return recentlyViewed
+      .map((r) => drugMap.get(r.drugId))
+      .filter((d): d is DrugFull => Boolean(d))
+      .slice(0, 6);
+  }, [drugs, recentlyViewed]);
 
-  const uniqueActiveIngredients = new Set(
-    drugs.flatMap((d) => (d.ingredients || []).map((i) => i?.normalizedName)).filter(Boolean)
-  ).size;
-  const totalImages = drugs.reduce((sum, d) => sum + (d.images || []).length, 0);
+  const { uniqueActiveIngredients, totalImages } = useMemo(() => {
+    const ingSet = new Set<string>();
+    let imgCount = 0;
+    for (let i = 0; i < drugs.length; i++) {
+      const d = drugs[i];
+      if (Array.isArray(d.images)) imgCount += d.images.length;
+      if (Array.isArray(d.ingredients)) {
+        for (let j = 0; j < d.ingredients.length; j++) {
+          const norm = d.ingredients[j]?.normalizedName;
+          if (norm) ingSet.add(norm);
+        }
+      }
+    }
+    return { uniqueActiveIngredients: ingSet.size, totalImages: imgCount };
+  }, [drugs]);
 
   const isEmpty = categories.length === 0 && drugs.length === 0;
 
@@ -518,7 +535,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     key={drug.id}
                     drug={drug}
                     categories={categories}
-                    isCompared={compareIds.includes(drug.id)}
+                    isCompared={compareIdSet.has(drug.id)}
                     onOpen={onOpenDrugDetail}
                     onOpenFullSheet={onOpenFullSheet}
                     onToggleFavorite={onToggleFavorite}
@@ -555,7 +572,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     key={drug.id}
                     drug={drug}
                     categories={categories}
-                    isCompared={compareIds.includes(drug.id)}
+                    isCompared={compareIdSet.has(drug.id)}
                     onOpen={onOpenDrugDetail}
                     onOpenFullSheet={onOpenFullSheet}
                     onToggleFavorite={onToggleFavorite}
@@ -660,3 +677,5 @@ export const HomeView: React.FC<HomeViewProps> = ({
     </div>
   );
 };
+
+export const HomeView = React.memo(HomeViewInner);

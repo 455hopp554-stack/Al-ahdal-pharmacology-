@@ -91,6 +91,17 @@ import {
 } from '../components/SfdaPriceDetailsPanel';
 import { PriceSourceDropdownButton } from '../components/PriceSourceDropdownButton';
 import {
+  getCountryMarketByCode,
+  getDefaultPriceSourceForCountry,
+  isValidSourceForCountry,
+  normalizeCountryCode,
+} from '../../shared/countryMarkets';
+import {
+  getActiveCountryMarketSettings,
+  subscribeCountryMarketSettings,
+} from '../utils/countryMarketSettings';
+import { useTransparentConvertedPrice } from '../utils/fxConverter';
+import {
   describeAlternativeDifferences,
   findAlternativeCandidates,
   getLinkedAlternativesForDrug,
@@ -252,10 +263,38 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   const [showAltDiscover, setShowAltDiscover] = useState(false);
   const [sfdaMeta, setSfdaMeta] = useState<DrugOfficialPriceMeta | null>(null);
   const [pricePreviewMeta, setPricePreviewMeta] = useState<DrugOfficialPriceMeta | null>(null);
-  const [selectedPriceSource, setSelectedPriceSource] = useState<PriceSearchSourceId>('sfda');
+  const [countrySettings, setCountrySettings] = useState(() => getActiveCountryMarketSettings());
+  const activeCountryCode = normalizeCountryCode(countrySettings.countryCode);
+  const activeCountry = useMemo(() => getCountryMarketByCode(activeCountryCode), [activeCountryCode]);
+  const [selectedPriceSource, setSelectedPriceSource] = useState<PriceSearchSourceId>(() =>
+    getActiveCountryMarketSettings().preferredSource
+  );
   const [sfdaRefreshing, setSfdaRefreshing] = useState(false);
   const [sfdaRefreshError, setSfdaRefreshError] = useState('');
   const [pendingOfficialPrice, setPendingOfficialPrice] = useState<PendingPriceAction | null>(null);
+
+  useEffect(
+    () =>
+      subscribeCountryMarketSettings(() => {
+        const next = getActiveCountryMarketSettings();
+        setCountrySettings(next);
+        const code = normalizeCountryCode(next.countryCode);
+        setSelectedPriceSource((prev) =>
+          isValidSourceForCountry(prev, code) ? prev : next.preferredSource || getDefaultPriceSourceForCountry(code)
+        );
+      }),
+    []
+  );
+
+  const convertedSavedPriceEq = useTransparentConvertedPrice(
+    drug.price || undefined,
+    drug.currency || 'SAR',
+    activeCountry.currency,
+    Boolean(countrySettings.showConvertedEquivalent) &&
+      Boolean(drug.price) &&
+      Boolean(drug.currency) &&
+      drug.currency.trim().toUpperCase() !== activeCountry.currency
+  );
   const [englishSections, setEnglishSections] = useState<Record<string, string> | null>(null);
   const [clinicalLang, setClinicalLang] = useState<'ar' | 'en'>('ar');
   const [translationsMap, setTranslationsMap] = useState<Record<string, DrugFieldTranslation>>({});
@@ -510,6 +549,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
     setPricePreviewMeta(null);
     try {
       const res = await lookupSfdaPriceByBarcodeOrDrug({
+        countryCode: activeCountryCode,
         barcode: drug.barcode,
         brandName: drug.brandName,
         genericName: drug.genericName,
@@ -524,6 +564,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
       });
       const evaluated = evaluateSafePriceApplication({
         currentPrice: drug.price,
+        currentCurrency: drug.currency,
         sfdaResult: res,
         previousMeta: sfdaMeta,
         manualApprovalOnly: true,
@@ -538,7 +579,11 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
           price: evaluated.candidatePriceStr,
           originalPrice: res.originalPrice || undefined,
           discountPrice: res.discountPrice || undefined,
-          currency: res.currency || 'SAR',
+          currency: res.currency || activeCountry.currency,
+          countryCode: res.countryCode || activeCountryCode,
+          priceUnitMode: res.priceUnitMode || 'pack',
+          unitPrice: res.unitPrice || undefined,
+          packTotalPrice: res.packTotalPrice || undefined,
           priceType: evaluated.candidatePriceType,
           sourceName: res.sourceName,
           sourceUrl: res.sourceUrl,
@@ -1101,10 +1146,19 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                   <span>{drug.price ? `${drug.price} ${drug.currency || ''}`.trim() : '—'}</span>
                   {approvedPriceProvenance?.originalPrice && (
                     <span className="text-[11px] font-normal line-through text-slate-400">
-                      {approvedPriceProvenance.originalPrice} {drug.currency || 'SAR'}
+                      {approvedPriceProvenance.originalPrice} {drug.currency || activeCountry.currency}
                     </span>
                   )}
                 </dd>
+                {convertedSavedPriceEq?.available && convertedSavedPriceEq.convertedAmountStr && (
+                  <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                    المعادل بسوق {activeCountry.flag}:{' '}
+                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+                      ≈ {convertedSavedPriceEq.convertedAmountStr} {activeCountry.currency}
+                    </span>{' '}
+                    (1 {drug.currency} = {convertedSavedPriceEq.rate} {activeCountry.currency} · {convertedSavedPriceEq.rateDate})
+                  </div>
+                )}
                 {approvedPriceProvenance?.sourceName && (
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
                     <span>المصدر المعتمد: {approvedPriceProvenance.sourceName}</span>
@@ -1136,14 +1190,16 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                   selectedSource={selectedPriceSource}
                   error={sfdaRefreshError}
                   currentPrice={drug.price}
+                  currentCurrency={drug.currency}
                   meta={pricePreviewMeta || sfdaMeta}
                   pendingPrompt={pendingOfficialPrice}
                   onAcceptPending={async (pending) => {
                     const approvedAt = new Date().toISOString();
+                    const appliedCurrency = pending.currency || drug.currency || activeCountry.currency;
                     await updateDrugPriceOnly(
                       drug.id,
                       pending.price,
-                      drug.currency || pending.currency,
+                      appliedCurrency,
                       {
                         sourceName: pending.sourceName,
                         priceType: pending.priceType,
@@ -1157,9 +1213,12 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                     if (baseMeta) {
                       const withHistory = appendPriceHistoryEntry(baseMeta, {
                         previousPrice: drug.price || '—',
+                        previousCurrency: drug.currency || undefined,
                         newPrice: pending.price,
                         originalPrice: pending.originalPrice,
-                        currency: drug.currency || pending.currency,
+                        currency: appliedCurrency,
+                        countryCode: pending.countryCode || activeCountryCode,
+                        priceUnitMode: pending.priceUnitMode || 'pack',
                         priceType: pending.priceType,
                         sourceName: pending.sourceName,
                         sourceUrl: pending.sourceUrl || baseMeta.sourceUrl || '',
@@ -1168,6 +1227,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                       });
                       const updatedMeta: DrugOfficialPriceMeta = {
                         ...withHistory,
+                        countryCode: pending.countryCode || activeCountryCode,
+                        currency: appliedCurrency,
+                        priceUnitMode: pending.priceUnitMode || withHistory.priceUnitMode,
                         officialPrice:
                           pending.priceType === 'official' ? pending.price : withHistory.officialPrice,
                         recommendedPrice: pending.price,
@@ -1193,10 +1255,11 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                   }}
                   onApplyAlternativeOffer={async (offer) => {
                     const approvedAt = new Date().toISOString();
+                    const appliedCurrency = offer.currency || drug.currency || activeCountry.currency;
                     await updateDrugPriceOnly(
                       drug.id,
                       offer.price,
-                      drug.currency || offer.currency,
+                      appliedCurrency,
                       {
                         sourceName: offer.sourceName,
                         priceType: offer.priceType,
@@ -1210,9 +1273,12 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                     if (baseMeta) {
                       const withHistory = appendPriceHistoryEntry(baseMeta, {
                         previousPrice: drug.price || '—',
+                        previousCurrency: drug.currency || undefined,
                         newPrice: offer.price,
                         originalPrice: offer.originalPrice,
-                        currency: drug.currency || offer.currency,
+                        currency: appliedCurrency,
+                        countryCode: offer.countryCode || activeCountryCode,
+                        priceUnitMode: offer.priceUnitMode || 'pack',
                         priceType: offer.priceType,
                         sourceName: offer.sourceName,
                         sourceUrl: offer.sourceUrl,
@@ -1221,6 +1287,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                       });
                       const updatedMeta: DrugOfficialPriceMeta = {
                         ...withHistory,
+                        countryCode: offer.countryCode || activeCountryCode,
+                        currency: appliedCurrency,
+                        priceUnitMode: offer.priceUnitMode || withHistory.priceUnitMode,
                         officialPrice:
                           offer.priceType === 'official' ? offer.price : withHistory.officialPrice,
                         recommendedPrice: offer.price,

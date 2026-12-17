@@ -89,6 +89,16 @@ import {
   type PendingPriceAction,
 } from '../components/SfdaPriceDetailsPanel';
 import { PriceSourceDropdownButton } from '../components/PriceSourceDropdownButton';
+import {
+  getCountryMarketByCode,
+  getDefaultPriceSourceForCountry,
+  isValidSourceForCountry,
+  normalizeCountryCode,
+} from '../../shared/countryMarkets';
+import {
+  getActiveCountryMarketSettings,
+  subscribeCountryMarketSettings,
+} from '../utils/countryMarketSettings';
 import { evaluateDrugProfileCompleteness } from '../utils/drugProfileCompleteness';
 import { findCategoryByNormalizedName } from '../utils/smartCategoryMatcher';
 import { findDuplicateDrugMatch } from '../utils/drugDeduplication';
@@ -446,11 +456,29 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
   const [saveRefsOnSave, setSaveRefsOnSave] = useState(true);
   const [sfdaPriceMeta, setSfdaPriceMeta] = useState<DrugOfficialPriceMeta | null>(null);
   const [sfdaPreviewMeta, setSfdaPreviewMeta] = useState<DrugOfficialPriceMeta | null>(null);
-  const [selectedPriceSource, setSelectedPriceSource] = useState<PriceSearchSourceId>('sfda');
+  const [activeCountryCode, setActiveCountryCode] = useState<string>(() =>
+    normalizeCountryCode(getActiveCountryMarketSettings().countryCode)
+  );
+  const [selectedPriceSource, setSelectedPriceSource] = useState<PriceSearchSourceId>(() =>
+    getActiveCountryMarketSettings().preferredSource
+  );
   const [sfdaLookupLoading, setSfdaLookupLoading] = useState(false);
   const [sfdaLookupError, setSfdaLookupError] = useState('');
   const [pendingSfdaPricePrompt, setPendingSfdaPricePrompt] = useState<PendingPriceAction | null>(
     null
+  );
+
+  useEffect(
+    () =>
+      subscribeCountryMarketSettings(() => {
+        const next = getActiveCountryMarketSettings();
+        const code = normalizeCountryCode(next.countryCode);
+        setActiveCountryCode(code);
+        setSelectedPriceSource((prev) =>
+          isValidSourceForCountry(prev, code) ? prev : next.preferredSource || getDefaultPriceSourceForCountry(code)
+        );
+      }),
+    []
   );
   const [englishSectionsToSave, setEnglishSectionsToSave] = useState<Record<string, string> | null>(
     null
@@ -2220,6 +2248,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     setSfdaPreviewMeta(null);
     try {
       const res = await lookupSfdaPriceByBarcodeOrDrug({
+        countryCode: activeCountryCode,
         barcode,
         brandName,
         genericName,
@@ -2234,6 +2263,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       });
       const evaluated = evaluateSafePriceApplication({
         currentPrice: price,
+        currentCurrency: currency,
         sfdaResult: res,
         previousMeta: sfdaPriceMeta,
         manualApprovalOnly: true,
@@ -2248,7 +2278,11 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
           price: evaluated.candidatePriceStr,
           originalPrice: res.originalPrice || undefined,
           discountPrice: res.discountPrice || undefined,
-          currency: res.currency || 'SAR',
+          currency: res.currency || getCountryMarketByCode(activeCountryCode).currency,
+          countryCode: res.countryCode || activeCountryCode,
+          priceUnitMode: res.priceUnitMode || 'pack',
+          unitPrice: res.unitPrice || undefined,
+          packTotalPrice: res.packTotalPrice || undefined,
           priceType: evaluated.candidatePriceType,
           updatedAt: res.updatedAt || res.lastCheckedAt,
           sourceName: res.sourceName,
@@ -5081,14 +5115,17 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
               selectedSource={selectedPriceSource}
               error={sfdaLookupError}
               currentPrice={price}
+              currentCurrency={currency}
               meta={sfdaPreviewMeta || sfdaPriceMeta}
               pendingPrompt={pendingSfdaPricePrompt}
               onAcceptPending={(pending) => {
                 commitPendingUndoCheckpoint();
                 const prev = price;
+                const prevCur = currency;
                 const approvedAt = new Date().toISOString();
+                const nextCur = pending.currency || getCountryMarketByCode(activeCountryCode).currency;
                 setPrice(pending.price);
-                if (!currency.trim()) setCurrency(pending.currency);
+                setCurrency(nextCur);
                 const base = sfdaPreviewMeta || sfdaPriceMeta;
                 if (base) {
                   if (!registrationNumber.trim() && base.registrationNumber) {
@@ -5096,9 +5133,12 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                   }
                   const withHist = appendPriceHistoryEntry(base, {
                     previousPrice: prev || '—',
+                    previousCurrency: prevCur || undefined,
                     newPrice: pending.price,
                     originalPrice: pending.originalPrice,
-                    currency: pending.currency || 'SAR',
+                    currency: nextCur,
+                    countryCode: pending.countryCode || activeCountryCode,
+                    priceUnitMode: pending.priceUnitMode || 'pack',
                     priceType: pending.priceType,
                     sourceName: pending.sourceName,
                     sourceUrl: pending.sourceUrl || base.sourceUrl || '',
@@ -5107,6 +5147,9 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                   });
                   setSfdaPriceMeta({
                     ...withHist,
+                    countryCode: pending.countryCode || activeCountryCode,
+                    currency: nextCur,
+                    priceUnitMode: pending.priceUnitMode || withHist.priceUnitMode,
                     officialPrice:
                       pending.priceType === 'official' ? pending.price : withHist.officialPrice,
                     recommendedPrice: pending.price,
@@ -5130,16 +5173,21 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
               onApplyAlternativeOffer={(offer) => {
                 commitPendingUndoCheckpoint();
                 const prev = price;
+                const prevCur = currency;
                 const approvedAt = new Date().toISOString();
+                const nextCur = offer.currency || getCountryMarketByCode(activeCountryCode).currency;
                 setPrice(offer.price);
-                if (!currency.trim()) setCurrency(offer.currency || 'SAR');
+                setCurrency(nextCur);
                 const base = sfdaPreviewMeta || sfdaPriceMeta;
                 if (base) {
                   const withHist = appendPriceHistoryEntry(base, {
                     previousPrice: prev || '—',
+                    previousCurrency: prevCur || undefined,
                     newPrice: offer.price,
                     originalPrice: offer.originalPrice,
-                    currency: offer.currency || 'SAR',
+                    currency: nextCur,
+                    countryCode: offer.countryCode || activeCountryCode,
+                    priceUnitMode: offer.priceUnitMode || 'pack',
                     priceType: offer.priceType,
                     sourceName: offer.sourceName,
                     sourceUrl: offer.sourceUrl,
@@ -5148,6 +5196,9 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                   });
                   setSfdaPriceMeta({
                     ...withHist,
+                    countryCode: offer.countryCode || activeCountryCode,
+                    currency: nextCur,
+                    priceUnitMode: offer.priceUnitMode || withHist.priceUnitMode,
                     officialPrice:
                       offer.priceType === 'official' ? offer.price : withHist.officialPrice,
                     recommendedPrice: offer.price,
@@ -5866,7 +5917,9 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
           const priceSug = sugMap.get('price');
           if (priceSug && !price.trim() && priceSug.value.trim()) {
             setPrice(priceSug.value.trim());
-            if (!currency.trim()) setCurrency('SAR');
+            if (!currency.trim()) {
+              setCurrency(getCountryMarketByCode(activeCountryCode).currency);
+            }
             markApplied('price', priceSug);
           }
 

@@ -5,6 +5,7 @@ import {
   CENTRAL_GEMINI_ACTIVE_MODELS,
   CENTRAL_GEMINI_PRIMARY_MODEL,
 } from './aiModelCatalog.ts';
+import type { CountryPriceSourceId } from '../shared/countryMarkets.ts';
 import {
   getGeminiFreeClient,
   markGeminiExternalFailure,
@@ -20,16 +21,10 @@ export type PriceLookupStatus =
   | 'not_found'
   | 'error';
 
-export type PriceSearchSourceId =
-  | 'sfda'
-  | 'nahdi'
-  | 'aldawaa'
-  | 'lemon'
-  | 'united'
-  | 'google'
-  | 'all';
+export type PriceSearchSourceId = CountryPriceSourceId;
+export type SaudiPriceSourceId = 'sfda' | 'nahdi' | 'aldawaa' | 'lemon' | 'united' | 'google' | 'all';
 
-export const PRICE_SOURCE_LABELS_AR: Record<PriceSearchSourceId, string> = {
+export const PRICE_SOURCE_LABELS_AR: Record<SaudiPriceSourceId, string> = {
   sfda: 'هيئة الغذاء والدواء السعودية (SFDA)',
   nahdi: 'صيدلية النهدي (Nahdi)',
   aldawaa: 'صيدلية الدواء (Al-Dawaa)',
@@ -40,6 +35,7 @@ export const PRICE_SOURCE_LABELS_AR: Record<PriceSearchSourceId, string> = {
 };
 
 export interface SfdaPriceSearchInput {
+  countryCode?: string;
   barcode?: string;
   ean13?: string;
   brandName?: string;
@@ -55,18 +51,23 @@ export interface SfdaPriceSearchInput {
 
 export interface AllowedPriceOffer {
   sourceId?: PriceSearchSourceId;
+  countryCode?: string;
   pharmacyName: string;
   price: string;
   originalPrice?: string;
   discountPrice?: string;
   hasDiscount?: boolean;
   currency: string;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
+  unitPrice?: string;
+  packTotalPrice?: string;
   url: string;
   priceType: 'official' | 'published_retail' | 'distributor';
   matchedBrandName?: string;
   matchedStrength?: string;
   matchedDosageForm?: string;
   matchedPackSize?: string;
+  matchedManufacturer?: string;
   updatedAt?: string;
   fetchedAt?: string;
 }
@@ -92,6 +93,7 @@ export interface MatchedPriceSpecs {
 }
 
 export interface SfdaPriceLookupResultPayload {
+  countryCode?: string;
   status: PriceLookupStatus;
   priceType: PriceSourceKind;
   selectedSource: PriceSearchSourceId;
@@ -101,6 +103,9 @@ export interface SfdaPriceLookupResultPayload {
   originalPrice?: string | null;
   discountPrice?: string | null;
   hasDiscount?: boolean;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
+  unitPrice?: string | null;
+  packTotalPrice?: string | null;
   currency: string;
   message: string;
   failureReason?: string;
@@ -136,14 +141,14 @@ export interface SfdaPriceLookupResultPayload {
 const SFDA_BASE = 'https://www.sfda.gov.sa';
 const SFDA_LIST_URL = `${SFDA_BASE}/en/drugs-list`;
 
-const BROWSER_HEADERS: Record<string, string> = {
+export const BROWSER_HEADERS: Record<string, string> = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
   'Accept-Language': 'en-US,en;q=0.9,ar;q=0.8',
   Accept: 'text/html,application/xhtml+xml,application/json,*/*',
 };
 
-function sanitizeHttpUrl(raw: string): string {
+export function sanitizeHttpUrl(raw: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return '';
   try {
@@ -184,7 +189,7 @@ function isPrivateIpAddress(ip: string): boolean {
   return true;
 }
 
-async function assertSafeExternalFetchUrl(rawUrl: string): Promise<string | null> {
+export async function assertSafeExternalFetchUrl(rawUrl: string): Promise<string | null> {
   const clean = sanitizeHttpUrl(rawUrl);
   if (!clean) return null;
   try {
@@ -213,7 +218,7 @@ async function assertSafeExternalFetchUrl(rawUrl: string): Promise<string | null
   }
 }
 
-function decodeHtmlEntities(input: string): string {
+export function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
@@ -224,16 +229,19 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&#(\d+);/g, (_, num) => String.fromCharCode(Number(num) || 32));
 }
 
-function stripTags(html: string): string {
+export function stripTags(html: string): string {
   return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
 }
 
-function formatPriceNumber(raw: string | number | null | undefined): string | null {
+export function formatPriceNumber(raw: string | number | null | undefined, decimals = 2): string | null {
   if (raw === null || raw === undefined) return null;
   const cleaned = String(raw).replace(/,/g, '').replace(/[^\d.]/g, '').trim();
   if (!cleaned) return null;
   const num = Number(cleaned);
   if (!Number.isFinite(num) || num <= 0 || num > 100_000) return null;
+  if (decimals === 3) {
+    return num.toFixed(3);
+  }
   return num.toFixed(2).replace(/\.00$/, '');
 }
 
@@ -342,7 +350,7 @@ function parseStrengthInfo(raw: string): ParsedStrengthNumbers {
   };
 }
 
-function strengthsCompatible(requestedRaw: string, candidateRaw: string): {
+export function strengthsCompatible(requestedRaw: string, candidateRaw: string): {
   compatible: boolean;
   exact: boolean;
 } {
@@ -372,21 +380,21 @@ function strengthsCompatible(requestedRaw: string, candidateRaw: string): {
   return { compatible: false, exact: false };
 }
 
-function extractPackNumbers(raw: string): number[] {
+export function extractPackNumbers(raw: string): number[] {
   if (!raw) return [];
   return [...raw.matchAll(/(\d+(?:\.\d+)?)/g)]
     .map((m) => Number(m[1]))
     .filter((n) => Number.isFinite(n) && n > 0);
 }
 
-function extractPackDescriptorFromTitle(title: string): string {
+export function extractPackDescriptorFromTitle(title: string): string {
   const m = title.match(
     /(\d+\s*(?:tablets?|tabs?|capsules?|caps?|caplets?|pcs|pieces|sachets?|ampoules?|vials?|suppositor(?:y|ies)|ml|g|l|قرص|أقراص|كبسولة|كبسولات|مل))/i
   );
   return m ? m[1].trim() : '';
 }
 
-function extractStrengthDescriptorFromTitle(title: string): string {
+export function extractStrengthDescriptorFromTitle(title: string): string {
   const m = title.match(/(\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?\s*(?:mg|g|gm|mcg|iu|%))/i);
   return m ? m[1].trim() : '';
 }
@@ -399,7 +407,7 @@ function cleanQueryToken(raw: string): string {
     .trim();
 }
 
-function buildEnglishBrandSearchCandidates(brandName: string): string[] {
+export function buildEnglishBrandSearchCandidates(brandName: string): string[] {
   const out: string[] = [];
   const add = (val: string) => {
     const v = val.trim();
@@ -424,7 +432,7 @@ function buildEnglishBrandSearchCandidates(brandName: string): string[] {
   return out.slice(0, 4);
 }
 
-function buildEnglishScientificSearchCandidates(genericName: string): string[] {
+export function buildEnglishScientificSearchCandidates(genericName: string): string[] {
   const out: string[] = [];
   const add = (val: string) => {
     const v = val.trim();
@@ -461,7 +469,7 @@ function buildEnglishScientificSearchCandidates(genericName: string): string[] {
   return out.slice(0, 4);
 }
 
-function scoreRetailProductMatch(
+export function scoreRetailProductMatch(
   candidateTitle: string,
   input: SfdaPriceSearchInput
 ): { score: number; rejected: boolean } {
@@ -957,7 +965,7 @@ async function resolveBarcodeIdentityIfNeeded(
   return {};
 }
 
-async function normalizeSearchInputToEnglish(
+export async function normalizeSearchInputToEnglish(
   input: SfdaPriceSearchInput
 ): Promise<SfdaPriceSearchInput> {
   let effectiveInput = { ...input };
@@ -1138,7 +1146,7 @@ async function searchSfdaOfficialDirect(effectiveInput: SfdaPriceSearchInput): P
   };
 }
 
-function buildSearchTermsForRetail(input: SfdaPriceSearchInput): string[] {
+export function buildSearchTermsForRetail(input: SfdaPriceSearchInput): string[] {
   const brand = cleanQueryToken(input.brandName || '');
   const sci = cleanQueryToken(input.genericName || '');
   const dose = (input.strength || '').trim();
@@ -2053,7 +2061,7 @@ function sfdaRowToOffer(row: SfdaRowCandidate, checkedAt: string): AllowedPriceO
   };
 }
 
-function deduplicatePriceOffers(offers: AllowedPriceOffer[]): AllowedPriceOffer[] {
+export function deduplicatePriceOffers(offers: AllowedPriceOffer[]): AllowedPriceOffer[] {
   const map = new Map<string, AllowedPriceOffer>();
   for (const off of offers) {
     const cleanUrl = off.url.toLowerCase().replace(/\/+$/, '');
@@ -2075,12 +2083,12 @@ export async function runComprehensivePriceLookup(
   const checkedAt = new Date().toISOString();
   const barcode = (input.barcode || '').trim().slice(0, 128);
   const ean13 = (input.ean13 || '').trim().slice(0, 32);
-  const sourceMode: PriceSearchSourceId =
+  const sourceMode: SaudiPriceSourceId =
     input.sourceMode &&
     (['sfda', 'nahdi', 'aldawaa', 'lemon', 'united', 'google', 'all'] as const).includes(
-      input.sourceMode
+      input.sourceMode as SaudiPriceSourceId
     )
-      ? input.sourceMode
+      ? (input.sourceMode as SaudiPriceSourceId)
       : 'sfda';
 
   if (
@@ -2091,6 +2099,7 @@ export async function runComprehensivePriceLookup(
     !input.registrationNumber?.trim()
   ) {
     return {
+      countryCode: 'SA',
       status: 'error',
       priceType: 'none',
       selectedSource: sourceMode,
@@ -2249,6 +2258,7 @@ export async function runComprehensivePriceLookup(
       : m.sourceSearchUrl || sfdaPrimaryUrl;
 
     return {
+      countryCode: 'SA',
       status: 'official_found',
       priceType: 'official',
       selectedSource: sourceMode,
@@ -2258,6 +2268,7 @@ export async function runComprehensivePriceLookup(
       originalPrice: null,
       discountPrice: null,
       hasDiscount: false,
+      priceUnitMode: 'pack',
       currency: 'SAR',
       message:
         sourceMode === 'all'
@@ -2311,6 +2322,7 @@ export async function runComprehensivePriceLookup(
   if (allOffers.length > 0) {
     const primaryOffer = allOffers[0];
     return {
+      countryCode: 'SA',
       status: 'commercial_found',
       priceType: primaryOffer.priceType,
       selectedSource: sourceMode,
@@ -2320,6 +2332,7 @@ export async function runComprehensivePriceLookup(
       originalPrice: primaryOffer.originalPrice || null,
       discountPrice: primaryOffer.discountPrice || null,
       hasDiscount: Boolean(primaryOffer.hasDiscount),
+      priceUnitMode: 'pack',
       currency: 'SAR',
       message:
         sourceMode === 'all'
@@ -2348,6 +2361,7 @@ export async function runComprehensivePriceLookup(
 
   const auditFailedNote = checkedSources.find((s) => s.status === 'error')?.noteAr || sfdaErrorReason;
   return {
+    countryCode: 'SA',
     status: anySourceErrored ? 'error' : 'not_found',
     priceType: 'none',
     selectedSource: sourceMode,

@@ -53,6 +53,12 @@ import {
   type GpExistingTopicRef,
 } from './generalPharmacologyAi.ts';
 import {
+  getCountryMarketByCode,
+  getDefaultPriceSourceForCountry,
+  isValidSourceForCountry,
+  normalizeCountryCode,
+} from '../shared/countryMarkets.ts';
+import {
   runComprehensivePriceLookup,
   type AllowedPriceOffer,
   type MatchedPriceSpecs,
@@ -61,6 +67,7 @@ import {
   type PriceSourceAuditItem,
   type PriceSourceKind,
 } from './sfdaPriceEngine.ts';
+import { lookupLiveFxRate, runCountryPriceLookup } from './countryPriceAdapters.ts';
 import {
   ChatGptTranslationServiceError,
   getChatGptTranslationStatus,
@@ -241,6 +248,7 @@ interface CategorySuggestionPayload {
 type PharmacyPriceRef = AllowedPriceOffer;
 
 interface SfdaPriceLookupPayload {
+  countryCode?: string;
   status: PriceLookupStatus;
   priceType: PriceSourceKind;
   selectedSource?: PriceSearchSourceId;
@@ -250,6 +258,9 @@ interface SfdaPriceLookupPayload {
   originalPrice?: string | null;
   discountPrice?: string | null;
   hasDiscount?: boolean;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
+  unitPrice?: string | null;
+  packTotalPrice?: string | null;
   currency: string;
   message: string;
   failureReason?: string;
@@ -1172,19 +1183,19 @@ async function fetchWikimediaDrugImages(query: string): Promise<ProductImageCand
   }
 }
 
-function normalizePriceSearchSourceId(raw: unknown): PriceSearchSourceId {
-  return raw === 'sfda' ||
-    raw === 'nahdi' ||
-    raw === 'aldawaa' ||
-    raw === 'lemon' ||
-    raw === 'united' ||
-    raw === 'google' ||
-    raw === 'all'
-    ? raw
-    : 'sfda';
+function normalizePriceSearchSourceId(
+  raw: unknown,
+  countryCode = 'SA'
+): PriceSearchSourceId {
+  const normalizedCountry = normalizeCountryCode(countryCode);
+  if (typeof raw === 'string' && isValidSourceForCountry(raw, normalizedCountry)) {
+    return raw;
+  }
+  return getDefaultPriceSourceForCountry(normalizedCountry);
 }
 
 async function lookupSfdaOfficialPrice(params: {
+  countryCode?: string;
   barcode?: string;
   ean13?: string;
   brandName?: string;
@@ -1198,6 +1209,8 @@ async function lookupSfdaOfficialPrice(params: {
   includeCommercialComparison?: boolean;
   forceRefresh?: boolean;
 }): Promise<SfdaPriceLookupPayload> {
+  const countryCode = normalizeCountryCode(params.countryCode || 'SA');
+  const countryInfo = getCountryMarketByCode(countryCode);
   const barcode = (params.barcode || '').trim().slice(0, 128);
   const ean13 = (params.ean13 || '').trim().slice(0, 32);
   const brandName = (params.brandName || '').trim().slice(0, 120);
@@ -1207,10 +1220,11 @@ async function lookupSfdaOfficialPrice(params: {
   const packSize = (params.packSize || '').trim().slice(0, 80);
   const manufacturer = (params.manufacturer || '').trim().slice(0, 100);
   const registrationNumber = (params.registrationNumber || '').trim().slice(0, 80);
-  const sourceMode = normalizePriceSearchSourceId(params.sourceMode);
+  const sourceMode = normalizePriceSearchSourceId(params.sourceMode, countryCode);
   const includeCommercialComparison = Boolean(params.includeCommercialComparison);
 
   const cacheKey = [
+    `country=${countryCode}`,
     barcode,
     ean13,
     brandName.toLowerCase(),
@@ -1232,7 +1246,8 @@ async function lookupSfdaOfficialPrice(params: {
   if (!inflight) {
     inflight = (async (): Promise<SfdaPriceLookupPayload> => {
       try {
-        const result = await runComprehensivePriceLookup({
+        const lookupArgs = {
+          countryCode,
           barcode,
           ean13,
           brandName,
@@ -1244,15 +1259,20 @@ async function lookupSfdaOfficialPrice(params: {
           registrationNumber,
           sourceMode,
           includeCommercialComparison,
-        });
+        };
+        const result =
+          countryCode === 'SA'
+            ? await runComprehensivePriceLookup(lookupArgs)
+            : await runCountryPriceLookup(lookupArgs);
         if (result.status !== 'error') {
           setCachedValue(sfdaPriceCache, cacheKey, result);
         }
         return result;
       } catch (err) {
         const msg = err instanceof Error ? err.message.slice(0, 180) : String(err);
-        console.warn('[SFDA Price Lookup Warning]:', msg);
+        console.warn('[Market Price Lookup Warning]:', msg);
         return {
+          countryCode,
           status: 'error',
           priceType: 'none',
           selectedSource: sourceMode,
@@ -1262,11 +1282,15 @@ async function lookupSfdaOfficialPrice(params: {
           originalPrice: null,
           discountPrice: null,
           hasDiscount: false,
-          currency: 'SAR',
+          priceUnitMode: 'unknown',
+          currency: countryInfo.currency,
           message: 'تعذر إتمام البحث عن السعر حالياً.',
           failureReason: msg,
-          sourceName: 'الهيئة العامة للغذاء والدواء السعودية (SFDA)',
-          sourceUrl: 'https://www.sfda.gov.sa/en/drugs-list',
+          sourceName:
+            countryCode === 'SA'
+              ? 'الهيئة العامة للغذاء والدواء السعودية (SFDA)'
+              : countryInfo.nameAr,
+          sourceUrl: countryCode === 'SA' ? 'https://www.sfda.gov.sa/en/drugs-list' : '',
           updatedAt: '',
           lastCheckedAt: new Date().toISOString(),
           registrationNumber,
@@ -3398,9 +3422,10 @@ Output ONLY JSON:
     }
   });
 
-  // Standalone multi-source price & SFDA registry lookup
+  // Standalone multi-source & multi-country price lookup
   app.post('/api/sfda/price-lookup', async (req: Request, res: Response) => {
     const body = req.body as {
+      countryCode?: string;
       barcode?: string;
       ean13?: string;
       brandName?: string;
@@ -3416,6 +3441,9 @@ Output ONLY JSON:
       forceRefresh?: boolean;
     };
 
+    const countryCode = normalizeCountryCode(
+      typeof body?.countryCode === 'string' ? body.countryCode : 'SA'
+    );
     const barcode = typeof body?.barcode === 'string' ? body.barcode.trim().slice(0, 128) : '';
     const ean13 = typeof body?.ean13 === 'string' ? body.ean13.trim().slice(0, 32) : '';
     const brandName = typeof body?.brandName === 'string' ? body.brandName.trim().slice(0, 120) : '';
@@ -3430,7 +3458,7 @@ Output ONLY JSON:
       typeof body?.registrationNumber === 'string'
         ? body.registrationNumber.trim().slice(0, 80)
         : '';
-    const sourceMode = normalizePriceSearchSourceId(body?.sourceMode ?? body?.source);
+    const sourceMode = normalizePriceSearchSourceId(body?.sourceMode ?? body?.source, countryCode);
 
     if (!barcode && !brandName && !genericName && !registrationNumber) {
       res.status(400).json({
@@ -3443,6 +3471,7 @@ Output ONLY JSON:
     try {
       const [sfdaResult, fdaByBarcode] = await Promise.all([
         lookupSfdaOfficialPrice({
+          countryCode,
           barcode,
           ean13,
           brandName,
@@ -3456,12 +3485,12 @@ Output ONLY JSON:
           includeCommercialComparison: body?.includeCommercialComparison !== false,
           forceRefresh: Boolean(body?.forceRefresh),
         }),
-        barcode
+        barcode && (countryCode === 'SA' || countryCode === 'US')
           ? queryOpenFdaByBarcode(barcode).then((m) => m || (ean13 ? queryOpenFdaByBarcode(ean13) : null))
           : Promise.resolve(null),
       ]);
 
-      // Enrich missing product identity from OpenFDA barcode match if SFDA product metadata was sparse
+      // Enrich missing product identity from OpenFDA barcode match if product metadata was sparse
       if (fdaByBarcode && !sfdaResult.product) {
         sfdaResult.product = {
           brandName: fdaByBarcode.brandName,
@@ -3489,6 +3518,28 @@ Output ONLY JSON:
       }
 
       res.json(sfdaResult);
+    } catch (err) {
+      handleAiError(err, res);
+    }
+  });
+
+  // Live transparent currency exchange rate endpoint (open.er-api.com)
+  app.get('/api/market/fx-rates', async (req: Request, res: Response) => {
+    const base = typeof req.query.base === 'string' ? req.query.base.trim().toUpperCase() : '';
+    const target = typeof req.query.target === 'string' ? req.query.target.trim().toUpperCase() : '';
+    if (!/^[A-Z]{3}$/.test(base) || !/^[A-Z]{3}$/.test(target)) {
+      res.status(400).json({
+        available: false,
+        base,
+        target,
+        rate: null,
+        error: 'يرجى تحديد رمزي العملة الأساس والهدف بصيغة ISO-4217 مثل SAR وEGP.',
+      });
+      return;
+    }
+    try {
+      const fx = await lookupLiveFxRate(base, target);
+      res.json(fx);
     } catch (err) {
       handleAiError(err, res);
     }

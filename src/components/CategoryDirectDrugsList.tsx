@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { FileText, Image as ImageIcon } from 'lucide-react';
 import type { DrugFull } from '../types/pharmacology';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
@@ -17,7 +17,9 @@ interface CategoryDrugRowProps {
   onOpenDrug: (drugId: string) => void;
 }
 
-const CategoryDrugRow: React.FC<CategoryDrugRowProps> = ({ drug, onOpenDrug }) => {
+const DIRECT_DRUGS_PAGE_SIZE = 24;
+
+const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(({ drug, onOpenDrug }) => {
   const images = Array.isArray(drug.images) ? drug.images : [];
   const validImages = images.filter((img) => Boolean(img?.blob));
   const primaryImageIndex = Math.max(
@@ -26,6 +28,7 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = ({ drug, onOpenDrug }) =
   );
   const primaryImage = validImages[primaryImageIndex] || validImages[0] || null;
   const [imageBroken, setImageBroken] = useState(false);
+  const handleImageError = useCallback(() => setImageBroken(true), []);
 
   const rawGeneric = drug.genericName?.trim() || '';
   const rawBrand = drug.brandName?.trim() || '';
@@ -137,7 +140,7 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = ({ drug, onOpenDrug }) =
             alt={scientificTitle}
             lazy
             hideFallback
-            onImageError={() => setImageBroken(true)}
+            onImageError={handleImageError}
             className="w-full h-full object-contain rounded"
           />
           {validImages.length > 1 && (
@@ -150,14 +153,16 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = ({ drug, onOpenDrug }) =
       )}
     </div>
   );
-};
+});
 
-export const CategoryDirectDrugsList: React.FC<CategoryDirectDrugsListProps> = ({
+const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
   categoryId,
   drugs,
   onOpenDrug,
   className = '',
 }) => {
+  const [visibleLimit, setVisibleLimit] = useState(DIRECT_DRUGS_PAGE_SIZE);
+
   const directDrugs = useMemo(() => {
     const seenIds = new Set<string>();
     const filtered: DrugFull[] = [];
@@ -174,16 +179,34 @@ export const CategoryDirectDrugsList: React.FC<CategoryDirectDrugsListProps> = (
     return null;
   }
 
+  const visibleDrugs =
+    directDrugs.length > visibleLimit ? directDrugs.slice(0, visibleLimit) : directDrugs;
+  const remainingCount = directDrugs.length - visibleDrugs.length;
+
   return (
     <div className={`space-y-2 w-full min-w-0 ${className}`.trim()}>
       <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#7A5438] dark:text-[#DFBFA2]">
         <span>الأدوية التابعة للتصنيف ({directDrugs.length})</span>
       </div>
       <div className="flex flex-col gap-2 max-h-[28rem] overflow-y-auto pr-0.5">
-        {directDrugs.map((drug) => (
+        {visibleDrugs.map((drug) => (
           <CategoryDrugRow key={drug.id} drug={drug} onOpenDrug={onOpenDrug} />
         ))}
+        {remainingCount > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setVisibleLimit((prev) => prev + DIRECT_DRUGS_PAGE_SIZE);
+            }}
+            className="w-full py-1.5 rounded-lg border border-[#DEC4AE] dark:border-[#6A4A35] bg-white/80 dark:bg-slate-900/60 text-xs font-semibold text-[#6B472D] dark:text-[#E5CBB3] hover:bg-[#EFE2D5] dark:hover:bg-[#4A3324] transition-colors"
+          >
+            عرض المزيد ({remainingCount})
+          </button>
+        )}
       </div>
     </div>
   );
 };
+
+export const CategoryDirectDrugsList = React.memo(CategoryDirectDrugsListInner);

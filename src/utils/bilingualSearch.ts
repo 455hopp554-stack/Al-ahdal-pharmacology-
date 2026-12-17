@@ -79,12 +79,19 @@ function toConsonantSkeleton(input: string): string {
   return latin;
 }
 
+const PHONETIC_SKELETON_CACHE = new Map<string, string>();
+const MAX_SKELETON_CACHE_SIZE = 4000;
+
 export function buildPhoneticWordSkeleton(word: string): string {
   const norm = normalizeText(word);
   if (!norm) return '';
 
+  const cached = PHONETIC_SKELETON_CACHE.get(norm);
+  if (cached !== undefined) return cached;
+
   let latin = '';
-  for (const ch of norm) {
+  for (let i = 0; i < norm.length; i++) {
+    const ch = norm[i];
     if (ARABIC_TO_LATIN_DIGRAPH[ch] !== undefined) {
       latin += ARABIC_TO_LATIN_DIGRAPH[ch];
     } else {
@@ -110,7 +117,13 @@ export function buildPhoneticWordSkeleton(word: string): string {
     .replace(/th/g, 't')
     .replace(/[^a-z0-9]/g, '');
 
-  if (!latin) return '';
+  if (!latin) {
+    if (PHONETIC_SKELETON_CACHE.size >= MAX_SKELETON_CACHE_SIZE) {
+      PHONETIC_SKELETON_CACHE.clear();
+    }
+    PHONETIC_SKELETON_CACHE.set(norm, '');
+    return '';
+  }
 
   // Keep leading character (even if vowel), strip internal vowels [aeiouyw h], collapse repeats
   const first = latin[0];
@@ -120,7 +133,12 @@ export function buildPhoneticWordSkeleton(word: string): string {
     : (first + rest).replace(/[aeiouywh]/g, '')
   ).replace(/(.)\1+/g, '$1');
 
-  return combined || latin.replace(/(.)\1+/g, '$1');
+  const out = combined || latin.replace(/(.)\1+/g, '$1');
+  if (PHONETIC_SKELETON_CACHE.size >= MAX_SKELETON_CACHE_SIZE) {
+    PHONETIC_SKELETON_CACHE.clear();
+  }
+  PHONETIC_SKELETON_CACHE.set(norm, out);
+  return out;
 }
 
 function editDistanceAtMostOneOrTwo(a: string, b: string, maxDist: number): boolean {
@@ -144,7 +162,12 @@ function editDistanceAtMostOneOrTwo(a: string, b: string, maxDist: number): bool
   return prev[cols - 1] <= maxDist;
 }
 
-function tokenMatchesHaystack(token: string, normHaystack: string, hayWords: string[], haySkeletons: string[]): boolean {
+function tokenMatchesHaystack(
+  token: string,
+  normHaystack: string,
+  hayWords: string[],
+  haySkeletons: string[]
+): boolean {
   if (!token) return true;
   if (normHaystack.includes(token)) return true;
 
@@ -175,13 +198,85 @@ function tokenMatchesHaystack(token: string, normHaystack: string, hayWords: str
   }
 
   // Fallback check on raw word similarity for Latin/Latin minor spelling variants
-  for (const hw of hayWords) {
+  for (let i = 0; i < hayWords.length; i++) {
+    const hw = hayWords[i];
     if (hw.length >= 5 && token.length >= 5 && editDistanceAtMostOneOrTwo(token, hw, 1)) {
       return true;
     }
   }
 
   return false;
+}
+
+export interface PreparedBilingualSearchEntry {
+  normHaystack: string;
+  hayWords: string[];
+  haySkeletons: string[] | null;
+}
+
+export function prepareBilingualSearchEntry(haystack: string): PreparedBilingualSearchEntry {
+  const normHaystack = normalizeText(haystack);
+  const hayWords = normHaystack ? normHaystack.split(/[\s/,+\-()]+/).filter(Boolean) : [];
+  return {
+    normHaystack,
+    hayWords,
+    haySkeletons: null,
+  };
+}
+
+export interface PreparedBilingualQuery {
+  normQuery: string;
+  tokens: string[];
+}
+
+export function prepareBilingualQuery(query: string): PreparedBilingualQuery {
+  const normQuery = normalizeText(query);
+  if (!normQuery) {
+    return { normQuery: '', tokens: [] };
+  }
+  return {
+    normQuery,
+    tokens: normQuery.split(/\s+/).filter(Boolean),
+  };
+}
+
+export function matchesPreparedBilingualQuery(
+  entry: PreparedBilingualSearchEntry,
+  preparedQuery: PreparedBilingualQuery
+): boolean {
+  if (!preparedQuery.normQuery) return true;
+  if (!entry.normHaystack) return false;
+  if (entry.normHaystack.includes(preparedQuery.normQuery)) return true;
+  if (preparedQuery.tokens.length === 0) return true;
+
+  // Fast literal check across all tokens before constructing phonetic skeletons
+  let allLiteral = true;
+  for (let i = 0; i < preparedQuery.tokens.length; i++) {
+    const t = preparedQuery.tokens[i];
+    if (!entry.normHaystack.includes(t)) {
+      allLiteral = false;
+      break;
+    }
+  }
+  if (allLiteral) return true;
+
+  if (!entry.haySkeletons) {
+    entry.haySkeletons = entry.hayWords.map((w) => buildPhoneticWordSkeleton(w));
+  }
+
+  for (let i = 0; i < preparedQuery.tokens.length; i++) {
+    if (
+      !tokenMatchesHaystack(
+        preparedQuery.tokens[i],
+        entry.normHaystack,
+        entry.hayWords,
+        entry.haySkeletons
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

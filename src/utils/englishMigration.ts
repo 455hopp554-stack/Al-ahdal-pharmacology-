@@ -622,6 +622,12 @@ export async function exportPreMigrationBackupJson(): Promise<PreMigrationBackup
  * 3. Stores a complete pre-migration backup snapshot in IndexedDB BEFORE updating records.
  * 4. Applies all updates atomically in one readwrite transaction and queues Firestore sync.
  */
+let cachedMigrationResult: {
+  ran: boolean;
+  modifiedCount: number;
+  status: EnglishMigrationMetaState['status'];
+} | null = null;
+
 export async function runEnglishAutoCapMigrationIfNeeded(
   forceReapply = false
 ): Promise<{
@@ -629,6 +635,9 @@ export async function runEnglishAutoCapMigrationIfNeeded(
   modifiedCount: number;
   status: EnglishMigrationMetaState['status'];
 }> {
+  if (!forceReapply && cachedMigrationResult) {
+    return cachedMigrationResult;
+  }
   return withDrugSaveMutex(async () => {
     const db = await getDB();
     if (!forceReapply) {
@@ -640,7 +649,9 @@ export async function runEnglishAutoCapMigrationIfNeeded(
           existingVal.status === 'rolled_back' ||
           existingVal.status === 'no_changes_needed')
       ) {
-        return { ran: false, modifiedCount: 0, status: existingVal.status };
+        const res = { ran: false, modifiedCount: 0, status: existingVal.status };
+        cachedMigrationResult = res;
+        return res;
       }
     }
 
@@ -712,7 +723,9 @@ export async function runEnglishAutoCapMigrationIfNeeded(
         value: metaValue,
         updatedAt: nowIso,
       });
-      return { ran: true, modifiedCount: 0, status: 'no_changes_needed' };
+      const res = { ran: true, modifiedCount: 0, status: 'no_changes_needed' as const };
+      cachedMigrationResult = res;
+      return res;
     }
 
     const validation = validateMigrationPlan(plan);
@@ -882,7 +895,9 @@ export async function runEnglishAutoCapMigrationIfNeeded(
       await queueRestoredSyncEntries(syncBatch);
     }
 
-    return { ran: true, modifiedCount: plan.totalModifiedRecords, status: 'completed' };
+    const res = { ran: true, modifiedCount: plan.totalModifiedRecords, status: 'completed' as const };
+    cachedMigrationResult = res;
+    return res;
   });
 }
 
@@ -1061,6 +1076,7 @@ export async function rollbackEnglishAutoCapMigration(): Promise<{ restoredCount
       await queueRestoredSyncEntries(syncBatch);
     }
 
+    cachedMigrationResult = { ran: false, modifiedCount: 0, status: 'rolled_back' };
     return { restoredCount };
   });
 }

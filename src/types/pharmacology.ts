@@ -318,7 +318,8 @@ export type AppView =
   | 'history'
   | 'backup'
   | 'emergency-pos'
-  | 'emergency-sales-log';
+  | 'emergency-sales-log'
+  | 'settings';
 
 export interface DrugSearchFilters {
   query: string;

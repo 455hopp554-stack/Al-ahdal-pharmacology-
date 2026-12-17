@@ -1,3 +1,9 @@
+import {
+  getCountryMarketByCode,
+  getDefaultPriceSourceForCountry,
+  isValidSourceForCountry,
+  normalizeCountryCode,
+} from '../../shared/countryMarkets';
 import { getSyncMeta, setSyncMeta } from '../db/database';
 import type {
   DrugOfficialPriceMeta,
@@ -6,12 +12,33 @@ import type {
   PriceSourceKind,
   SfdaPriceLookupResult,
 } from '../types/smartEntry';
+import { getActiveCountryMarketSettings } from './countryMarketSettings';
 import { parseGS1Barcode } from './gs1Parser';
 
 const SFDA_META_PREFIX = 'drug_sfda_meta_';
 const BILINGUAL_EN_PREFIX = 'drug_leaflet_en_';
+const CLIENT_LOOKUP_CACHE_TTL_MS = 3 * 60 * 60 * 1000;
+const clientLookupCache = new Map<string, { value: SfdaPriceLookupResult; cachedAt: number }>();
+
+function formatCandidatePriceByCurrency(raw: string | number, currency: string): string {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return String(raw);
+  const cur = (currency || 'SAR').toUpperCase();
+  if (cur === 'KWD' || cur === 'JOD' || cur === 'BHD' || cur === 'OMR') {
+    return num.toFixed(3);
+  }
+  if (num < 1) {
+    return num.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+  }
+  return num.toFixed(2).replace(/\.00$/, '');
+}
+
+export function clearClientPriceLookupCache(): void {
+  clientLookupCache.clear();
+}
 
 export async function lookupSfdaPriceByBarcodeOrDrug(params: {
+  countryCode?: string;
   barcode?: string;
   brandName?: string;
   genericName?: string;
@@ -29,16 +56,47 @@ export async function lookupSfdaPriceByBarcodeOrDrug(params: {
     throw new Error('أنت غير متصل بالإنترنت حالياً. يتطلب التحقق من الأسعار اتصالاً بالشبكة.');
   }
 
+  const countryCode = normalizeCountryCode(
+    params.countryCode || getActiveCountryMarketSettings().countryCode
+  );
+  const countryInfo = getCountryMarketByCode(countryCode);
+
   const parsedGs1 = params.barcode ? parseGS1Barcode(params.barcode) : null;
   const primaryBarcode = parsedGs1?.primaryCode || params.barcode?.trim() || '';
   const ean13 = parsedGs1?.ean13Equivalent || '';
-  const sourceMode: PriceSearchSourceId = params.source || 'sfda';
+
+  const sourceMode: PriceSearchSourceId =
+    params.source && isValidSourceForCountry(params.source, countryCode)
+      ? params.source
+      : getDefaultPriceSourceForCountry(countryCode);
+
+  const cacheKey = [
+    countryCode,
+    primaryBarcode,
+    ean13,
+    (params.brandName || '').trim().toLowerCase(),
+    (params.genericName || '').trim().toLowerCase(),
+    (params.strength || '').trim().toLowerCase(),
+    (params.dosageForm || '').trim().toLowerCase(),
+    (params.packSize || '').trim().toLowerCase(),
+    (params.registrationNumber || '').trim().toLowerCase(),
+    sourceMode,
+    params.includeCommercialComparison ?? true ? '1' : '0',
+  ].join('|');
+
+  if (!params.forceRefresh) {
+    const cached = clientLookupCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < CLIENT_LOOKUP_CACHE_TTL_MS) {
+      return cached.value;
+    }
+  }
 
   const res = await fetch('/api/sfda/price-lookup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal: params.signal,
     body: JSON.stringify({
+      countryCode,
       barcode: primaryBarcode,
       ean13,
       brandName: params.brandName?.trim() || '',
@@ -78,7 +136,8 @@ export async function lookupSfdaPriceByBarcodeOrDrug(params: {
         ? 'official'
         : 'none';
 
-  return {
+  const normalizedResult: SfdaPriceLookupResult = {
+    countryCode: payload.countryCode || countryCode,
     status: normalizedStatus,
     priceType: normalizedPriceType,
     selectedSource: payload.selectedSource || sourceMode,
@@ -88,16 +147,23 @@ export async function lookupSfdaPriceByBarcodeOrDrug(params: {
     originalPrice: payload.originalPrice || null,
     discountPrice: payload.discountPrice || null,
     hasDiscount: Boolean(payload.hasDiscount),
-    currency: payload.currency || 'SAR',
+    priceUnitMode: payload.priceUnitMode || 'pack',
+    unitPrice: payload.unitPrice || null,
+    packTotalPrice: payload.packTotalPrice || null,
+    currency: payload.currency || countryInfo.currency,
     message:
       payload.message ||
       (normalizedStatus === 'official_found'
-        ? 'تم التحقق من السعر الرسمي (SFDA).'
+        ? `تم التحقق من السعر الرسمي (${countryInfo.nameAr}).`
         : normalizedStatus === 'commercial_found'
-          ? 'تم العثور على سعر بيع منشور موثوق.'
-          : 'لم يتم العثور على سعر موثوق'),
+          ? `تم العثور على سعر بيع منشور موثوق في ${countryInfo.nameAr}.`
+          : `لم يتم العثور على سعر موثوق في ${countryInfo.nameAr}`),
     failureReason: payload.failureReason || '',
-    sourceName: payload.sourceName || 'الهيئة العامة للغذاء والدواء السعودية (SFDA)',
+    sourceName:
+      payload.sourceName ||
+      (countryCode === 'SA'
+        ? 'الهيئة العامة للغذاء والدواء السعودية (SFDA)'
+        : countryInfo.nameAr),
     sourceUrl: payload.sourceUrl || '',
     updatedAt: payload.updatedAt || '',
     lastCheckedAt: payload.lastCheckedAt || new Date().toISOString(),
@@ -109,21 +175,39 @@ export async function lookupSfdaPriceByBarcodeOrDrug(params: {
     aiEngineUsed: payload.aiEngineUsed || '',
     sources: Array.isArray(payload.sources) ? payload.sources : [],
   };
+
+  if (normalizedResult.status !== 'error') {
+    if (clientLookupCache.size > 250) {
+      const oldestKey = clientLookupCache.keys().next().value;
+      if (oldestKey) clientLookupCache.delete(oldestKey);
+    }
+    clientLookupCache.set(cacheKey, { value: normalizedResult, cachedAt: Date.now() });
+  }
+
+  return normalizedResult;
 }
 
 export function sfdaResultToMeta(
   result: SfdaPriceLookupResult,
   previousMeta?: DrugOfficialPriceMeta | null
 ): DrugOfficialPriceMeta {
+  const countryCode = normalizeCountryCode(
+    result.countryCode || previousMeta?.countryCode || getActiveCountryMarketSettings().countryCode
+  );
+  const countryInfo = getCountryMarketByCode(countryCode);
   return {
+    countryCode,
     officialPrice: result.officialPrice,
     recommendedPrice: result.recommendedPrice ?? result.officialPrice,
     originalPrice: result.originalPrice ?? null,
     discountPrice: result.discountPrice ?? null,
     hasDiscount: Boolean(result.hasDiscount),
-    selectedSource: result.selectedSource || 'sfda',
+    priceUnitMode: result.priceUnitMode || 'pack',
+    unitPrice: result.unitPrice ?? null,
+    packTotalPrice: result.packTotalPrice ?? null,
+    selectedSource: result.selectedSource || getDefaultPriceSourceForCountry(countryCode),
     priceType: result.priceType,
-    currency: result.currency || 'SAR',
+    currency: result.currency || countryInfo.currency,
     status: result.status,
     message: result.message,
     failureReason: result.failureReason || '',
@@ -141,6 +225,9 @@ export function sfdaResultToMeta(
     pendingOfficialPrice: null,
     pendingOriginalPrice: null,
     pendingDiscountPrice: null,
+    pendingCurrency: undefined,
+    pendingCountryCode: undefined,
+    pendingPriceUnitMode: undefined,
     pendingPriceType: undefined,
     pendingSourceName: undefined,
     pendingSourceUrl: undefined,
@@ -159,6 +246,7 @@ export function appendPriceHistoryEntry(
     latest &&
     latest.newPrice === entry.newPrice &&
     latest.previousPrice === entry.previousPrice &&
+    latest.currency === entry.currency &&
     latest.sourceName === entry.sourceName &&
     (latest.originalPrice || '') === (entry.originalPrice || '')
   ) {
@@ -171,12 +259,15 @@ export function appendPriceHistoryEntry(
   };
   return {
     ...meta,
-    priceHistory: [nextRecord, ...existing].slice(0, 25),
+    priceHistory: [nextRecord, ...existing].slice(0, 30),
   };
 }
 
-export function formatPriceTypeLabelAr(kind?: PriceSourceKind): string {
-  if (kind === 'official') return 'سعر رسمي معتمد (SFDA)';
+export function formatPriceTypeLabelAr(kind?: PriceSourceKind, countryCode?: string): string {
+  const code = countryCode ? normalizeCountryCode(countryCode) : 'SA';
+  if (kind === 'official') {
+    return code === 'SA' ? 'سعر رسمي معتمد (SFDA)' : 'تسعيرة رسمية / قاعدة دولة معتمدة';
+  }
   if (kind === 'published_retail') return 'سعر بيع منشور (صيدلية/متجر موثوق)';
   if (kind === 'distributor') return 'سعر موزع/مورد معتمد';
   return 'غير محدد';
@@ -220,11 +311,13 @@ export function isSfdaMetaStale(meta: DrugOfficialPriceMeta | null, maxAgeHours 
 /**
  * Evaluates a multi-source price lookup against the current drug price cleanly:
  * - Never erases an existing price on failure / not_found.
+ * - Keeps original saved currency when rejecting / failing, and detects currency changes cleanly.
  * - When manualApprovalOnly=true (single-drug manual refresh), NEVER auto-applies; always puts found price in confirm_update review state.
  * - Preserves full priceHistory inside DrugOfficialPriceMeta.
  */
 export function evaluateSafePriceApplication(params: {
   currentPrice: string | number | null | undefined;
+  currentCurrency?: string | null;
   sfdaResult: SfdaPriceLookupResult;
   previousMeta?: DrugOfficialPriceMeta | null;
   autoApplyOfficialChange?: boolean;
@@ -265,11 +358,13 @@ export function evaluateSafePriceApplication(params: {
     };
   }
 
+  const resultCountry = normalizeCountryCode(
+    params.sfdaResult.countryCode || getActiveCountryMarketSettings().countryCode
+  );
+  const resultCurrency =
+    params.sfdaResult.currency || getCountryMarketByCode(resultCountry).currency;
   const candidateNum = Number(candidateRaw);
-  const candidateClean =
-    Number.isFinite(candidateNum) && candidateNum > 0
-      ? candidateNum.toFixed(2).replace(/\.00$/, '')
-      : candidateRaw;
+  const candidateClean = formatCandidatePriceByCurrency(candidateRaw, resultCurrency);
 
   const isOfficial = params.sfdaResult.status === 'official_found';
   const candidatePriceType: PriceSourceKind = isOfficial
@@ -282,6 +377,8 @@ export function evaluateSafePriceApplication(params: {
     String(params.currentPrice).trim() !== '';
   const currentStr = hasCurrent ? String(params.currentPrice).trim() : '';
   const currentNum = hasCurrent ? Number(currentStr) : NaN;
+  const prevCurrency = (params.currentCurrency || params.previousMeta?.currency || '').trim().toUpperCase();
+  const sameCurrency = !prevCurrency || prevCurrency === resultCurrency.toUpperCase();
 
   const specsSummary = params.sfdaResult.matchedSpecs
     ? [
@@ -293,7 +390,6 @@ export function evaluateSafePriceApplication(params: {
         .join(' · ')
     : '';
 
-  // Manual interactive price search ALWAYS enters review state — never auto-saves
   if (params.manualApprovalOnly) {
     return {
       action: 'confirm_update',
@@ -302,6 +398,9 @@ export function evaluateSafePriceApplication(params: {
         pendingOfficialPrice: candidateClean,
         pendingOriginalPrice: params.sfdaResult.originalPrice || null,
         pendingDiscountPrice: params.sfdaResult.discountPrice || null,
+        pendingCurrency: resultCurrency,
+        pendingCountryCode: resultCountry,
+        pendingPriceUnitMode: params.sfdaResult.priceUnitMode || 'pack',
         pendingPriceType: candidatePriceType,
         pendingSourceName: params.sfdaResult.sourceName,
         pendingSourceUrl: params.sfdaResult.sourceUrl,
@@ -318,10 +417,13 @@ export function evaluateSafePriceApplication(params: {
   if (!hasCurrent || !Number.isFinite(currentNum) || currentNum <= 0) {
     baseMeta = appendPriceHistoryEntry(baseMeta, {
       previousPrice: currentStr || '—',
+      previousCurrency: prevCurrency || undefined,
       newPrice: candidateClean,
       originalPrice: params.sfdaResult.originalPrice || undefined,
-      currency: params.sfdaResult.currency || 'SAR',
+      currency: resultCurrency,
+      countryCode: resultCountry,
       priceType: candidatePriceType,
+      priceUnitMode: params.sfdaResult.priceUnitMode || 'pack',
       sourceName: params.sfdaResult.sourceName,
       sourceUrl: params.sfdaResult.sourceUrl,
       updatedAt: params.sfdaResult.updatedAt || params.sfdaResult.lastCheckedAt,
@@ -337,7 +439,7 @@ export function evaluateSafePriceApplication(params: {
     };
   }
 
-  if (Math.abs(currentNum - candidateNum) < 0.01) {
+  if (sameCurrency && Math.abs(currentNum - candidateNum) < 0.0005) {
     return {
       action: 'unchanged',
       nextMeta: { ...baseMeta, manualOverride: false },
@@ -350,10 +452,13 @@ export function evaluateSafePriceApplication(params: {
   if (isOfficial && params.autoApplyOfficialChange) {
     baseMeta = appendPriceHistoryEntry(baseMeta, {
       previousPrice: currentStr,
+      previousCurrency: prevCurrency || undefined,
       newPrice: candidateClean,
       originalPrice: params.sfdaResult.originalPrice || undefined,
-      currency: params.sfdaResult.currency || 'SAR',
+      currency: resultCurrency,
+      countryCode: resultCountry,
       priceType: 'official',
+      priceUnitMode: params.sfdaResult.priceUnitMode || 'pack',
       sourceName: params.sfdaResult.sourceName,
       sourceUrl: params.sfdaResult.sourceUrl,
       updatedAt: params.sfdaResult.updatedAt || params.sfdaResult.lastCheckedAt,
@@ -376,6 +481,9 @@ export function evaluateSafePriceApplication(params: {
       pendingOfficialPrice: candidateClean,
       pendingOriginalPrice: params.sfdaResult.originalPrice || null,
       pendingDiscountPrice: params.sfdaResult.discountPrice || null,
+      pendingCurrency: resultCurrency,
+      pendingCountryCode: resultCountry,
+      pendingPriceUnitMode: params.sfdaResult.priceUnitMode || 'pack',
       pendingPriceType: candidatePriceType,
       pendingSourceName: params.sfdaResult.sourceName,
       pendingSourceUrl: params.sfdaResult.sourceUrl,

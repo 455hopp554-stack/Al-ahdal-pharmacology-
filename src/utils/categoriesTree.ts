@@ -75,9 +75,33 @@ export function buildCategoryTree(
   return roots.map((root) => buildNode(root, 0, new Set()));
 }
 
+const categoryMapCache = new WeakMap<Category[], Map<string, Category>>();
+const categoryPathCache = new WeakMap<Category[], Map<string, Category[]>>();
+
+export function getCategoryMap(categories: Category[]): Map<string, Category> {
+  let map = categoryMapCache.get(categories);
+  if (!map) {
+    map = new Map<string, Category>();
+    for (let i = 0; i < categories.length; i++) {
+      const cat = categories[i];
+      map.set(cat.id, cat);
+    }
+    categoryMapCache.set(categories, map);
+  }
+  return map;
+}
+
 export function getCategoryPath(categoryId: string | null, categories: Category[]): Category[] {
   if (!categoryId) return [];
-  const catMap = new Map(categories.map((c) => [c.id, c]));
+  let pathById = categoryPathCache.get(categories);
+  if (!pathById) {
+    pathById = new Map<string, Category[]>();
+    categoryPathCache.set(categories, pathById);
+  }
+  const cached = pathById.get(categoryId);
+  if (cached) return cached;
+
+  const catMap = getCategoryMap(categories);
   const path: Category[] = [];
   const visited = new Set<string>();
   let currentId: string | null = categoryId;
@@ -90,6 +114,7 @@ export function getCategoryPath(categoryId: string | null, categories: Category[
     currentId = cat.parentId;
   }
 
+  pathById.set(categoryId, path);
   return path;
 }
 
@@ -219,6 +244,17 @@ export function getThreeLevelAncestry(
   };
 }
 
+const splitLevelsCache = new WeakMap<
+  Category[],
+  {
+    mainCategories: Category[];
+    subCategories: Category[];
+    deepCategories: Category[];
+    fineCategories: Category[];
+    detailCategories: Category[];
+  }
+>();
+
 export function splitCategoriesByFiveLevels(categories: Category[]): {
   mainCategories: Category[];
   subCategories: Category[];
@@ -226,6 +262,9 @@ export function splitCategoriesByFiveLevels(categories: Category[]): {
   fineCategories: Category[];
   detailCategories: Category[];
 } {
+  const cached = splitLevelsCache.get(categories);
+  if (cached) return cached;
+
   const mainCategories: Category[] = [];
   const subCategories: Category[] = [];
   const deepCategories: Category[] = [];
@@ -241,7 +280,9 @@ export function splitCategoriesByFiveLevels(categories: Category[]): {
     else detailCategories.push(cat);
   }
 
-  return { mainCategories, subCategories, deepCategories, fineCategories, detailCategories };
+  const res = { mainCategories, subCategories, deepCategories, fineCategories, detailCategories };
+  splitLevelsCache.set(categories, res);
+  return res;
 }
 
 export function splitCategoriesByFourLevels(categories: Category[]): {

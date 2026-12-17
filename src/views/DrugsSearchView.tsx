@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
   BadgeCheck,
   CheckSquare,
@@ -27,8 +27,16 @@ import {
   getOrderedSubtreeUnderParent,
   splitCategoriesByFiveLevels,
 } from '../utils/categoriesTree';
-import { findExistingDuplicateDrugGroups } from '../utils/drugDeduplication';
-import { matchesBilingualQuery } from '../utils/bilingualSearch';
+import {
+  findExistingDuplicateDrugGroups,
+  type DuplicateDrugGroup,
+} from '../utils/drugDeduplication';
+import {
+  matchesPreparedBilingualQuery,
+  prepareBilingualQuery,
+  prepareBilingualSearchEntry,
+  type PreparedBilingualSearchEntry,
+} from '../utils/bilingualSearch';
 import { compareDrugsMarketAvailabilityFirst } from '../utils/drugSorting';
 import { stripRichTextFormatting } from '../utils/richText';
 import { DrugCard } from '../components/DrugCard';
@@ -36,6 +44,11 @@ import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { BatchSfdaPriceModal } from '../components/BatchSfdaPriceModal';
 import { VoiceSearchButton } from '../components/VoiceSearchButton';
 import { DrugConflictLogModal } from '../components/DrugConflictLogModal';
+import { getCountryMarketByCode, normalizeCountryCode } from '../../shared/countryMarkets';
+import {
+  getActiveCountryMarketSettings,
+  subscribeCountryMarketSettings,
+} from '../utils/countryMarketSettings';
 
 interface DrugsSearchViewProps {
   categories: Category[];
@@ -56,7 +69,19 @@ interface DrugsSearchViewProps {
   onDataChanged?: () => Promise<void>;
 }
 
-export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
+const RESULTS_PAGE_SIZE = 40;
+
+interface IndexedDrugSearchItem {
+  drug: DrugFull;
+  normForm: string;
+  normRoute: string;
+  normCountry: string;
+  hasImages: boolean;
+  priceNum: number;
+  searchEntry: PreparedBilingualSearchEntry;
+}
+
+const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
   categories,
   drugs,
   alternatives,
@@ -79,8 +104,82 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkSaving, setBulkSaving] = useState(false);
   const [batchPriceOpen, setBatchPriceOpen] = useState(false);
+  const [batchPreselectedIds, setBatchPreselectedIds] = useState<string[] | undefined>(undefined);
+  const [activeCountryCode, setActiveCountryCode] = useState<string>(() =>
+    normalizeCountryCode(getActiveCountryMarketSettings().countryCode)
+  );
   const [conflictLogOpen, setConflictLogOpen] = useState(false);
-  const duplicateGroups = useMemo(() => findExistingDuplicateDrugGroups(drugs), [drugs]);
+  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateDrugGroup[]>([]);
+  const [visibleLimit, setVisibleLimit] = useState(RESULTS_PAGE_SIZE);
+  const [, startTransition] = useTransition();
+
+  useEffect(
+    () =>
+      subscribeCountryMarketSettings(() => {
+        setActiveCountryCode(normalizeCountryCode(getActiveCountryMarketSettings().countryCode));
+      }),
+    []
+  );
+  const activeCountry = useMemo(
+    () => getCountryMarketByCode(activeCountryCode),
+    [activeCountryCode]
+  );
+
+  // Instant controlled search input + debounced filter propagation to prevent per-keystroke lag
+  const [searchInput, setSearchInput] = useState(filters.query);
+  const latestFiltersRef = useRef(filters);
+  latestFiltersRef.current = filters;
+
+  useEffect(() => {
+    setSearchInput((prev) => (prev === filters.query ? prev : filters.query));
+  }, [filters.query]);
+
+  useEffect(() => {
+    if (searchInput === latestFiltersRef.current.query) return;
+    const delay = searchInput.trim() === '' ? 0 : 160;
+    const timer = window.setTimeout(() => {
+      startTransition(() => {
+        onChangeFilters({
+          ...latestFiltersRef.current,
+          query: searchInput,
+        });
+      });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [searchInput, onChangeFilters]);
+
+  // Defer duplicate clustering off the synchronous mount/click frame so view opens instantaneously
+  useEffect(() => {
+    if (drugs.length < 2) {
+      setDuplicateGroups([]);
+      return;
+    }
+    let cancelled = false;
+    const compute = () => {
+      if (cancelled) return;
+      const groups = findExistingDuplicateDrugGroups(drugs);
+      if (!cancelled) {
+        setDuplicateGroups(groups);
+      }
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(compute, { timeout: 500 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(compute, 40);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [drugs]);
+
   const flatTree = useMemo(
     () => flattenCategoryTree(buildCategoryTree(categories, drugs)),
     [categories, drugs]
@@ -158,59 +257,16 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
     return set;
   }, [alternatives]);
 
-  const results = useMemo(() => {
-    const queryText = filters.query || '';
-    const q = normalizeText(queryText);
-
-    let categoryScope: Set<string> | null = null;
-    if (filters.categoryId !== 'all' && filters.categoryId !== 'uncategorized') {
-      if (filters.includeSubcategories) {
-        categoryScope = getDescendantCategoryIds(filters.categoryId, categories);
-        categoryScope.add(filters.categoryId);
-      } else {
-        categoryScope = new Set([filters.categoryId]);
-      }
-    }
-
-    const marketFilter = filters.marketAvailability || 'all';
-
-    const matched = drugs.filter((drug) => {
-      if (filters.favoritesOnly && !drug.isFavorite) return false;
-      if (filters.hasImagesOnly && (drug.images || []).length === 0) return false;
-      if (filters.hasAlternativesOnly && !drugsWithAlternatives.has(drug.id)) return false;
-      if (marketFilter === 'available' && !drug.isMarketAvailable) return false;
-      if (marketFilter === 'unavailable' && drug.isMarketAvailable) return false;
-
-      if (filters.categoryId === 'uncategorized' && drug.categoryId) return false;
-      if (categoryScope && (!drug.categoryId || !categoryScope.has(drug.categoryId))) return false;
-
-      if (filters.dosageForm && normalizeText(drug.dosageForm || '') !== normalizeText(filters.dosageForm)) {
-        return false;
-      }
-      if (
-        filters.administration &&
-        normalizeText(drug.administration || '') !== normalizeText(filters.administration)
-      ) {
-        return false;
-      }
-      if (
-        filters.country &&
-        normalizeText(drug.countryOfOrigin || '') !== normalizeText(filters.country)
-      ) {
-        return false;
-      }
-
-      if (!q) return true;
-
+  // Pre-build search & filter index ONCE when drugs or categories change
+  const indexedDrugs = useMemo<IndexedDrugSearchItem[]>(() => {
+    return drugs.map((drug) => {
       const catNames = getCategoryPath(drug.categoryId, categories)
         .map((c) => `${c.nameAr || ''} ${c.nameEn || ''}`)
         .join(' ');
       const ingredientsText = (drug.ingredients || [])
         .map((i) => `${i?.name || ''} ${i?.strength || ''}`)
         .join(' ');
-
       const extraBarcodes = (drug.barcodes || []).map((b) => b?.code || '').join(' ');
-
       const searchable = [
         drug.genericName || '',
         drug.brandName || '',
@@ -224,10 +280,64 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
         drug.dosageForm || '',
       ].join(' ');
 
-      return matchesBilingualQuery(searchable, queryText);
+      return {
+        drug,
+        normForm: normalizeText(drug.dosageForm || ''),
+        normRoute: normalizeText(drug.administration || ''),
+        normCountry: normalizeText(drug.countryOfOrigin || ''),
+        hasImages: (drug.images || []).length > 0,
+        priceNum: parseFloat(drug.price || '0') || 0,
+        searchEntry: prepareBilingualSearchEntry(searchable),
+      };
     });
+  }, [drugs, categories]);
 
-    return matched.sort((a, b) => {
+  const results = useMemo(() => {
+    const preparedQuery = prepareBilingualQuery(filters.query || '');
+    const normFormFilter = filters.dosageForm ? normalizeText(filters.dosageForm) : '';
+    const normRouteFilter = filters.administration ? normalizeText(filters.administration) : '';
+    const normCountryFilter = filters.country ? normalizeText(filters.country) : '';
+
+    let categoryScope: Set<string> | null = null;
+    if (filters.categoryId !== 'all' && filters.categoryId !== 'uncategorized') {
+      if (filters.includeSubcategories) {
+        categoryScope = getDescendantCategoryIds(filters.categoryId, categories);
+        categoryScope.add(filters.categoryId);
+      } else {
+        categoryScope = new Set([filters.categoryId]);
+      }
+    }
+
+    const marketFilter = filters.marketAvailability || 'all';
+    const matched: IndexedDrugSearchItem[] = [];
+
+    for (let i = 0; i < indexedDrugs.length; i++) {
+      const item = indexedDrugs[i];
+      const drug = item.drug;
+
+      if (filters.favoritesOnly && !drug.isFavorite) continue;
+      if (filters.hasImagesOnly && !item.hasImages) continue;
+      if (filters.hasAlternativesOnly && !drugsWithAlternatives.has(drug.id)) continue;
+      if (marketFilter === 'available' && !drug.isMarketAvailable) continue;
+      if (marketFilter === 'unavailable' && drug.isMarketAvailable) continue;
+
+      if (filters.categoryId === 'uncategorized' && drug.categoryId) continue;
+      if (categoryScope && (!drug.categoryId || !categoryScope.has(drug.categoryId))) continue;
+
+      if (normFormFilter && item.normForm !== normFormFilter) continue;
+      if (normRouteFilter && item.normRoute !== normRouteFilter) continue;
+      if (normCountryFilter && item.normCountry !== normCountryFilter) continue;
+
+      if (preparedQuery.normQuery && !matchesPreparedBilingualQuery(item.searchEntry, preparedQuery)) {
+        continue;
+      }
+
+      matched.push(item);
+    }
+
+    matched.sort((aItem, bItem) => {
+      const a = aItem.drug;
+      const b = bItem.drug;
       const marketDiff = compareDrugsMarketAvailabilityFirst(a, b);
       if (marketDiff !== 0) return marketDiff;
 
@@ -243,15 +353,34 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
         );
       }
       if (filters.sortBy === 'price_asc') {
-        return (parseFloat(a.price || '0') || 0) - (parseFloat(b.price || '0') || 0);
+        return aItem.priceNum - bItem.priceNum;
       }
       if (filters.sortBy === 'price_desc') {
-        return (parseFloat(b.price || '0') || 0) - (parseFloat(a.price || '0') || 0);
+        return bItem.priceNum - aItem.priceNum;
       }
       return (b.createdAt || '').localeCompare(a.createdAt || '');
     });
-  }, [drugs, filters, categories, drugsWithAlternatives]);
 
+    return matched.map((item) => item.drug);
+  }, [indexedDrugs, filters, categories, drugsWithAlternatives]);
+
+  useEffect(() => {
+    setVisibleLimit(RESULTS_PAGE_SIZE);
+  }, [
+    filters.query,
+    filters.categoryId,
+    filters.includeSubcategories,
+    filters.dosageForm,
+    filters.administration,
+    filters.country,
+    filters.favoritesOnly,
+    filters.hasAlternativesOnly,
+    filters.hasImagesOnly,
+    filters.marketAvailability,
+    filters.sortBy,
+  ]);
+
+  const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
   const validDrugIdSet = useMemo(() => new Set(drugs.map((d) => d.id)), [drugs]);
   const activeSelectedIds = useMemo(
     () => Array.from(selectedIds).filter((id) => validDrugIdSet.has(id)),
@@ -266,14 +395,40 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
     [results]
   );
 
-  const handleToggleBulkSelect = (drugId: string) => {
+  const visibleResults = useMemo(
+    () => (results.length > visibleLimit ? results.slice(0, visibleLimit) : results),
+    [results, visibleLimit]
+  );
+  const remainingCount = Math.max(0, results.length - visibleResults.length);
+
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (remainingCount <= 0) return;
+    const node = loadMoreRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setVisibleLimit((prev) => prev + RESULTS_PAGE_SIZE);
+            break;
+          }
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [remainingCount, visibleResults.length]);
+
+  const handleToggleBulkSelect = useCallback((drugId: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(drugId)) next.delete(drugId);
       else next.add(drugId);
       return next;
     });
-  };
+  }, []);
 
   const handleApplyBulkAvailability = async (available: boolean) => {
     if (!onBulkSetMarketAvailable || activeSelectedIds.length === 0 || bulkSaving) return;
@@ -301,11 +456,14 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
           {drugs.length > 0 && (
             <button
               type="button"
-              onClick={() => setBatchPriceOpen(true)}
+              onClick={() => {
+                setBatchPreselectedIds(undefined);
+                setBatchPriceOpen(true);
+              }}
               className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-sm font-semibold whitespace-nowrap"
             >
               <RefreshCw className="w-4 h-4" />
-              <span>تحديث أسعار الكل (SFDA)</span>
+              <span>تحديث الأسعار ({activeCountry.flag} {activeCountry.currency})</span>
             </button>
           )}
           {onOpenSmartEntry && (
@@ -394,14 +552,31 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
             <Search className="w-4 h-4 text-slate-400 absolute right-3.5 pointer-events-none" />
             <input
               type="text"
-              value={filters.query}
-              onChange={(e) => onChangeFilters({ ...filters, query: e.target.value })}
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
               placeholder="ابحث بالاسم العلمي، التجاري، المادة الفعالة، الشركة، أو بالصوت..."
               className="w-full pr-10 pl-20 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
             />
-            <div className="absolute left-2 flex items-center gap-0.5">
+            <div className="absolute left-2 flex items-center gap-1">
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    onChangeFilters({ ...filters, query: '' });
+                  }}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  title="مسح البحث"
+                  aria-label="مسح البحث"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
               <VoiceSearchButton
-                onTranscript={(text) => onChangeFilters({ ...filters, query: text })}
+                onTranscript={(text) => {
+                  setSearchInput(text);
+                  onChangeFilters({ ...filters, query: text });
+                }}
               />
             </div>
           </div>
@@ -780,6 +955,18 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={activeSelectedIds.length === 0}
+              onClick={() => {
+                setBatchPreselectedIds(activeSelectedIds);
+                setBatchPriceOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>تحديث أسعار المحددة ({activeSelectedIds.length})</span>
+            </button>
+            <button
+              type="button"
               disabled={activeSelectedIds.length === 0 || bulkSaving}
               onClick={() => handleApplyBulkAvailability(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-yellow-300 hover:bg-yellow-400 text-slate-950 border border-yellow-500 text-xs font-bold disabled:opacity-50"
@@ -824,38 +1011,65 @@ export const DrugsSearchView: React.FC<DrugsSearchViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {results.map((drug) => (
-            <DrugCard
-              key={drug.id}
-              drug={drug}
-              categories={categories}
-              isCompared={compareIds.includes(drug.id)}
-              onOpen={onOpenDrug}
-              onOpenFullSheet={onOpenFullSheet}
-              onToggleFavorite={onToggleFavorite}
-              onToggleCompare={onToggleCompare}
-              onToggleMarketAvailable={onToggleMarketAvailable}
-              bulkSelectMode={bulkMode}
-              isBulkSelected={selectedIds.has(drug.id)}
-              onToggleBulkSelect={handleToggleBulkSelect}
-            />
-          ))}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {visibleResults.map((drug) => (
+              <DrugCard
+                key={drug.id}
+                drug={drug}
+                categories={categories}
+                isCompared={compareIdSet.has(drug.id)}
+                onOpen={onOpenDrug}
+                onOpenFullSheet={onOpenFullSheet}
+                onToggleFavorite={onToggleFavorite}
+                onToggleCompare={onToggleCompare}
+                onToggleMarketAvailable={onToggleMarketAvailable}
+                bulkSelectMode={bulkMode}
+                isBulkSelected={selectedIds.has(drug.id)}
+                onToggleBulkSelect={handleToggleBulkSelect}
+              />
+            ))}
+          </div>
+
+          {remainingCount > 0 && (
+            <div
+              ref={loadMoreRef}
+              className="flex flex-col items-center justify-center gap-2 py-4"
+            >
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => prev + RESULTS_PAGE_SIZE)}
+                className="px-5 py-2.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-xs sm:text-sm font-semibold shadow-xs transition-colors tabular-nums"
+              >
+                عرض المزيد من الأدوية ({remainingCount} متبقي من {results.length})
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      <BatchSfdaPriceModal
-        open={batchPriceOpen}
-        drugs={drugs}
-        onClose={() => setBatchPriceOpen(false)}
-        onDataChanged={onDataChanged}
-      />
+      {batchPriceOpen && (
+        <BatchSfdaPriceModal
+          open={batchPriceOpen}
+          drugs={drugs}
+          preselectedIds={batchPreselectedIds}
+          onClose={() => {
+            setBatchPriceOpen(false);
+            setBatchPreselectedIds(undefined);
+          }}
+          onDataChanged={onDataChanged}
+        />
+      )}
 
-      <DrugConflictLogModal
-        isOpen={conflictLogOpen}
-        onClose={() => setConflictLogOpen(false)}
-        onOpenExistingDrug={onOpenDrug}
-      />
+      {conflictLogOpen && (
+        <DrugConflictLogModal
+          isOpen={conflictLogOpen}
+          onClose={() => setConflictLogOpen(false)}
+          onOpenExistingDrug={onOpenDrug}
+        />
+      )}
     </div>
   );
 };
+
+export const DrugsSearchView = React.memo(DrugsSearchViewInner);

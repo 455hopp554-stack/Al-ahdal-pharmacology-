@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Repeat,
   Search,
+  Settings,
   ShieldAlert,
   Sparkles,
   Sun,
@@ -36,6 +37,7 @@ import {
 } from 'lucide-react';
 import type {
   AppView,
+  Category,
   DrugFull,
   DrugSearchFilters,
   SyncSummaryStats,
@@ -49,7 +51,9 @@ import {
   formatLocalDeviceTimestamps,
   generateId,
   getSyncMeta,
-  loadFullSnapshot,
+  loadCoreSnapshot,
+  loadDeferredSnapshotDetails,
+  loadSingleDrugById,
   normalizeText,
   recordDrugView,
   reorderCategorySibling,
@@ -58,14 +62,34 @@ import {
   setDrugsMarketAvailabilityBulk,
   toggleDrugMarketAvailability,
   toggleFavorite,
+  updateDrugPriceOnly,
   type SnapshotData,
 } from './db/database';
-import { sfdaResultToMeta } from './utils/sfdaPriceTracker';
+import {
+  evaluateSafePriceApplication,
+  getDrugSfdaMeta,
+  lookupSfdaPriceByBarcodeOrDrug,
+  saveDrugSfdaMeta,
+  sfdaResultToMeta,
+} from './utils/sfdaPriceTracker';
+import {
+  getActiveCountryMarketSettings,
+  hydrateCountryMarketSettings,
+  isScheduledPriceUpdateDue,
+  saveCountryMarketSettings,
+  setCountryMarketUserScope,
+  subscribeCountryMarketSettings,
+} from './utils/countryMarketSettings';
 import type { OpenFdaLabelSnippet } from './utils/openFdaLookup';
 import { getCategoryPath } from './utils/categoriesTree';
-import { matchesBilingualQuery } from './utils/bilingualSearch';
+import {
+  matchesPreparedBilingualQuery,
+  prepareBilingualQuery,
+  prepareBilingualSearchEntry,
+} from './utils/bilingualSearch';
 import { sortDrugsMarketAvailableFirst } from './utils/drugSorting';
 import { stripRichTextFormatting } from './utils/richText';
+import { clearUnusedBlobObjectUrls } from './utils/blobUrlCache';
 import { runEnglishAutoCapMigrationIfNeeded } from './utils/englishMigration';
 import {
   getUndoUiState,
@@ -98,7 +122,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { BarcodeCartIcon } from './components/BarcodeCartIcon';
 import { BarcodePrintPortal } from './components/RealBarcodeDisplay';
 import { EmergencyPrintPortal } from './components/EmergencyPrintPortal';
-import type { CategoryModalState } from './components/CategoryModal';
+import type { CategoryLevelMode, CategoryModalState } from './components/CategoryModal';
 import type { SmartEntryApplyPayload } from './components/SmartDrugEntryModal';
 import { VoiceSearchButton } from './components/VoiceSearchButton';
 import { HomeView } from './views/HomeView';
@@ -197,6 +221,14 @@ const EmergencySalesLogView = lazyWithRetry(() =>
 const GeneralPharmacologyView = lazyWithRetry(() =>
   import('./views/GeneralPharmacologyView').then((m) => ({
     default: m.GeneralPharmacologyView,
+  }))
+);
+const SettingsView = lazyWithRetry(() =>
+  import('./views/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const BatchSfdaPriceModal = lazyWithRetry(() =>
+  import('./components/BatchSfdaPriceModal').then((m) => ({
+    default: m.BatchSfdaPriceModal,
   }))
 );
 
@@ -540,10 +572,22 @@ export default function App() {
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Global Search Suggestions
+  // Global Search Suggestions (debounced for fluid typing)
   const [globalQuery, setGlobalQuery] = useState(() => initialNav?.globalQuery ?? '');
+  const [debouncedGlobalQuery, setDebouncedGlobalQuery] = useState(() => initialNav?.globalQuery ?? '');
   const [searchFocused, setSearchFocused] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!globalQuery.trim()) {
+      setDebouncedGlobalQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedGlobalQuery(globalQuery);
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [globalQuery]);
 
   // Light / Dark Mode
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -560,11 +604,22 @@ export default function App() {
   const [pwaUpdate, setPwaUpdate] = useState<PwaUpdateState>(() => getPwaUpdateState());
   const [syncStats, setSyncStats] = useState<SyncSummaryStats>(() => getInitialOrLiveSyncState());
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [settingsBatchModal, setSettingsBatchModal] = useState<{
+    open: boolean;
+    initialScope: 'all' | 'missing_only';
+  }>({ open: false, initialScope: 'missing_only' });
+  const [, setCountrySettingsTick] = useState(0);
   const [undoUi, setUndoUi] = useState<UndoUiState>(() => getUndoUiState());
   const [undoToast, setUndoToast] = useState<string | null>(null);
 
   useEffect(() => subscribePwaUpdateState(setPwaUpdate), []);
   useEffect(() => subscribeUndoState(() => setUndoUi(getUndoUiState())), []);
+  useEffect(() => subscribeCountryMarketSettings(() => setCountrySettingsTick((v) => v + 1)), []);
+  useEffect(() => {
+    const scope = syncStats.userUid || 'local_device';
+    setCountryMarketUserScope(scope);
+    void hydrateCountryMarketSettings(scope);
+  }, [syncStats.userUid]);
   useEffect(() => {
     if (!undoToast) return;
     const t = window.setTimeout(() => setUndoToast(null), 3200);
@@ -609,7 +664,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    flushNavPersistence();
+    const timer = window.setTimeout(() => {
+      flushNavPersistence();
+    }, 280);
+    return () => window.clearTimeout(timer);
   }, [
     flushNavPersistence,
     view,
@@ -721,20 +779,172 @@ export default function App() {
     }
   }, [isDark]);
 
+  const deferredLoadedRef = useRef(false);
+  const deferredPromiseRef = useRef<Promise<void> | null>(null);
+  const viewRef = useRef<AppView>(view);
+  viewRef.current = view;
+  const sheetDrugIdRef = useRef<string | null>(sheetDrugId);
+  sheetDrugIdRef.current = sheetDrugId;
+
+  const inFlightFavoriteIdsRef = useRef<Set<string>>(new Set());
+  const inFlightMarketIdsRef = useRef<Set<string>>(new Set());
+  const refreshGenerationRef = useRef(0);
+
+  const ensureDeferredLoaded = useCallback(async (forceReload = false) => {
+    if (!forceReload && deferredLoadedRef.current) return;
+    if (!forceReload && deferredPromiseRef.current) return deferredPromiseRef.current;
+
+    const promise = loadDeferredSnapshotDetails()
+      .then((details) => {
+        setSnapshot((prev) => ({
+          ...prev,
+          noteAttachments: details.noteAttachments,
+          changeHistory: details.changeHistory,
+          emergencySaleAudits: details.emergencySaleAudits,
+          gpAttachments: details.gpAttachments,
+        }));
+        deferredLoadedRef.current = true;
+      })
+      .catch(() => {
+        // Non-blocking deferred store read
+      })
+      .finally(() => {
+        if (deferredPromiseRef.current === promise) {
+          deferredPromiseRef.current = null;
+        }
+      });
+
+    deferredPromiseRef.current = promise;
+    return promise;
+  }, []);
+
   const refreshData = useCallback(async () => {
+    const gen = ++refreshGenerationRef.current;
     try {
       await seedInitialGeneralPharmacologyIfNeeded().catch(() => false);
       await runEnglishAutoCapMigrationIfNeeded().catch(() => null);
-      const data = await loadFullSnapshot();
-      setSnapshot(data);
+      const data = await loadCoreSnapshot();
+      if (gen !== refreshGenerationRef.current) return;
+
+      deferredLoadedRef.current = false;
+      setSnapshot((prev) => ({
+        ...data,
+        // Keep previously loaded heavy stores visible until background/on-demand refresh completes
+        noteAttachments: data.noteAttachments.length > 0 ? data.noteAttachments : prev.noteAttachments,
+        changeHistory: data.changeHistory.length > 0 ? data.changeHistory : prev.changeHistory,
+        emergencySaleAudits:
+          data.emergencySaleAudits.length > 0 ? data.emergencySaleAudits : prev.emergencySaleAudits,
+        gpAttachments: data.gpAttachments.length > 0 ? data.gpAttachments : prev.gpAttachments,
+      }));
       setLoadError(null);
+
+      const curView = viewRef.current;
+      const needsDeferredNow =
+        curView === 'notes' ||
+        curView === 'general-pharmacology' ||
+        curView === 'history' ||
+        curView === 'drug-detail' ||
+        curView === 'emergency-sales-log' ||
+        Boolean(sheetDrugIdRef.current);
+
+      if (needsDeferredNow) {
+        void ensureDeferredLoaded(true);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذر قراءة قاعدة البيانات المحلية';
       setLoadError(msg);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [ensureDeferredLoaded]);
+
+  const refreshSingleDrug = useCallback(async (drugId: string) => {
+    try {
+      const { drug, alternatives } = await loadSingleDrugById(drugId);
+      if (!drug) {
+        await refreshData();
+        return;
+      }
+      deferredLoadedRef.current = false;
+      setSnapshot((prev) => {
+        const exists = prev.drugs.some((d) => d.id === drugId);
+        const nextDrugs = exists
+          ? prev.drugs.map((d) => (d.id === drugId ? drug : d))
+          : [drug, ...prev.drugs];
+
+        const hasFav = prev.favorites.some((f) => f.drugId === drugId);
+        let nextFavorites = prev.favorites;
+        if (drug.isFavorite && !hasFav) {
+          nextFavorites = [{ drugId, createdAt: new Date().toISOString() }, ...prev.favorites];
+        } else if (!drug.isFavorite && hasFav) {
+          nextFavorites = prev.favorites.filter((f) => f.drugId !== drugId);
+        }
+
+        const hasMarket = prev.marketAvailability.some((m) => m.drugId === drugId);
+        let nextMarket = prev.marketAvailability;
+        if (drug.isMarketAvailable && !hasMarket) {
+          nextMarket = [{ drugId, createdAt: new Date().toISOString() }, ...prev.marketAvailability];
+        } else if (!drug.isMarketAvailable && hasMarket) {
+          nextMarket = prev.marketAvailability.filter((m) => m.drugId !== drugId);
+        }
+
+        return {
+          ...prev,
+          drugs: nextDrugs,
+          alternatives,
+          favorites: nextFavorites,
+          marketAvailability: nextMarket,
+        };
+      });
+      if (
+        viewRef.current === 'drug-detail' ||
+        viewRef.current === 'history' ||
+        Boolean(sheetDrugIdRef.current)
+      ) {
+        void ensureDeferredLoaded(true);
+      }
+    } catch {
+      await refreshData();
+    }
+  }, [ensureDeferredLoaded, refreshData]);
+
+  // Hydrate heavy deferred stores when navigating to secondary detail views or during browser idle
+  useEffect(() => {
+    if (loading) return;
+    const needsDeferred =
+      view === 'notes' ||
+      view === 'general-pharmacology' ||
+      view === 'history' ||
+      view === 'drug-detail' ||
+      view === 'emergency-sales-log' ||
+      Boolean(sheetDrugId);
+
+    if (needsDeferred) {
+      void ensureDeferredLoaded();
+      return;
+    }
+
+    if (deferredLoadedRef.current || typeof window === 'undefined') return;
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(() => void ensureDeferredLoaded(), { timeout: 2000 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(() => void ensureDeferredLoaded(), 900);
+    return () => window.clearTimeout(timer);
+  }, [loading, view, sheetDrugId, ensureDeferredLoaded]);
+
+  // Trim unused blob object URLs gently on view transitions
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const timer = window.setTimeout(() => {
+      clearUnusedBlobObjectUrls();
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [view]);
 
   useEffect(() => {
     void refreshData();
@@ -869,17 +1079,150 @@ export default function App() {
     };
   }, [loading]);
 
+  // Non-blocking scheduled background price check (daily / weekly when enabled and online)
+  const scheduledCheckLockRef = useRef(false);
+  useEffect(() => {
+    if (loading || !isOnline || snapshot.drugs.length === 0 || scheduledCheckLockRef.current) {
+      return;
+    }
+    const cfg = getActiveCountryMarketSettings();
+    if (!isScheduledPriceUpdateDue(cfg)) return;
+
+    let cancelled = false;
+    const runScheduled = async () => {
+      if (cancelled || scheduledCheckLockRef.current) return;
+      const latestCfg = getActiveCountryMarketSettings();
+      if (!isScheduledPriceUpdateDue(latestCfg)) return;
+      scheduledCheckLockRef.current = true;
+      try {
+        const candidates =
+          latestCfg.scheduleTarget === 'missing_only'
+            ? snapshot.drugs.filter((d) => !d.price || !d.price.trim())
+            : snapshot.drugs;
+        const batch = candidates.slice(0, 10);
+        let updatedCount = 0;
+        let pendingCount = 0;
+
+        for (const drug of batch) {
+          if (cancelled || (typeof navigator !== 'undefined' && navigator.onLine === false)) break;
+          try {
+            const [res, prevMeta] = await Promise.all([
+              lookupSfdaPriceByBarcodeOrDrug({
+                countryCode: latestCfg.countryCode,
+                barcode: drug.barcode || '',
+                brandName: drug.brandName,
+                genericName: drug.genericName,
+                strength: drug.strength,
+                dosageForm: drug.dosageForm,
+                packSize: drug.packSize,
+                manufacturer: drug.manufacturer,
+                source: latestCfg.preferredSource,
+              }),
+              getDrugSfdaMeta(drug.id),
+            ]);
+
+            const evaluated = evaluateSafePriceApplication({
+              currentPrice: drug.price,
+              currentCurrency: drug.currency,
+              sfdaResult: res,
+              previousMeta: prevMeta,
+              autoApplyOfficialChange: false,
+            });
+
+            if (evaluated.action === 'auto_fill' && evaluated.candidatePriceStr) {
+              await updateDrugPriceOnly(
+                drug.id,
+                evaluated.candidatePriceStr,
+                res.currency,
+                {
+                  sourceName: res.sourceName,
+                  priceType: evaluated.candidatePriceType,
+                  sourceUrl: res.sourceUrl,
+                  originalPrice: res.originalPrice || undefined,
+                  discountPrice: res.discountPrice || undefined,
+                  approvedAt: new Date().toISOString(),
+                }
+              );
+              await saveDrugSfdaMeta(drug.id, evaluated.nextMeta);
+              updatedCount++;
+            } else {
+              await saveDrugSfdaMeta(drug.id, evaluated.nextMeta);
+              if (evaluated.action === 'confirm_update') pendingCount++;
+            }
+          } catch {
+            // Keep per-drug errors non-fatal during idle check
+          }
+          await new Promise((r) => window.setTimeout(r, 250));
+        }
+
+        await saveCountryMarketSettings({
+          lastScheduledRunAt: new Date().toISOString(),
+          lastScheduledSummaryAr: `فحص ${batch.length} أدوية: حُدِّث ${updatedCount} · بانتظار المراجعة ${pendingCount}`,
+        });
+
+        if (updatedCount > 0 && !cancelled) {
+          await refreshData();
+        }
+      } finally {
+        scheduledCheckLockRef.current = false;
+      }
+    };
+
+    const delayTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      const w = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      };
+      if (typeof w.requestIdleCallback === 'function') {
+        w.requestIdleCallback(() => void runScheduled(), { timeout: 6000 });
+      } else {
+        void runScheduled();
+      }
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(delayTimer);
+    };
+  }, [loading, isOnline, snapshot.drugs, refreshData]);
+
+  const navigateToView = useCallback((targetView: AppView, opts?: { resetContext?: boolean }) => {
+    setMobileMenuOpen(false);
+    setSearchFocused(false);
+    if (opts?.resetContext !== false) {
+      setContextDrugId(null);
+    }
+    startTransition(() => {
+      setView(targetView);
+    });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
   const openDrugDetail = useCallback(
     (drugId: string) => {
       setSheetDrugId(null);
-      setActiveDrugId(drugId);
-      setView('drug-detail');
       setSearchFocused(false);
       setMobileMenuOpen(false);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      void recordDrugView(drugId).then(() => refreshData());
+      startTransition(() => {
+        setActiveDrugId(drugId);
+        setView('drug-detail');
+      });
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+      const nowIso = new Date().toISOString();
+      setSnapshot((prev) => ({
+        ...prev,
+        recentlyViewed: [
+          { drugId, viewedAt: nowIso },
+          ...prev.recentlyViewed.filter((r) => r.drugId !== drugId),
+        ].slice(0, 30),
+      }));
+      void recordDrugView(drugId).catch(() => {});
     },
-    [refreshData]
+    []
   );
 
   const openDrugSheet = useCallback(
@@ -887,12 +1230,20 @@ export default function App() {
       setSheetDrugId(drugId);
       setSearchFocused(false);
       setMobileMenuOpen(false);
-      void recordDrugView(drugId).then(() => refreshData());
+      const nowIso = new Date().toISOString();
+      setSnapshot((prev) => ({
+        ...prev,
+        recentlyViewed: [
+          { drugId, viewedAt: nowIso },
+          ...prev.recentlyViewed.filter((r) => r.drugId !== drugId),
+        ].slice(0, 30),
+      }));
+      void recordDrugView(drugId).catch(() => {});
     },
-    [refreshData]
+    []
   );
 
-  const openDrugForm = (options?: {
+  const openDrugForm = useCallback((options?: {
     drugId?: string | null;
     categoryId?: string | null;
     barcode?: string | null;
@@ -904,17 +1255,21 @@ export default function App() {
     setEditingDrugId(options?.drugId || null);
     setPresetCategoryId(options?.categoryId ?? null);
     setPresetBarcode(options?.barcode ?? null);
-    setView('drug-form');
     setMobileMenuOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+    startTransition(() => {
+      setView('drug-form');
+    });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
 
-  const openSmartEntryModal = (hasManualInput = false, initialBarcode?: string | null) => {
+  const openSmartEntryModal = useCallback((hasManualInput = false, initialBarcode?: string | null) => {
     setSmartEntryHasManualInput(hasManualInput);
     setSmartEntryInitialBarcode(initialBarcode ?? null);
     setSmartEntryOpen(true);
     setMobileMenuOpen(false);
-  };
+  }, []);
 
   const handleCreateDrugFromBarcodeWithPrefill = (
     code: string,
@@ -1168,41 +1523,144 @@ export default function App() {
     });
   };
 
-  const handleToggleFavorite = async (drugId: string) => {
-    await toggleFavorite(drugId);
-    await refreshData();
-  };
+  const handleToggleFavorite = useCallback(async (drugId: string) => {
+    if (inFlightFavoriteIdsRef.current.has(drugId)) return;
+    inFlightFavoriteIdsRef.current.add(drugId);
 
-  const handleToggleMarketAvailability = async (drugId: string) => {
-    await toggleDrugMarketAvailability(drugId);
-    await refreshData();
-  };
+    const applyFavState = (nextFav: boolean) => {
+      const nowIso = new Date().toISOString();
+      setSnapshot((prev) => ({
+        ...prev,
+        drugs: prev.drugs.map((d) => (d.id === drugId ? { ...d, isFavorite: nextFav } : d)),
+        favorites: nextFav
+          ? prev.favorites.some((f) => f.drugId === drugId)
+            ? prev.favorites
+            : [{ drugId, createdAt: nowIso }, ...prev.favorites]
+          : prev.favorites.filter((f) => f.drugId !== drugId),
+      }));
+    };
 
-  const handleBulkSetMarketAvailability = async (drugIds: string[], available: boolean) => {
-    await setDrugsMarketAvailabilityBulk(drugIds, available);
-    await refreshData();
-  };
-
-  const handleToggleCompare = (drugId: string) => {
-    setCompareIds((prev) => {
-      const next = prev.includes(drugId)
-        ? prev.filter((id) => id !== drugId)
-        : [...prev, drugId];
-      void saveSyncedSettings({
-        theme: isDark ? 'dark' : 'light',
-        compareIds: next,
-      });
-      return next;
+    let prevFav = false;
+    setSnapshot((prev) => {
+      const found = prev.drugs.find((d) => d.id === drugId);
+      prevFav = Boolean(found?.isFavorite);
+      const nextFav = !prevFav;
+      const nowIso = new Date().toISOString();
+      return {
+        ...prev,
+        drugs: prev.drugs.map((d) => (d.id === drugId ? { ...d, isFavorite: nextFav } : d)),
+        favorites: nextFav
+          ? prev.favorites.some((f) => f.drugId === drugId)
+            ? prev.favorites
+            : [{ drugId, createdAt: nowIso }, ...prev.favorites]
+          : prev.favorites.filter((f) => f.drugId !== drugId),
+      };
     });
-  };
 
-  const handleClearCompare = () => {
+    try {
+      const actualFav = await toggleFavorite(drugId);
+      applyFavState(actualFav);
+    } catch {
+      applyFavState(prevFav);
+    } finally {
+      inFlightFavoriteIdsRef.current.delete(drugId);
+    }
+  }, []);
+
+  const handleToggleMarketAvailability = useCallback(async (drugId: string) => {
+    if (inFlightMarketIdsRef.current.has(drugId)) return;
+    inFlightMarketIdsRef.current.add(drugId);
+
+    const applyMarketState = (nextAvail: boolean) => {
+      const nowIso = new Date().toISOString();
+      setSnapshot((prev) => ({
+        ...prev,
+        drugs: prev.drugs.map((d) => (d.id === drugId ? { ...d, isMarketAvailable: nextAvail } : d)),
+        marketAvailability: nextAvail
+          ? prev.marketAvailability.some((m) => m.drugId === drugId)
+            ? prev.marketAvailability
+            : [{ drugId, createdAt: nowIso }, ...prev.marketAvailability]
+          : prev.marketAvailability.filter((m) => m.drugId !== drugId),
+      }));
+    };
+
+    let prevAvail = false;
+    setSnapshot((prev) => {
+      const found = prev.drugs.find((d) => d.id === drugId);
+      prevAvail = Boolean(found?.isMarketAvailable);
+      const nextAvail = !prevAvail;
+      const nowIso = new Date().toISOString();
+      return {
+        ...prev,
+        drugs: prev.drugs.map((d) => (d.id === drugId ? { ...d, isMarketAvailable: nextAvail } : d)),
+        marketAvailability: nextAvail
+          ? prev.marketAvailability.some((m) => m.drugId === drugId)
+            ? prev.marketAvailability
+            : [{ drugId, createdAt: nowIso }, ...prev.marketAvailability]
+          : prev.marketAvailability.filter((m) => m.drugId !== drugId),
+      };
+    });
+
+    try {
+      const actualAvail = await toggleDrugMarketAvailability(drugId);
+      applyMarketState(actualAvail);
+    } catch {
+      applyMarketState(prevAvail);
+    } finally {
+      inFlightMarketIdsRef.current.delete(drugId);
+    }
+  }, []);
+
+  const handleBulkSetMarketAvailability = useCallback(
+    async (drugIds: string[], available: boolean) => {
+      if (drugIds.length === 0) return;
+      const idSet = new Set(drugIds);
+      const nowIso = new Date().toISOString();
+      setSnapshot((prev) => {
+        const filteredMarket = prev.marketAvailability.filter((m) => !idSet.has(m.drugId));
+        const addedMarket = available
+          ? drugIds.map((drugId) => ({ drugId, createdAt: nowIso }))
+          : [];
+        return {
+          ...prev,
+          drugs: prev.drugs.map((d) =>
+            idSet.has(d.id) ? { ...d, isMarketAvailable: available } : d
+          ),
+          marketAvailability: [...addedMarket, ...filteredMarket],
+        };
+      });
+      try {
+        await setDrugsMarketAvailabilityBulk(drugIds, available);
+      } catch {
+        await refreshData();
+      }
+    },
+    [refreshData]
+  );
+
+  const handleToggleCompare = useCallback(
+    (drugId: string) => {
+      setCompareIds((prev) => {
+        const next = prev.includes(drugId)
+          ? prev.filter((id) => id !== drugId)
+          : [...prev, drugId];
+        void saveSyncedSettings({
+          theme: isDark ? 'dark' : 'light',
+          compareIds: next,
+        });
+        return next;
+      });
+    },
+    [isDark]
+  );
+
+  const handleClearCompare = useCallback(() => {
     setCompareIds([]);
     void saveSyncedSettings({
       theme: isDark ? 'dark' : 'light',
       compareIds: [],
     });
-  };
+  }, [isDark]);
 
   const handleUndoClick = async () => {
     const res = await performUndo();
@@ -1222,29 +1680,52 @@ export default function App() {
     setUndoToast(`تمت الإعادة: ${res.label}`);
   };
 
-  // Global live search suggestions
-  const searchSuggestions = useMemo(() => {
-    const q = normalizeText(globalQuery);
-    if (!q) return { drugs: [] as DrugFull[], categories: [] as typeof snapshot.categories };
-
-    const matchedDrugs = sortDrugsMarketAvailableFirst(
-      snapshot.drugs.filter((d) => {
+  // Pre-indexed global suggestion entries so typing in header search is O(N) fast literal/lazy check
+  const globalDrugSuggestionIndex = useMemo(
+    () =>
+      snapshot.drugs.map((d) => {
         const catNames = getCategoryPath(d.categoryId, snapshot.categories)
           .map((c) => `${c.nameAr} ${c.nameEn}`)
           .join(' ');
         const ings = d.ingredients.map((i) => i.name).join(' ');
         const extraBarcodes = (d.barcodes || []).map((b) => b.code).join(' ');
         const hay = `${d.brandName} ${d.genericName} ${ings} ${d.manufacturer} ${catNames} ${stripRichTextFormatting(d.indications)} ${d.barcode} ${extraBarcodes}`;
-        return matchesBilingualQuery(hay, globalQuery);
-      })
+        return {
+          drug: d,
+          prepared: prepareBilingualSearchEntry(hay),
+        };
+      }),
+    [snapshot.drugs, snapshot.categories]
+  );
+
+  const globalCategorySuggestionIndex = useMemo(
+    () =>
+      snapshot.categories.map((c) => ({
+        cat: c,
+        prepared: prepareBilingualSearchEntry(`${c.nameAr} ${c.nameEn}`),
+      })),
+    [snapshot.categories]
+  );
+
+  // Global live search suggestions (debounced)
+  const searchSuggestions = useMemo(() => {
+    const q = normalizeText(debouncedGlobalQuery);
+    if (!q) return { drugs: [] as DrugFull[], categories: [] as typeof snapshot.categories };
+
+    const preparedQuery = prepareBilingualQuery(debouncedGlobalQuery);
+    const matchedDrugs = sortDrugsMarketAvailableFirst(
+      globalDrugSuggestionIndex
+        .filter((entry) => matchesPreparedBilingualQuery(entry.prepared, preparedQuery))
+        .map((entry) => entry.drug)
     ).slice(0, 6);
 
-    const matchedCats = snapshot.categories
-      .filter((c) => matchesBilingualQuery(`${c.nameAr} ${c.nameEn}`, globalQuery))
+    const matchedCats = globalCategorySuggestionIndex
+      .filter((entry) => matchesPreparedBilingualQuery(entry.prepared, preparedQuery))
+      .map((entry) => entry.cat)
       .slice(0, 4);
 
     return { drugs: matchedDrugs, categories: matchedCats };
-  }, [globalQuery, snapshot.drugs, snapshot.categories]);
+  }, [debouncedGlobalQuery, globalDrugSuggestionIndex, globalCategorySuggestionIndex]);
 
   const activeDrug = useMemo(
     () => snapshot.drugs.find((d) => d.id === activeDrugId) || null,
@@ -1287,107 +1768,199 @@ export default function App() {
     [snapshot.emergencySaleItems, activeEmergencySaleIds]
   );
 
-  const navItems: Array<{
-    id: AppView;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-  }> = [
-    { id: 'home', label: 'الرئيسية', icon: <Home className="w-4 h-4" /> },
-    {
-      id: 'general-pharmacology',
-      label: 'المقدمة (General Pharmacology)',
-      icon: <GraduationCap className="w-4 h-4" />,
-      badge: snapshot.gpTopics.length || undefined,
+  const activeBatchesCount = useMemo(
+    () => snapshot.batches.filter((b) => b.status === 'active').length,
+    [snapshot.batches]
+  );
+
+  const navItems = useMemo<
+    Array<{
+      id: AppView;
+      label: string;
+      icon: React.ReactNode;
+      badge?: number;
+    }>
+  >(
+    () => [
+      { id: 'home', label: 'الرئيسية', icon: <Home className="w-4 h-4" /> },
+      {
+        id: 'general-pharmacology',
+        label: 'المقدمة (General Pharmacology)',
+        icon: <GraduationCap className="w-4 h-4" />,
+        badge: snapshot.gpTopics.length || undefined,
+      },
+      {
+        id: 'categories',
+        label: 'التصنيفات الدوائية',
+        icon: <FolderTree className="w-4 h-4" />,
+        badge: snapshot.categories.length || undefined,
+      },
+      {
+        id: 'drugs',
+        label: 'الأدوية والبحث',
+        icon: <Pill className="w-4 h-4" />,
+        badge: snapshot.drugs.length || undefined,
+      },
+      {
+        id: 'interactions',
+        label: 'فاحص التداخلات',
+        icon: <ShieldAlert className="w-4 h-4" />,
+        badge: snapshot.interactionRules.length || undefined,
+      },
+      {
+        id: 'alternatives',
+        label: 'البدائل',
+        icon: <Repeat className="w-4 h-4" />,
+        badge: snapshot.alternatives.length || undefined,
+      },
+      {
+        id: 'compare',
+        label: 'مقارنة الأدوية',
+        icon: <GitCompareArrows className="w-4 h-4" />,
+        badge: compareIds.length || undefined,
+      },
+      {
+        id: 'expiry',
+        label: 'الصلاحيات والتشغيلات',
+        icon: <CalendarClock className="w-4 h-4" />,
+        badge: activeBatchesCount || undefined,
+      },
+      { id: 'dashboard', label: 'لوحة الإحصائيات', icon: <BarChart3 className="w-4 h-4" /> },
+      {
+        id: 'notes',
+        label: 'دفتر الملاحظات',
+        icon: <NotebookPen className="w-4 h-4" />,
+        badge: snapshot.notes.length || undefined,
+      },
+      {
+        id: 'favorites',
+        label: 'المفضلة',
+        icon: <Heart className="w-4 h-4" />,
+        badge: snapshot.favorites.length || undefined,
+      },
+      {
+        id: 'history',
+        label: 'سجل التعديلات',
+        icon: <History className="w-4 h-4" />,
+      },
+      {
+        id: 'references',
+        label: 'المراجع الطبية',
+        icon: <BookOpen className="w-4 h-4" />,
+        badge: snapshot.references.length || undefined,
+      },
+      {
+        id: 'emergency-pos',
+        label: 'تسجيل المبيعات وقت الطوارئ',
+        icon: <BarcodeCartIcon className="w-4 h-4" />,
+        badge: emergencyTodayCount || undefined,
+      },
+      {
+        id: 'emergency-sales-log',
+        label: 'سجل مبيعات وقت الطوارئ',
+        icon: <ClipboardList className="w-4 h-4" />,
+        badge: emergencyPendingCount || undefined,
+      },
+      {
+        id: 'backup',
+        label: 'النسخ الاحتياطي',
+        icon: <DatabaseBackup className="w-4 h-4" />,
+      },
+      {
+        id: 'settings',
+        label: 'الإعدادات والسوق الدوائي',
+        icon: <Settings className="w-4 h-4" />,
+      },
+    ],
+    [
+      snapshot.gpTopics.length,
+      snapshot.categories.length,
+      snapshot.drugs.length,
+      snapshot.interactionRules.length,
+      snapshot.alternatives.length,
+      compareIds.length,
+      activeBatchesCount,
+      snapshot.notes.length,
+      snapshot.favorites.length,
+      snapshot.references.length,
+      emergencyTodayCount,
+      emergencyPendingCount,
+    ]
+  );
+
+  // Stabilized view callbacks so React.memo views skip redundant re-renders
+  const handleAddRootCategory = useCallback(
+    () => setCategoryModal({ mode: 'create', parentId: null, levelMode: 'main' }),
+    []
+  );
+  const handleOpenDrugFormRoot = useCallback(() => openDrugForm(), [openDrugForm]);
+  const handleOpenSmartEntryRoot = useCallback(() => openSmartEntryModal(false), [openSmartEntryModal]);
+  const handleOpenScannerRoot = useCallback(() => setScannerOpen(true), []);
+  const handleOpenBackupView = useCallback(() => navigateToView('backup'), [navigateToView]);
+  const handleOpenCategoriesView = useCallback(
+    (catId?: string) => {
+      setSelectedCategoryId(catId || null);
+      navigateToView('categories');
     },
-    {
-      id: 'categories',
-      label: 'التصنيفات الدوائية',
-      icon: <FolderTree className="w-4 h-4" />,
-      badge: snapshot.categories.length || undefined,
+    [navigateToView]
+  );
+  const handleOpenDrugsSearchView = useCallback(
+    (q?: string) => {
+      setFilters({ ...DEFAULT_FILTERS, query: q || '' });
+      navigateToView('drugs');
     },
-    {
-      id: 'drugs',
-      label: 'الأدوية والبحث',
-      icon: <Pill className="w-4 h-4" />,
-      badge: snapshot.drugs.length || undefined,
+    [navigateToView]
+  );
+  const handleOpenFavoritesView = useCallback(() => navigateToView('favorites'), [navigateToView]);
+  const handleOpenDashboardView = useCallback(() => navigateToView('dashboard'), [navigateToView]);
+  const handleOpenAlternativesView = useCallback(() => navigateToView('alternatives'), [navigateToView]);
+  const handleOpenInteractionsView = useCallback(() => navigateToView('interactions'), [navigateToView]);
+  const handleOpenExpiryView = useCallback(() => navigateToView('expiry'), [navigateToView]);
+  const handleOpenReferencesView = useCallback(() => navigateToView('references'), [navigateToView]);
+  const handleOpenEmergencyPosView = useCallback(() => navigateToView('emergency-pos'), [navigateToView]);
+  const handleOpenEmergencySalesLogView = useCallback(
+    () => navigateToView('emergency-sales-log'),
+    [navigateToView]
+  );
+  const handleResetFilters = useCallback(() => setFilters(DEFAULT_FILTERS), []);
+  const handleBrowseDrugsView = useCallback(() => navigateToView('drugs'), [navigateToView]);
+  const handleCreateCategoryInTree = useCallback(
+    (parentId: string | null, levelMode?: CategoryLevelMode) =>
+      setCategoryModal({ mode: 'create', parentId, levelMode }),
+    []
+  );
+  const handleEditCategory = useCallback(
+    (category: Category) => setCategoryModal({ mode: 'edit', category }),
+    []
+  );
+  const handleMoveCategory = useCallback(
+    (category: Category) => setCategoryModal({ mode: 'move', category }),
+    []
+  );
+  const handleDeleteCategory = useCallback(
+    (category: Category) => setCategoryModal({ mode: 'delete', category }),
+    []
+  );
+  const handleReorderCategory = useCallback(
+    async (categoryId: string, direction: 'up' | 'down') => {
+      const changed = await reorderCategorySibling(categoryId, direction);
+      if (changed) {
+        await refreshData();
+      }
     },
-    {
-      id: 'interactions',
-      label: 'فاحص التداخلات',
-      icon: <ShieldAlert className="w-4 h-4" />,
-      badge: snapshot.interactionRules.length || undefined,
-    },
-    {
-      id: 'alternatives',
-      label: 'البدائل',
-      icon: <Repeat className="w-4 h-4" />,
-      badge: snapshot.alternatives.length || undefined,
-    },
-    {
-      id: 'compare',
-      label: 'مقارنة الأدوية',
-      icon: <GitCompareArrows className="w-4 h-4" />,
-      badge: compareIds.length || undefined,
-    },
-    {
-      id: 'expiry',
-      label: 'الصلاحيات والتشغيلات',
-      icon: <CalendarClock className="w-4 h-4" />,
-      badge: snapshot.batches.filter((b) => b.status === 'active').length || undefined,
-    },
-    { id: 'dashboard', label: 'لوحة الإحصائيات', icon: <BarChart3 className="w-4 h-4" /> },
-    {
-      id: 'notes',
-      label: 'دفتر الملاحظات',
-      icon: <NotebookPen className="w-4 h-4" />,
-      badge: snapshot.notes.length || undefined,
-    },
-    {
-      id: 'favorites',
-      label: 'المفضلة',
-      icon: <Heart className="w-4 h-4" />,
-      badge: snapshot.favorites.length || undefined,
-    },
-    {
-      id: 'history',
-      label: 'سجل التعديلات',
-      icon: <History className="w-4 h-4" />,
-    },
-    {
-      id: 'references',
-      label: 'المراجع الطبية',
-      icon: <BookOpen className="w-4 h-4" />,
-      badge: snapshot.references.length || undefined,
-    },
-    {
-      id: 'emergency-pos',
-      label: 'تسجيل المبيعات وقت الطوارئ',
-      icon: <BarcodeCartIcon className="w-4 h-4" />,
-      badge: emergencyTodayCount || undefined,
-    },
-    {
-      id: 'emergency-sales-log',
-      label: 'سجل مبيعات وقت الطوارئ',
-      icon: <ClipboardList className="w-4 h-4" />,
-      badge: emergencyPendingCount || undefined,
-    },
-    {
-      id: 'backup',
-      label: 'النسخ الاحتياطي',
-      icon: <DatabaseBackup className="w-4 h-4" />,
-    },
-  ];
+    [refreshData]
+  );
+  const handleAddDrugInCategory = useCallback(
+    (catId: string | null) => openDrugForm({ categoryId: catId }),
+    [openDrugForm]
+  );
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
       <div className="px-5 py-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
         <button
           type="button"
-          onClick={() => {
-            setView('home');
-            setMobileMenuOpen(false);
-          }}
+          onClick={() => navigateToView('home')}
           className="text-right focus:outline-none"
         >
           <BrandLogo />
@@ -1411,12 +1984,7 @@ export default function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => {
-                setContextDrugId(null);
-                setView(item.id);
-                setMobileMenuOpen(false);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
+              onClick={() => navigateToView(item.id)}
               className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
                 isActive
                   ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold'
@@ -1526,8 +2094,7 @@ export default function App() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   setFilters({ ...DEFAULT_FILTERS, query: globalQuery });
-                  setSearchFocused(false);
-                  setView('drugs');
+                  navigateToView('drugs');
                 }}
                 className="relative flex items-center"
               >
@@ -1692,8 +2259,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setFilters({ ...DEFAULT_FILTERS, query: globalQuery });
-                        setSearchFocused(false);
-                        setView('drugs');
+                        navigateToView('drugs');
                       }}
                       className="w-full py-2 text-center text-xs font-semibold text-sky-700 dark:text-sky-400 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-100 dark:border-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/30"
                     >
@@ -1889,55 +2455,26 @@ export default function App() {
                   drugs={snapshot.drugs}
                   recentlyViewed={snapshot.recentlyViewed}
                   compareIds={compareIds}
-                  onAddCategory={() =>
-                    setCategoryModal({ mode: 'create', parentId: null, levelMode: 'main' })
-                  }
-                  onAddDrug={() => openDrugForm()}
-                  onOpenSmartEntry={() => openSmartEntryModal(false)}
-                  onOpenScanner={() => setScannerOpen(true)}
-                  onOpenBackup={() => setView('backup')}
-                  onOpenCategories={(catId) => {
-                    setSelectedCategoryId(catId || null);
-                    setView('categories');
-                  }}
-                  onOpenDrugsSearch={(q) => {
-                    setFilters({ ...DEFAULT_FILTERS, query: q || '' });
-                    setView('drugs');
-                  }}
+                  onAddCategory={handleAddRootCategory}
+                  onAddDrug={handleOpenDrugFormRoot}
+                  onOpenSmartEntry={handleOpenSmartEntryRoot}
+                  onOpenScanner={handleOpenScannerRoot}
+                  onOpenBackup={handleOpenBackupView}
+                  onOpenCategories={handleOpenCategoriesView}
+                  onOpenDrugsSearch={handleOpenDrugsSearchView}
                   onOpenDrugDetail={openDrugDetail}
                   onOpenFullSheet={openDrugSheet}
-                  onOpenFavorites={() => setView('favorites')}
-                  onOpenDashboard={() => setView('dashboard')}
-                  onOpenAlternatives={() => {
-                    setContextDrugId(null);
-                    setView('alternatives');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  onOpenInteractions={() => {
-                    setContextDrugId(null);
-                    setView('interactions');
-                  }}
-                  onOpenExpiry={() => {
-                    setContextDrugId(null);
-                    setView('expiry');
-                  }}
-                  onOpenReferences={() => {
-                    setContextDrugId(null);
-                    setView('references');
-                  }}
+                  onOpenFavorites={handleOpenFavoritesView}
+                  onOpenDashboard={handleOpenDashboardView}
+                  onOpenAlternatives={handleOpenAlternativesView}
+                  onOpenInteractions={handleOpenInteractionsView}
+                  onOpenExpiry={handleOpenExpiryView}
+                  onOpenReferences={handleOpenReferencesView}
                   onToggleFavorite={handleToggleFavorite}
                   onToggleCompare={handleToggleCompare}
                   onToggleMarketAvailable={handleToggleMarketAvailability}
-                  onOpenEmergencyPos={() => {
-                    setContextDrugId(null);
-                    setView('emergency-pos');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  onOpenEmergencySalesLog={() => {
-                    setContextDrugId(null);
-                    setView('emergency-sales-log');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
+                  onOpenEmergencyPos={handleOpenEmergencyPosView}
+                  onOpenEmergencySalesLog={handleOpenEmergencySalesLogView}
                   emergencyTodayCount={emergencyTodayCount}
                   emergencyPendingCount={emergencyPendingCount}
                 />
@@ -1962,11 +2499,7 @@ export default function App() {
                   references={snapshot.references}
                   interactionRules={snapshot.interactionRules}
                   notes={snapshot.notes}
-                  onNavigate={(targetView) => {
-                    setContextDrugId(null);
-                    setView(targetView);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
+                  onNavigate={(targetView) => navigateToView(targetView)}
                   onOpenDrug={openDrugDetail}
                   onOpenFullSheet={openDrugSheet}
                   onEditDrug={(id) => openDrugForm({ drugId: id })}
@@ -1985,19 +2518,12 @@ export default function App() {
                   selectedCategoryId={selectedCategoryId}
                   compareIds={compareIds}
                   onSelectCategory={setSelectedCategoryId}
-                  onCreateCategory={(parentId, levelMode) =>
-                    setCategoryModal({ mode: 'create', parentId, levelMode })
-                  }
-                  onEditCategory={(category) => setCategoryModal({ mode: 'edit', category })}
-                  onMoveCategory={(category) => setCategoryModal({ mode: 'move', category })}
-                  onDeleteCategory={(category) => setCategoryModal({ mode: 'delete', category })}
-                  onReorderCategory={async (categoryId, direction) => {
-                    const changed = await reorderCategorySibling(categoryId, direction);
-                    if (changed) {
-                      await refreshData();
-                    }
-                  }}
-                  onAddDrugInCategory={(catId) => openDrugForm({ categoryId: catId })}
+                  onCreateCategory={handleCreateCategoryInTree}
+                  onEditCategory={handleEditCategory}
+                  onMoveCategory={handleMoveCategory}
+                  onDeleteCategory={handleDeleteCategory}
+                  onReorderCategory={handleReorderCategory}
+                  onAddDrugInCategory={handleAddDrugInCategory}
                   onOpenDrug={openDrugDetail}
                   onOpenFullSheet={openDrugSheet}
                   onToggleFavorite={handleToggleFavorite}
@@ -2014,9 +2540,9 @@ export default function App() {
                   filters={filters}
                   compareIds={compareIds}
                   onChangeFilters={setFilters}
-                  onResetFilters={() => setFilters(DEFAULT_FILTERS)}
-                  onAddDrug={() => openDrugForm()}
-                  onOpenSmartEntry={() => openSmartEntryModal(false)}
+                  onResetFilters={handleResetFilters}
+                  onAddDrug={handleOpenDrugFormRoot}
+                  onOpenSmartEntry={handleOpenSmartEntryRoot}
                   onOpenDrug={openDrugDetail}
                   onOpenFullSheet={openDrugSheet}
                   onToggleFavorite={handleToggleFavorite}
@@ -2060,8 +2586,8 @@ export default function App() {
                   onSaved={async (savedId) => {
                     setPendingSmartDraft(null);
                     setPendingFallbackImages(null);
-                    await refreshData();
-                    await openDrugDetail(savedId);
+                    await refreshSingleDrug(savedId);
+                    openDrugDetail(savedId);
                   }}
                   onOpenExistingDrug={openDrugDetail}
                   onCancel={() => {
@@ -2161,7 +2687,7 @@ export default function App() {
                   onToggleFavorite={handleToggleFavorite}
                   onToggleCompare={handleToggleCompare}
                   onToggleMarketAvailable={handleToggleMarketAvailability}
-                  onBrowseDrugs={() => setView('drugs')}
+                  onBrowseDrugs={handleBrowseDrugsView}
                 />
               )}
 
@@ -2200,6 +2726,21 @@ export default function App() {
                   categories={snapshot.categories}
                   drugs={snapshot.drugs}
                   onDataChanged={refreshData}
+                />
+              )}
+
+              {view === 'settings' && (
+                <SettingsView
+                  userLabel={syncStats.userEmail || 'المستخدم المحلي على هذا الجهاز'}
+                  userUid={syncStats.userUid}
+                  drugsCount={snapshot.drugs.length}
+                  missingPriceCount={
+                    snapshot.drugs.filter((d) => !d.price || !d.price.trim()).length
+                  }
+                  onOpenBatchPriceUpdate={(initialScope) =>
+                    setSettingsBatchModal({ open: true, initialScope })
+                  }
+                  onOpenDrugsSearch={handleBrowseDrugsView}
                 />
               )}
 
@@ -2302,6 +2843,28 @@ export default function App() {
               open={syncModalOpen}
               stats={syncStats}
               onClose={() => setSyncModalOpen(false)}
+            />
+          </Suspense>
+        </LazyModalBoundary>
+      )}
+
+      {settingsBatchModal.open && (
+        <LazyModalBoundary
+          onClose={() => setSettingsBatchModal((s) => ({ ...s, open: false }))}
+        >
+          <Suspense
+            fallback={
+              <ModalLoadingFallback
+                onClose={() => setSettingsBatchModal((s) => ({ ...s, open: false }))}
+              />
+            }
+          >
+            <BatchSfdaPriceModal
+              open={settingsBatchModal.open}
+              drugs={snapshot.drugs}
+              initialScope={settingsBatchModal.initialScope}
+              onClose={() => setSettingsBatchModal((s) => ({ ...s, open: false }))}
+              onDataChanged={refreshData}
             />
           </Suspense>
         </LazyModalBoundary>

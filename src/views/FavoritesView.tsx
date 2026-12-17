@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Heart, Plus } from 'lucide-react';
 import type { Category, DrugFull } from '../types/pharmacology';
 import { DrugCard } from '../components/DrugCard';
@@ -16,7 +16,9 @@ interface FavoritesViewProps {
   onBrowseDrugs: () => void;
 }
 
-export const FavoritesView: React.FC<FavoritesViewProps> = ({
+const FAVORITES_PAGE_SIZE = 40;
+
+const FavoritesViewInner: React.FC<FavoritesViewProps> = ({
   drugs,
   categories,
   compareIds,
@@ -27,10 +29,18 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
   onToggleMarketAvailable,
   onBrowseDrugs,
 }) => {
+  const [visibleLimit, setVisibleLimit] = useState(FAVORITES_PAGE_SIZE);
+  const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
   const favorites = useMemo(
     () => sortDrugsMarketAvailableFirst(drugs.filter((d) => d.isFavorite)),
     [drugs]
   );
+
+  const visibleFavorites = useMemo(
+    () => (favorites.length > visibleLimit ? favorites.slice(0, visibleLimit) : favorites),
+    [favorites, visibleLimit]
+  );
+  const remainingCount = Math.max(0, favorites.length - visibleFavorites.length);
 
   return (
     <div className="space-y-6">
@@ -64,22 +74,37 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {favorites.map((drug) => (
-            <DrugCard
-              key={drug.id}
-              drug={drug}
-              categories={categories}
-              isCompared={compareIds.includes(drug.id)}
-              onOpen={onOpenDrug}
-              onOpenFullSheet={onOpenFullSheet}
-              onToggleFavorite={onToggleFavorite}
-              onToggleCompare={onToggleCompare}
-              onToggleMarketAvailable={onToggleMarketAvailable}
-            />
-          ))}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {visibleFavorites.map((drug) => (
+              <DrugCard
+                key={drug.id}
+                drug={drug}
+                categories={categories}
+                isCompared={compareIdSet.has(drug.id)}
+                onOpen={onOpenDrug}
+                onOpenFullSheet={onOpenFullSheet}
+                onToggleFavorite={onToggleFavorite}
+                onToggleCompare={onToggleCompare}
+                onToggleMarketAvailable={onToggleMarketAvailable}
+              />
+            ))}
+          </div>
+          {remainingCount > 0 && (
+            <div className="flex justify-center py-2">
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => prev + FAVORITES_PAGE_SIZE)}
+                className="px-4 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-xs font-semibold tabular-nums"
+              >
+                عرض المزيد ({remainingCount} متبقي)
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 };
+
+export const FavoritesView = React.memo(FavoritesViewInner);

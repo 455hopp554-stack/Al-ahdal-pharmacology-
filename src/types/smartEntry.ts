@@ -1,3 +1,4 @@
+import type { CountryPriceSourceId } from '../../shared/countryMarkets';
 import type {
   DrugInteraction,
   ImageCategory,
@@ -211,20 +212,15 @@ export type PriceLookupStatus =
   | 'not_found'
   | 'error';
 
-export type PriceSearchSourceId =
-  | 'sfda'
-  | 'nahdi'
-  | 'aldawaa'
-  | 'lemon'
-  | 'united'
-  | 'google'
-  | 'all';
+export type PriceSearchSourceId = CountryPriceSourceId;
 
 export interface PriceSourceOption {
   id: PriceSearchSourceId;
   label: string;
   shortLabel: string;
   description: string;
+  isOfficial?: boolean;
+  verifiedDirect?: boolean;
 }
 
 export const PRICE_SOURCE_DROPDOWN_OPTIONS: PriceSourceOption[] = [
@@ -274,18 +270,23 @@ export const PRICE_SOURCE_DROPDOWN_OPTIONS: PriceSourceOption[] = [
 
 export interface PharmacyPriceRef {
   sourceId?: PriceSearchSourceId;
+  countryCode?: string;
   pharmacyName: string;
   price: string;
   originalPrice?: string;
   discountPrice?: string;
   hasDiscount?: boolean;
   currency: string;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
+  unitPrice?: string;
+  packTotalPrice?: string;
   url: string;
   priceType?: 'official' | 'published_retail' | 'distributor';
   matchedBrandName?: string;
   matchedStrength?: string;
   matchedDosageForm?: string;
   matchedPackSize?: string;
+  matchedManufacturer?: string;
   updatedAt?: string;
   fetchedAt?: string;
 }
@@ -313,9 +314,12 @@ export interface MatchedPriceSpecs {
 export interface PriceHistoryRecord {
   id: string;
   previousPrice: string;
+  previousCurrency?: string;
   newPrice: string;
   originalPrice?: string;
   currency: string;
+  countryCode?: string;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
   priceType: PriceSourceKind;
   sourceName: string;
   sourceUrl: string;
@@ -325,11 +329,15 @@ export interface PriceHistoryRecord {
 }
 
 export interface DrugOfficialPriceMeta {
+  countryCode?: string;
   officialPrice: string | null;
   recommendedPrice?: string | null;
   originalPrice?: string | null;
   discountPrice?: string | null;
   hasDiscount?: boolean;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
+  unitPrice?: string | null;
+  packTotalPrice?: string | null;
   selectedSource?: PriceSearchSourceId;
   priceType?: PriceSourceKind;
   currency: string;
@@ -350,6 +358,9 @@ export interface DrugOfficialPriceMeta {
   pendingOfficialPrice?: string | null;
   pendingOriginalPrice?: string | null;
   pendingDiscountPrice?: string | null;
+  pendingCurrency?: string | null;
+  pendingCountryCode?: string | null;
+  pendingPriceUnitMode?: 'pack' | 'unit' | 'unknown';
   pendingPriceType?: PriceSourceKind;
   pendingSourceName?: string;
   pendingSourceUrl?: string;
@@ -358,6 +369,7 @@ export interface DrugOfficialPriceMeta {
 }
 
 export interface SfdaPriceLookupResult {
+  countryCode?: string;
   status: PriceLookupStatus;
   priceType: PriceSourceKind;
   selectedSource?: PriceSearchSourceId;
@@ -367,6 +379,9 @@ export interface SfdaPriceLookupResult {
   originalPrice?: string | null;
   discountPrice?: string | null;
   hasDiscount?: boolean;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
+  unitPrice?: string | null;
+  packTotalPrice?: string | null;
   currency: string;
   message: string;
   failureReason?: string;

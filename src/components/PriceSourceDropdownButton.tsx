@@ -1,14 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Loader2, RefreshCw } from 'lucide-react';
 import {
-  PRICE_SOURCE_DROPDOWN_OPTIONS,
-  type PriceSearchSourceId,
-} from '../types/smartEntry';
+  getCountryMarketByCode,
+  getPriceSourcesForCountry,
+  normalizeCountryCode,
+} from '../../shared/countryMarkets';
+import type { PriceSearchSourceId } from '../types/smartEntry';
+import {
+  getActiveCountryMarketSettings,
+  subscribeCountryMarketSettings,
+} from '../utils/countryMarketSettings';
 
 interface PriceSourceDropdownButtonProps {
   loading: boolean;
   selectedSource: PriceSearchSourceId;
   onSelectSource: (source: PriceSearchSourceId) => void;
+  countryCode?: string;
   compact?: boolean;
 }
 
@@ -16,10 +23,26 @@ export const PriceSourceDropdownButton: React.FC<PriceSourceDropdownButtonProps>
   loading,
   selectedSource,
   onSelectSource,
+  countryCode,
   compact = false,
 }) => {
   const [open, setOpen] = useState(false);
+  const [, setTick] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => subscribeCountryMarketSettings(() => setTick((v) => v + 1)), []);
+
+  const effectiveCountryCode = normalizeCountryCode(
+    countryCode || getActiveCountryMarketSettings().countryCode
+  );
+  const activeCountry = useMemo(
+    () => getCountryMarketByCode(effectiveCountryCode),
+    [effectiveCountryCode]
+  );
+  const sourceOptions = useMemo(
+    () => getPriceSourcesForCountry(effectiveCountryCode),
+    [effectiveCountryCode]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -56,19 +79,22 @@ export const PriceSourceDropdownButton: React.FC<PriceSourceDropdownButtonProps>
         ) : (
           <RefreshCw className="w-3 h-3 shrink-0" />
         )}
-        <span>{loading ? 'جاري البحث...' : 'تحديث الأسعار'}</span>
+        <span>{loading ? 'جاري البحث...' : `تحديث الأسعار (${activeCountry.flag} ${activeCountry.currency})`}</span>
         <ChevronDown className="w-3 h-3 opacity-80 shrink-0" />
       </button>
 
       {open && !loading && (
         <div
           role="menu"
-          className="absolute left-0 sm:right-0 sm:left-auto z-40 mt-1.5 w-72 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 text-right"
+          className="absolute left-0 sm:right-0 sm:left-auto z-40 mt-1.5 w-80 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 text-right"
         >
-          <div className="px-3 py-1.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
-            اختر مصدر البحث عن السعر (يتطلب اعتمادك قبل الحفظ)
+          <div className="px-3 py-1.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <span>
+              مصادر {activeCountry.flag} {activeCountry.nameAr} ({activeCountry.currency})
+            </span>
+            <span className="text-[9px] text-slate-400">للمعاينة قبل الحفظ</span>
           </div>
-          {PRICE_SOURCE_DROPDOWN_OPTIONS.map((opt, idx) => {
+          {sourceOptions.map((opt, idx) => {
             const isSelected = selectedSource === opt.id;
             const isAll = opt.id === 'all';
             return (

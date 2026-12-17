@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BadgeCheck,
   CheckSquare,
@@ -28,7 +28,7 @@ interface DrugCardProps {
   onToggleBulkSelect?: (drugId: string) => void;
 }
 
-export const DrugCard: React.FC<DrugCardProps> = ({
+const DrugCardInner: React.FC<DrugCardProps> = ({
   drug,
   categories,
   isCompared,
@@ -41,20 +41,27 @@ export const DrugCard: React.FC<DrugCardProps> = ({
   isBulkSelected = false,
   onToggleBulkSelect,
 }) => {
-  const images = Array.isArray(drug.images) ? drug.images : [];
-  const ingredients = Array.isArray(drug.ingredients) ? drug.ingredients : [];
-
-  const validImages = images.filter((img) => Boolean(img?.blob));
-  const primaryImageIndex = Math.max(
-    0,
-    validImages.findIndex((img) => img.isPrimary)
+  const images = useMemo(() => (Array.isArray(drug.images) ? drug.images : []), [drug.images]);
+  const ingredients = useMemo(
+    () => (Array.isArray(drug.ingredients) ? drug.ingredients : []),
+    [drug.ingredients]
   );
+
+  const validImages = useMemo(() => images.filter((img) => Boolean(img?.blob)), [images]);
+  const primaryImageIndex = useMemo(() => {
+    const idx = validImages.findIndex((img) => img.isPrimary);
+    return idx >= 0 ? idx : 0;
+  }, [validImages]);
   const primaryImage = validImages[primaryImageIndex] || validImages[0] || null;
 
   const [imageBroken, setImageBroken] = useState(false);
   useEffect(() => {
     setImageBroken(false);
   }, [primaryImage?.id]);
+
+  const handleImageError = useCallback(() => {
+    setImageBroken(true);
+  }, []);
 
   const rawGeneric = drug.genericName?.trim() || '';
   const rawBrand = drug.brandName?.trim() || '';
@@ -284,7 +291,7 @@ export const DrugCard: React.FC<DrugCardProps> = ({
                 alt={scientificTitle}
                 lazy
                 hideFallback
-                onImageError={() => setImageBroken(true)}
+                onImageError={handleImageError}
                 className="w-full h-full object-contain rounded-lg transition-transform duration-200 group-hover:scale-[1.03]"
               />
               {validImages.length > 1 && (
@@ -377,3 +384,5 @@ export const DrugCard: React.FC<DrugCardProps> = ({
     </article>
   );
 };
+
+export const DrugCard = React.memo(DrugCardInner);

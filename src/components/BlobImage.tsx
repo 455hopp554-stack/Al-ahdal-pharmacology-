@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pill } from 'lucide-react';
+import {
+  acquireBlobObjectUrl,
+  observeLazyElement,
+  releaseBlobObjectUrl,
+} from '../utils/blobUrlCache';
 
 interface BlobImageProps {
   blob?: Blob | null;
@@ -12,7 +17,7 @@ interface BlobImageProps {
   onImageError?: () => void;
 }
 
-export const BlobImage: React.FC<BlobImageProps> = ({
+const BlobImageInner: React.FC<BlobImageProps> = ({
   blob,
   previewUrl,
   alt,
@@ -27,28 +32,19 @@ export const BlobImage: React.FC<BlobImageProps> = ({
   const [url, setUrl] = useState<string | null>(previewUrl || null);
   const [failed, setFailed] = useState(false);
   const [triedDataUrlFallback, setTriedDataUrlFallback] = useState(false);
+  const onImageErrorRef = useRef(onImageError);
+  onImageErrorRef.current = onImageError;
 
   useEffect(() => {
     if (!lazy || inView) return;
     const node = containerRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') {
+    if (!node) {
       setInView(true);
       return;
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setInView(true);
-            observer.disconnect();
-            break;
-          }
-        }
-      },
-      { rootMargin: '220px 0px' }
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
+    return observeLazyElement(node, () => {
+      setInView(true);
+    });
   }, [lazy, inView]);
 
   useEffect(() => {
@@ -63,11 +59,11 @@ export const BlobImage: React.FC<BlobImageProps> = ({
       setFailed(false);
       return;
     }
-    const objectUrl = URL.createObjectURL(blob);
+    const objectUrl = acquireBlobObjectUrl(blob);
     setUrl(objectUrl);
     setFailed(false);
     return () => {
-      URL.revokeObjectURL(objectUrl);
+      releaseBlobObjectUrl(blob);
     };
   }, [blob, previewUrl, inView]);
 
@@ -81,18 +77,18 @@ export const BlobImage: React.FC<BlobImageProps> = ({
           setFailed(false);
         } else {
           setFailed(true);
-          onImageError?.();
+          onImageErrorRef.current?.();
         }
       };
       reader.onerror = () => {
         setFailed(true);
-        onImageError?.();
+        onImageErrorRef.current?.();
       };
       reader.readAsDataURL(blob);
       return;
     }
     setFailed(true);
-    onImageError?.();
+    onImageErrorRef.current?.();
   };
 
   if (lazy && !inView && blob) {
@@ -136,3 +132,5 @@ export const BlobImage: React.FC<BlobImageProps> = ({
     />
   );
 };
+
+export const BlobImage = React.memo(BlobImageInner);

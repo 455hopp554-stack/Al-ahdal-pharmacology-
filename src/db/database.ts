@@ -258,9 +258,19 @@ export function normalizeText(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+const CAP_CACHE = new Map<string, string>();
+const MAX_CAP_CACHE_SIZE = 4000;
+
 export function capitalizeFirstLetter(value: string): string {
   if (!value) return value;
-  return formatEnglishMedicalText(value);
+  const cached = CAP_CACHE.get(value);
+  if (cached !== undefined) return cached;
+  const formatted = formatEnglishMedicalText(value);
+  if (CAP_CACHE.size >= MAX_CAP_CACHE_SIZE) {
+    CAP_CACHE.clear();
+  }
+  CAP_CACHE.set(value, formatted);
+  return formatted;
 }
 
 export async function getDB(): Promise<IDBPDatabase<PharmacologyDBSchema>> {
@@ -561,7 +571,76 @@ export interface SnapshotData {
   gpAttachments: GpAttachment[];
 }
 
-export async function loadFullSnapshot(): Promise<SnapshotData> {
+export interface DeferredSnapshotDetails {
+  noteAttachments: NoteAttachment[];
+  changeHistory: ChangeHistoryEntry[];
+  emergencySaleAudits: EmergencySaleAuditEntry[];
+  gpAttachments: GpAttachment[];
+}
+
+function assembleDrugFullRecord(
+  d: Drug,
+  ingredients: ActiveIngredient[],
+  images: DrugImage[],
+  persistedBarcodesRaw: DrugBarcode[],
+  interactions: DrugInteraction[],
+  isFavorite: boolean,
+  isMarketAvailable: boolean
+): DrugFull {
+  const persistedBarcodes = persistedBarcodesRaw.slice().sort((a, b) => {
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    if (a.status !== b.status) {
+      if (a.status === 'current') return -1;
+      if (b.status === 'current') return 1;
+    }
+    return (a.createdAt || '').localeCompare(b.createdAt || '');
+  });
+
+  const fallbackBarcodeList: DrugBarcode[] =
+    persistedBarcodes.length > 0
+      ? persistedBarcodes
+      : d.barcode && d.barcode.trim()
+        ? [
+            {
+              id: `legacy-primary-${d.id}`,
+              drugId: d.id,
+              code: d.barcode.trim(),
+              symbology: inferBarcodeSymbology(d.barcode.trim()),
+              description: 'الباركود الأساسي',
+              status: 'current',
+              isPrimary: true,
+              createdAt: d.createdAt,
+              updatedAt: d.updatedAt,
+            },
+          ]
+        : [];
+
+  const activePrimary =
+    fallbackBarcodeList.find((b) => b.isPrimary) ||
+    fallbackBarcodeList.find((b) => b.status === 'current') ||
+    fallbackBarcodeList[0];
+
+  return {
+    ...d,
+    barcode: d.barcode?.trim() || activePrimary?.code || '',
+    brandName: capitalizeFirstLetter(d.brandName || ''),
+    genericName: capitalizeFirstLetter(d.genericName || ''),
+    ingredients: ingredients.map((ing) => ({
+      ...ing,
+      name: capitalizeFirstLetter(ing.name || ''),
+    })),
+    images: images.slice().sort((a, b) => a.order - b.order),
+    interactions,
+    barcodes: fallbackBarcodeList,
+    isFavorite,
+    isMarketAvailable,
+  };
+}
+
+let inFlightFullSnapshotPromise: Promise<SnapshotData> | null = null;
+let inFlightCoreSnapshotPromise: Promise<SnapshotData> | null = null;
+
+async function readSnapshotInternal(includeDeferred: boolean): Promise<SnapshotData> {
   const db = await getDB();
   const [
     categories,
@@ -573,19 +652,19 @@ export async function loadFullSnapshot(): Promise<SnapshotData> {
     favorites,
     marketAvailability,
     notes,
-    noteAttachments,
     interactions,
     batches,
     references,
     interactionRules,
-    changeHistory,
     recentlyViewed,
     emergencySales,
     emergencySaleItems,
-    emergencySaleAudits,
     emergencyCatalogItems,
     gpSections,
     gpTopics,
+    noteAttachments,
+    changeHistory,
+    emergencySaleAudits,
     gpAttachments,
   ] = await Promise.all([
     db.getAll('categories'),
@@ -597,50 +676,50 @@ export async function loadFullSnapshot(): Promise<SnapshotData> {
     db.getAll('favorites'),
     db.getAll('marketAvailability'),
     db.getAll('notes'),
-    db.getAll('noteAttachments'),
     db.getAll('drugInteractions'),
     db.getAll('drugBatches'),
     db.getAll('medicalReferences'),
     db.getAll('interactionRules'),
-    db.getAll('changeHistory'),
     db.getAll('recentlyViewed'),
     db.getAll('emergencySales'),
     db.getAll('emergencySaleItems'),
-    db.getAll('emergencySaleAudits'),
     db.getAll('emergencyCatalogItems'),
     db.getAll('gpSections'),
     db.getAll('gpTopics'),
-    db.getAll('gpAttachments'),
+    includeDeferred ? db.getAll('noteAttachments') : Promise.resolve([] as NoteAttachment[]),
+    includeDeferred ? db.getAll('changeHistory') : Promise.resolve([] as ChangeHistoryEntry[]),
+    includeDeferred ? db.getAll('emergencySaleAudits') : Promise.resolve([] as EmergencySaleAuditEntry[]),
+    includeDeferred ? db.getAll('gpAttachments') : Promise.resolve([] as GpAttachment[]),
   ]);
 
   const favSet = new Set(favorites.map((f) => f.drugId));
   const marketAvailableSet = new Set(marketAvailability.map((m) => m.drugId));
   const ingMap = new Map<string, ActiveIngredient[]>();
   for (const ing of ingredients) {
-    const arr = ingMap.get(ing.drugId) || [];
-    arr.push(ing);
-    ingMap.set(ing.drugId, arr);
+    const arr = ingMap.get(ing.drugId);
+    if (arr) arr.push(ing);
+    else ingMap.set(ing.drugId, [ing]);
   }
 
   const imgMap = new Map<string, DrugImage[]>();
   for (const img of images) {
-    const arr = imgMap.get(img.drugId) || [];
-    arr.push(img);
-    imgMap.set(img.drugId, arr);
+    const arr = imgMap.get(img.drugId);
+    if (arr) arr.push(img);
+    else imgMap.set(img.drugId, [img]);
   }
 
   const barcodeMap = new Map<string, DrugBarcode[]>();
   for (const bc of drugBarcodes) {
-    const arr = barcodeMap.get(bc.drugId) || [];
-    arr.push(bc);
-    barcodeMap.set(bc.drugId, arr);
+    const arr = barcodeMap.get(bc.drugId);
+    if (arr) arr.push(bc);
+    else barcodeMap.set(bc.drugId, [bc]);
   }
 
   const interMap = new Map<string, DrugInteraction[]>();
   for (const inter of interactions) {
-    const arr = interMap.get(inter.drugId) || [];
-    arr.push(inter);
-    interMap.set(inter.drugId, arr);
+    const arr = interMap.get(inter.drugId);
+    if (arr) arr.push(inter);
+    else interMap.set(inter.drugId, [inter]);
   }
 
   const normalizedCategories: Category[] = categories
@@ -653,57 +732,19 @@ export async function loadFullSnapshot(): Promise<SnapshotData> {
     .sort(compareCategoriesByOrder);
 
   const drugsFull: DrugFull[] = drugs
-    .map((d) => {
-      const persistedBarcodes = (barcodeMap.get(d.id) || []).slice().sort((a, b) => {
-        if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
-        if (a.status !== b.status) {
-          if (a.status === 'current') return -1;
-          if (b.status === 'current') return 1;
-        }
-        return (a.createdAt || '').localeCompare(b.createdAt || '');
-      });
-
-      const fallbackBarcodeList: DrugBarcode[] =
-        persistedBarcodes.length > 0
-          ? persistedBarcodes
-          : d.barcode && d.barcode.trim()
-            ? [
-                {
-                  id: `legacy-primary-${d.id}`,
-                  drugId: d.id,
-                  code: d.barcode.trim(),
-                  symbology: inferBarcodeSymbology(d.barcode.trim()),
-                  description: 'الباركود الأساسي',
-                  status: 'current',
-                  isPrimary: true,
-                  createdAt: d.createdAt,
-                  updatedAt: d.updatedAt,
-                },
-              ]
-            : [];
-
-      const activePrimary =
-        fallbackBarcodeList.find((b) => b.isPrimary) ||
-        fallbackBarcodeList.find((b) => b.status === 'current') ||
-        fallbackBarcodeList[0];
-
-      return {
-        ...d,
-        barcode: d.barcode?.trim() || activePrimary?.code || '',
-        brandName: capitalizeFirstLetter(d.brandName || ''),
-        genericName: capitalizeFirstLetter(d.genericName || ''),
-        ingredients: (ingMap.get(d.id) || []).map((ing) => ({
-          ...ing,
-          name: capitalizeFirstLetter(ing.name || ''),
-        })),
-        images: (imgMap.get(d.id) || []).sort((a, b) => a.order - b.order),
-        interactions: interMap.get(d.id) || [],
-        barcodes: fallbackBarcodeList,
-        isFavorite: favSet.has(d.id),
-        isMarketAvailable: marketAvailableSet.has(d.id),
-      };
-    })
+    .map((d) =>
+      assembleDrugFullRecord(
+        d,
+        ingMap.get(d.id) || [],
+        imgMap.get(d.id) || [],
+        barcodeMap.get(d.id) || [],
+        interMap.get(d.id) || [],
+        favSet.has(d.id),
+        marketAvailableSet.has(d.id)
+      )
+    )
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
   notes.sort((a, b) => {
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     if (pinDiff !== 0) return pinDiff;
@@ -712,7 +753,9 @@ export async function loadFullSnapshot(): Promise<SnapshotData> {
   batches.sort((a, b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999'));
   references.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   interactionRules.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  changeHistory.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  if (changeHistory.length > 1) {
+    changeHistory.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  }
   recentlyViewed.sort((a, b) => b.viewedAt.localeCompare(a.viewedAt));
   const activeEmergencySales = emergencySales
     .filter((s) => s.status !== 'deleted')
@@ -721,7 +764,9 @@ export async function loadFullSnapshot(): Promise<SnapshotData> {
   const activeEmergencySaleItems = emergencySaleItems
     .filter((item) => !item.deleted && activeSaleIds.has(item.saleId))
     .sort((a, b) => (b.saleTimestampLocal || b.createdAt).localeCompare(a.saleTimestampLocal || a.createdAt));
-  emergencySaleAudits.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  if (emergencySaleAudits.length > 1) {
+    emergencySaleAudits.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  }
   const activeEmergencyCatalogItems = emergencyCatalogItems
     .filter((item) => !item.deleted)
     .sort((a, b) => (b.addedTimestampLocal || b.createdAt).localeCompare(a.addedTimestampLocal || a.createdAt));
@@ -732,9 +777,12 @@ export async function loadFullSnapshot(): Promise<SnapshotData> {
   const sortedGpTopics = [...gpTopics].sort(
     (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || a.createdAt.localeCompare(b.createdAt)
   );
-  const sortedGpAttachments = [...gpAttachments].sort(
-    (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || a.createdAt.localeCompare(b.createdAt)
-  );
+  const sortedGpAttachments =
+    gpAttachments.length > 1
+      ? [...gpAttachments].sort(
+          (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || a.createdAt.localeCompare(b.createdAt)
+        )
+      : gpAttachments;
 
   return {
     categories: normalizedCategories,
@@ -756,6 +804,84 @@ export async function loadFullSnapshot(): Promise<SnapshotData> {
     gpSections: sortedGpSections,
     gpTopics: sortedGpTopics,
     gpAttachments: sortedGpAttachments,
+  };
+}
+
+export async function loadCoreSnapshot(): Promise<SnapshotData> {
+  if (inFlightCoreSnapshotPromise) return inFlightCoreSnapshotPromise;
+  inFlightCoreSnapshotPromise = readSnapshotInternal(false).finally(() => {
+    inFlightCoreSnapshotPromise = null;
+  });
+  return inFlightCoreSnapshotPromise;
+}
+
+export async function loadDeferredSnapshotDetails(): Promise<DeferredSnapshotDetails> {
+  const db = await getDB();
+  const [noteAttachments, changeHistory, emergencySaleAudits, gpAttachments] = await Promise.all([
+    db.getAll('noteAttachments'),
+    db.getAll('changeHistory'),
+    db.getAll('emergencySaleAudits'),
+    db.getAll('gpAttachments'),
+  ]);
+  changeHistory.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  emergencySaleAudits.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  gpAttachments.sort(
+    (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || a.createdAt.localeCompare(b.createdAt)
+  );
+  return {
+    noteAttachments,
+    changeHistory,
+    emergencySaleAudits,
+    gpAttachments,
+  };
+}
+
+export async function loadFullSnapshot(): Promise<SnapshotData> {
+  if (inFlightFullSnapshotPromise) return inFlightFullSnapshotPromise;
+  inFlightFullSnapshotPromise = readSnapshotInternal(true).finally(() => {
+    inFlightFullSnapshotPromise = null;
+  });
+  return inFlightFullSnapshotPromise;
+}
+
+export async function loadSingleDrugById(drugId: string): Promise<{
+  drug: DrugFull | null;
+  alternatives: AlternativeLink[];
+}> {
+  const db = await getDB();
+  const [
+    rawDrug,
+    ingredients,
+    images,
+    barcodes,
+    interactions,
+    favRecord,
+    marketRecord,
+    alternatives,
+  ] = await Promise.all([
+    db.get('drugs', drugId),
+    db.getAllFromIndex('activeIngredients', 'by-drugId', drugId),
+    db.getAllFromIndex('drugImages', 'by-drugId', drugId),
+    db.getAllFromIndex('drugBarcodes', 'by-drugId', drugId),
+    db.getAllFromIndex('drugInteractions', 'by-drugId', drugId),
+    db.get('favorites', drugId),
+    db.get('marketAvailability', drugId),
+    db.getAll('alternatives'),
+  ]);
+
+  return {
+    drug: rawDrug
+      ? assembleDrugFullRecord(
+          rawDrug,
+          ingredients,
+          images,
+          barcodes,
+          interactions,
+          Boolean(favRecord),
+          Boolean(marketRecord)
+        )
+      : null,
+    alternatives,
   };
 }
 
@@ -1494,6 +1620,21 @@ export async function findDrugByBarcode(
   const parsed = parseGS1Barcode(barcode);
   if (!parsed.primaryCode) return undefined;
   const db = await getDB();
+
+  // O(1) indexed lookup fast-path for exact primary/code matches
+  const [indexedDrugs, indexedBarcodes] = await Promise.all([
+    db.getAllFromIndex('drugs', 'by-barcode', parsed.primaryCode),
+    db.getAllFromIndex('drugBarcodes', 'by-code', parsed.primaryCode),
+  ]);
+  const fastDirect = indexedDrugs.find((d) => d.id !== excludeDrugId);
+  if (fastDirect) return fastDirect;
+  const fastLink = indexedBarcodes.find((bc) => bc.drugId !== excludeDrugId);
+  if (fastLink) {
+    const owner = await db.get('drugs', fastLink.drugId);
+    if (owner) return owner;
+  }
+
+  // Fallback full check for GTIN-14 / GS1 variants with prefixes/padding
   const [allDrugs, allBarcodes] = await Promise.all([
     db.getAll('drugs'),
     db.getAll('drugBarcodes'),
@@ -1525,6 +1666,31 @@ export async function findBarcodeConflict(
   const parsed = parseGS1Barcode(rawCode);
   if (!parsed.primaryCode) return null;
   const db = await getDB();
+
+  // O(1) indexed fast-path check first
+  const [indexedBarcodes, indexedDrugs] = await Promise.all([
+    db.getAllFromIndex('drugBarcodes', 'by-code', parsed.primaryCode),
+    db.getAllFromIndex('drugs', 'by-barcode', parsed.primaryCode),
+  ]);
+  for (const bc of indexedBarcodes) {
+    if (excludeBarcodeId && bc.id === excludeBarcodeId) continue;
+    const owner = await db.get('drugs', bc.drugId);
+    if (owner) {
+      return {
+        type: owner.id === excludeDrugId ? 'same-drug' : 'other-drug',
+        drug: owner,
+        existingBarcode: bc,
+      };
+    }
+  }
+  for (const d of indexedDrugs) {
+    if (d.id === excludeDrugId && excludeBarcodeId) continue;
+    return {
+      type: d.id === excludeDrugId ? 'same-drug' : 'other-drug',
+      drug: d,
+    };
+  }
+
   const [allDrugs, allBarcodes] = await Promise.all([
     db.getAll('drugs'),
     db.getAll('drugBarcodes'),
@@ -6741,8 +6907,10 @@ export async function linkEmergencyItemToDrug(input: {
 // ---------- GENERAL PHARMACOLOGY EDUCATIONAL ENCYCLOPEDIA (v10.0 STANDALONE) ----------
 
 let gpSeedPromise: Promise<boolean> | null = null;
+let gpSeedCheckedDone = false;
 
 export async function seedInitialGeneralPharmacologyIfNeeded(): Promise<boolean> {
+  if (gpSeedCheckedDone) return false;
   if (gpSeedPromise) return gpSeedPromise;
   gpSeedPromise = (async () => {
     const db = await getDB();
@@ -6756,6 +6924,7 @@ export async function seedInitialGeneralPharmacologyIfNeeded(): Promise<boolean>
           updatedAt: new Date().toISOString(),
         });
       }
+      gpSeedCheckedDone = true;
       return false;
     }
 

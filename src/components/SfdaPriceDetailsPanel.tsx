@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,11 +10,20 @@ import {
   Tag,
 } from 'lucide-react';
 import {
-  PRICE_SOURCE_DROPDOWN_OPTIONS,
-  type DrugOfficialPriceMeta,
-  type PriceSearchSourceId,
-  type PriceSourceKind,
+  getCountryMarketByCode,
+  getPriceSourcesForCountry,
+  normalizeCountryCode,
+} from '../../shared/countryMarkets';
+import type {
+  DrugOfficialPriceMeta,
+  PriceSearchSourceId,
+  PriceSourceKind,
 } from '../types/smartEntry';
+import {
+  getActiveCountryMarketSettings,
+  subscribeCountryMarketSettings,
+} from '../utils/countryMarketSettings';
+import { useTransparentConvertedPrice } from '../utils/fxConverter';
 import { formatPriceTypeLabelAr, isSfdaMetaStale } from '../utils/sfdaPriceTracker';
 
 export interface PendingPriceAction {
@@ -22,6 +31,10 @@ export interface PendingPriceAction {
   originalPrice?: string;
   discountPrice?: string;
   currency: string;
+  countryCode?: string;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
+  unitPrice?: string;
+  packTotalPrice?: string;
   priceType: PriceSourceKind;
   sourceName: string;
   sourceUrl?: string;
@@ -33,6 +46,7 @@ interface SfdaPriceDetailsPanelProps {
   selectedSource?: PriceSearchSourceId;
   error: string;
   currentPrice: string;
+  currentCurrency?: string;
   meta: DrugOfficialPriceMeta | null;
   pendingPrompt: PendingPriceAction | null;
   onAcceptPending: (pending: PendingPriceAction) => void | Promise<void>;
@@ -42,6 +56,10 @@ interface SfdaPriceDetailsPanelProps {
     originalPrice?: string;
     discountPrice?: string;
     currency: string;
+    countryCode?: string;
+    priceUnitMode?: 'pack' | 'unit' | 'unknown';
+    unitPrice?: string;
+    packTotalPrice?: string;
     priceType: PriceSourceKind;
     sourceName: string;
     sourceUrl: string;
@@ -66,16 +84,21 @@ function formatArabicDateTime(iso: string | undefined): string {
   }
 }
 
-function getSourceOptionLabel(sourceId?: PriceSearchSourceId): string {
-  const found = PRICE_SOURCE_DROPDOWN_OPTIONS.find((o) => o.id === sourceId);
-  return found?.label || 'هيئة الغذاء والدواء السعودية SFDA';
+function getSourceOptionLabel(sourceId?: PriceSearchSourceId, countryCode?: string): string {
+  const code = normalizeCountryCode(countryCode || getActiveCountryMarketSettings().countryCode);
+  const found = getPriceSourcesForCountry(code).find((o) => o.id === sourceId);
+  if (found) return found.label;
+  return code === 'SA'
+    ? 'هيئة الغذاء والدواء السعودية SFDA'
+    : `سوق ${getCountryMarketByCode(code).nameAr}`;
 }
 
 export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
   loading,
-  selectedSource = 'sfda',
+  selectedSource,
   error,
   currentPrice,
+  currentCurrency,
   meta,
   pendingPrompt,
   onAcceptPending,
@@ -84,6 +107,20 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
 }) => {
   const [showHistory, setShowHistory] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
+  const [countrySettings, setCountrySettings] = useState(() => getActiveCountryMarketSettings());
+
+  useEffect(
+    () =>
+      subscribeCountryMarketSettings(() => {
+        setCountrySettings(getActiveCountryMarketSettings());
+      }),
+    []
+  );
+
+  const activeMarket = getCountryMarketByCode(countrySettings.countryCode);
+  const metaCountryCode = normalizeCountryCode(meta?.countryCode || countrySettings.countryCode);
+  const metaCountry = getCountryMarketByCode(metaCountryCode);
+  const displayCurrency = meta?.currency || metaCountry.currency;
 
   const effectivePrice =
     meta?.status === 'official_found'
@@ -91,6 +128,15 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
       : meta?.status === 'commercial_found'
         ? meta.recommendedPrice || meta.officialPrice
         : null;
+
+  const convertedMetaEq = useTransparentConvertedPrice(
+    effectivePrice || undefined,
+    displayCurrency,
+    activeMarket.currency,
+    Boolean(countrySettings.showConvertedEquivalent) &&
+      Boolean(effectivePrice) &&
+      displayCurrency !== activeMarket.currency
+  );
 
   const isOfficial = meta?.status === 'official_found' && Boolean(meta?.officialPrice);
   const isCommercial = meta?.status === 'commercial_found' && Boolean(effectivePrice);
@@ -104,7 +150,9 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
       {loading && (
         <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-[11px] font-semibold text-sky-800 dark:text-sky-200">
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-          <span>جاري البحث في {getSourceOptionLabel(selectedSource)}...</span>
+          <span>
+            جاري البحث في {getSourceOptionLabel(selectedSource, countrySettings.countryCode)}...
+          </span>
         </div>
       )}
 
@@ -117,21 +165,23 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
 
       {meta && (
         <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 space-y-2 text-[11px]">
-          {/* Status + Price + Original Pre-Discount Price + Source URL Header */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px]" title={metaCountry.nameAr}>
+                {metaCountry.flag}
+              </span>
               {isOfficial ? (
                 <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-300">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    السعر المجلوب ({meta.sourceName}): {meta.officialPrice} {meta.currency || 'SAR'}
+                    السعر المجلوب ({meta.sourceName}): {meta.officialPrice} {displayCurrency}
                   </span>
                 </span>
               ) : isCommercial ? (
                 <span className="inline-flex items-center gap-1 font-bold text-amber-800 dark:text-amber-300">
                   <Tag className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    {meta.sourceName}: {effectivePrice} {meta.currency || 'SAR'}
+                    {meta.sourceName}: {effectivePrice} {displayCurrency}
                   </span>
                 </span>
               ) : (
@@ -141,10 +191,16 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
                 </span>
               )}
 
+              {meta.priceUnitMode === 'unit' && (
+                <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 text-[10px] font-semibold">
+                  سعر الوحدة{meta.packTotalPrice ? ` · إجمالي العبوة: ${meta.packTotalPrice} ${displayCurrency}` : ''}
+                </span>
+              )}
+
               {meta.hasDiscount && meta.originalPrice && (
                 <>
                   <span className="font-mono text-[10px] line-through text-slate-400 dark:text-slate-500">
-                    {meta.originalPrice} {meta.currency || 'SAR'}
+                    {meta.originalPrice} {displayCurrency}
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
                     بعد الخصم
@@ -160,7 +216,7 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
                       : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
                   }`}
                 >
-                  {formatPriceTypeLabelAr(meta.priceType)}
+                  {formatPriceTypeLabelAr(meta.priceType, metaCountryCode)}
                 </span>
               )}
             </div>
@@ -178,14 +234,23 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
             )}
           </div>
 
-          {/* Failure reason if not_found / error */}
+          {convertedMetaEq?.available && convertedMetaEq.convertedAmountStr && (
+            <div className="text-[10px] text-slate-600 dark:text-slate-300 bg-white/70 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-800 rounded-lg px-2.5 py-1">
+              المعادل التقديري بعملة السوق المختارة:{' '}
+              <strong className="font-mono">
+                ≈ {convertedMetaEq.convertedAmountStr} {activeMarket.currency}
+              </strong>{' '}
+              (سعر الصرف 1 {displayCurrency} = {convertedMetaEq.rate} {activeMarket.currency} ·{' '}
+              {convertedMetaEq.sourceName} · {convertedMetaEq.rateDate})
+            </div>
+          )}
+
           {(meta.status === 'not_found' || meta.status === 'error') && meta.failureReason && (
             <div className="text-slate-600 dark:text-slate-400">
               السبب: {meta.failureReason}
             </div>
           )}
 
-          {/* Matched Specs (Brand / Strength / Form / Pack Size) */}
           {meta.matchedSpecs && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300 bg-white/70 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-800 rounded-lg px-2.5 py-1.5">
               <span className="font-semibold text-slate-500 dark:text-slate-400">بيانات المطابقة:</span>
@@ -209,6 +274,11 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
                   العبوة: <strong>{meta.matchedSpecs.packSize}</strong>
                 </span>
               )}
+              {meta.matchedSpecs.manufacturer && (
+                <span>
+                  الشركة: <strong dir="ltr">{meta.matchedSpecs.manufacturer}</strong>
+                </span>
+              )}
               {meta.registrationNumber && (
                 <span className="font-mono">
                   التسجيل: <strong>{meta.registrationNumber}</strong>
@@ -217,7 +287,6 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
             </div>
           )}
 
-          {/* Last updated / Last checked metadata */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3 h-3" />
@@ -255,7 +324,6 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
             </div>
           </div>
 
-          {/* Multi-Source Offers List (sorted/compared, every offer has explicit Approval + Link) */}
           {meta.pharmacyPrices && meta.pharmacyPrices.length > 0 && (
             <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
               <div className="font-semibold text-slate-700 dark:text-slate-200">
@@ -264,6 +332,7 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
               <div className="space-y-1">
                 {meta.pharmacyPrices.map((offer, idx) => {
                   const offerOriginal = offer.hasDiscount ? offer.originalPrice : undefined;
+                  const offerCurrency = offer.currency || displayCurrency;
                   return (
                     <div
                       key={`${offer.url}-${idx}`}
@@ -274,8 +343,13 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
                           {offer.pharmacyName}
                         </span>
                         <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                          {offer.price} {offer.currency || 'SAR'}
+                          {offer.price} {offerCurrency}
                         </span>
+                        {offer.priceUnitMode === 'unit' && (
+                          <span className="text-[10px] px-1 rounded bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300">
+                            للوحدة
+                          </span>
+                        )}
                         {offerOriginal && (
                           <>
                             <span className="font-mono text-[10px] line-through text-slate-400">
@@ -295,10 +369,14 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
                               : 'صيدلية/بيع منشور'}
                           )
                         </span>
-                        {(offer.matchedStrength || offer.matchedDosageForm || offer.matchedPackSize) && (
+                        {(offer.matchedBrandName ||
+                          offer.matchedStrength ||
+                          offer.matchedDosageForm ||
+                          offer.matchedPackSize) && (
                           <span className="text-[10px] text-slate-500 dark:text-slate-400">
                             ·{' '}
                             {[
+                              offer.matchedBrandName,
                               offer.matchedStrength,
                               offer.matchedDosageForm,
                               offer.matchedPackSize,
@@ -317,7 +395,11 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
                                 price: offer.price,
                                 originalPrice: offerOriginal,
                                 discountPrice: offer.hasDiscount ? offer.price : undefined,
-                                currency: offer.currency || 'SAR',
+                                currency: offerCurrency,
+                                countryCode: offer.countryCode || metaCountryCode,
+                                priceUnitMode: offer.priceUnitMode || 'pack',
+                                unitPrice: offer.unitPrice,
+                                packTotalPrice: offer.packTotalPrice,
                                 priceType: offer.priceType || 'published_retail',
                                 sourceName: offer.pharmacyName,
                                 sourceUrl: offer.url,
@@ -348,7 +430,6 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
             </div>
           )}
 
-          {/* Audit Trail of Sources Checked (surfaces blocked / unavailable sources clearly) */}
           {shouldShowAudit && meta.checkedSources && meta.checkedSources.length > 0 && (
             <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-1 text-[10px]">
               <div className="font-semibold text-slate-600 dark:text-slate-300">
@@ -388,7 +469,6 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
             </div>
           )}
 
-          {/* Price Change History */}
           {showHistory && meta.priceHistory && meta.priceHistory.length > 0 && (
             <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-1 text-[10px]">
               <div className="font-semibold text-slate-700 dark:text-slate-200">
@@ -400,7 +480,10 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
                   className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-400"
                 >
                   <span>
-                    <span className="font-mono">{h.previousPrice}</span> ←{' '}
+                    <span className="font-mono">
+                      {h.previousPrice} {h.previousCurrency || ''}
+                    </span>{' '}
+                    ←{' '}
                     <strong className="font-mono text-emerald-700 dark:text-emerald-400">
                       {h.newPrice} {h.currency}
                     </strong>{' '}
@@ -419,7 +502,6 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
         </div>
       )}
 
-      {/* Mandatory Manual Review & Approval Banner — NEVER auto-saves */}
       {pendingPrompt && (
         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11px] space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -444,6 +526,15 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
             <span className="font-mono text-emerald-700 dark:text-emerald-300">
               {pendingPrompt.price} {pendingPrompt.currency}
             </span>
+            {pendingPrompt.priceUnitMode === 'unit' && (
+              <span className="mr-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                (سعر الوحدة
+                {pendingPrompt.packTotalPrice
+                  ? ` · إجمالي العبوة: ${pendingPrompt.packTotalPrice} ${pendingPrompt.currency}`
+                  : ''}
+                )
+              </span>
+            )}
             {pendingPrompt.originalPrice && (
               <span className="mr-2 font-normal text-slate-600 dark:text-slate-300">
                 (قبل الخصم:{' '}
@@ -451,7 +542,10 @@ export const SfdaPriceDetailsPanel: React.FC<SfdaPriceDetailsPanelProps> = ({
               </span>
             )}
             <span className="mr-2 font-normal text-slate-700 dark:text-slate-300">
-              · السعر المحفوظ حالياً: <span className="font-mono">{currentPrice || '—'}</span>
+              · السعر المحفوظ حالياً:{' '}
+              <span className="font-mono">
+                {currentPrice ? `${currentPrice} ${currentCurrency || ''}` : '—'}
+              </span>
             </span>
           </div>
 

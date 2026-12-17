@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -57,7 +57,9 @@ interface CategoriesViewProps {
   onToggleMarketAvailable?: (drugId: string) => void;
 }
 
-export const CategoriesView: React.FC<CategoriesViewProps> = ({
+const CATEGORY_DRUGS_PAGE_SIZE = 40;
+
+const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   categories,
   drugs,
   selectedCategoryId,
@@ -76,6 +78,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
   onToggleMarketAvailable,
 }) => {
   const [reorderingId, setReorderingId] = useState<string | null>(null);
+  const [visibleDrugsLimit, setVisibleDrugsLimit] = useState(CATEGORY_DRUGS_PAGE_SIZE);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem('pharmacology_categories_expanded_v1');
@@ -93,7 +96,28 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
   const [includeSubcategories, setIncludeSubcategories] = useState(true);
 
   const tree = useMemo(() => buildCategoryTree(categories, drugs), [categories, drugs]);
-  const selectedCategory = categories.find((c) => c.id === selectedCategoryId) || null;
+  const treeNodeMap = useMemo(() => {
+    const map = new Map<string, CategoryTreeNode>();
+    const visit = (node: CategoryTreeNode) => {
+      map.set(node.category.id, node);
+      for (let i = 0; i < node.children.length; i++) {
+        visit(node.children[i]);
+      }
+    };
+    for (let i = 0; i < tree.length; i++) {
+      visit(tree[i]);
+    }
+    return map;
+  }, [tree]);
+  const unassignedDrugCount = useMemo(
+    () => drugs.reduce((acc, d) => (d.categoryId ? acc : acc + 1), 0),
+    [drugs]
+  );
+  const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
+  const selectedCategory = useMemo(
+    () => categories.find((c) => c.id === selectedCategoryId) || null,
+    [categories, selectedCategoryId]
+  );
   const selectedDepth = useMemo(
     () => (selectedCategory ? getCategoryDepth(selectedCategory.id, categories) : -1),
     [selectedCategory, categories]
@@ -153,6 +177,38 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
       drugs.filter((d) => d.categoryId && desc.has(d.categoryId))
     );
   }, [drugs, selectedCategoryId, includeSubcategories, categories]);
+
+  useEffect(() => {
+    setVisibleDrugsLimit(CATEGORY_DRUGS_PAGE_SIZE);
+  }, [selectedCategoryId, includeSubcategories]);
+
+  const visibleFilteredDrugs = useMemo(
+    () =>
+      filteredDrugs.length > visibleDrugsLimit
+        ? filteredDrugs.slice(0, visibleDrugsLimit)
+        : filteredDrugs,
+    [filteredDrugs, visibleDrugsLimit]
+  );
+  const remainingFilteredCount = Math.max(0, filteredDrugs.length - visibleFilteredDrugs.length);
+  const loadMoreCatRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (remainingFilteredCount <= 0) return;
+    const node = loadMoreCatRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setVisibleDrugsLimit((prev) => prev + CATEGORY_DRUGS_PAGE_SIZE);
+            break;
+          }
+        }
+      },
+      { rootMargin: '360px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [remainingFilteredCount, visibleFilteredDrugs.length]);
 
   const renderTreeNode = (
     node: CategoryTreeNode,
@@ -415,7 +471,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
           >
             <span>جميع التصنيفات الرئيسية (والأدوية غير المصنفة)</span>
             <span className="text-xs font-mono tabular-nums text-slate-400">
-              {drugs.filter((d) => !d.categoryId).length}
+              {unassignedDrugCount}
             </span>
           </button>
 
@@ -615,10 +671,9 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                 {childCategories.map((cat, idx) => {
-                  const desc = getDescendantCategoryIds(cat.id, categories);
-                  desc.add(cat.id);
-                  const count = drugs.filter((d) => d.categoryId && desc.has(d.categoryId)).length;
-                  const subCount = categories.filter((c) => c.parentId === cat.id).length;
+                  const nodeStats = treeNodeMap.get(cat.id);
+                  const count = nodeStats ? nodeStats.totalDrugCount : 0;
+                  const subCount = nodeStats ? nodeStats.children.length : 0;
                   const isFirst = idx === 0;
                   const isLast = idx === childCategories.length - 1;
                   const isBusy = reorderingId !== null;
@@ -797,20 +852,33 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {filteredDrugs.map((drug) => (
-                  <DrugCard
-                    key={drug.id}
-                    drug={drug}
-                    categories={categories}
-                    isCompared={compareIds.includes(drug.id)}
-                    onOpen={onOpenDrug}
-                    onOpenFullSheet={onOpenFullSheet}
-                    onToggleFavorite={onToggleFavorite}
-                    onToggleCompare={onToggleCompare}
-                    onToggleMarketAvailable={onToggleMarketAvailable}
-                  />
-                ))}
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {visibleFilteredDrugs.map((drug) => (
+                    <DrugCard
+                      key={drug.id}
+                      drug={drug}
+                      categories={categories}
+                      isCompared={compareIdSet.has(drug.id)}
+                      onOpen={onOpenDrug}
+                      onOpenFullSheet={onOpenFullSheet}
+                      onToggleFavorite={onToggleFavorite}
+                      onToggleCompare={onToggleCompare}
+                      onToggleMarketAvailable={onToggleMarketAvailable}
+                    />
+                  ))}
+                </div>
+                {remainingFilteredCount > 0 && (
+                  <div ref={loadMoreCatRef} className="flex justify-center py-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleDrugsLimit((prev) => prev + CATEGORY_DRUGS_PAGE_SIZE)}
+                      className="px-4 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-xs font-semibold tabular-nums"
+                    >
+                      عرض المزيد ({remainingFilteredCount} متبقي)
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -819,3 +887,5 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
     </div>
   );
 };
+
+export const CategoriesView = React.memo(CategoriesViewInner);

@@ -19,7 +19,7 @@ interface CategoryHierarchyBadgesProps {
  * - Finest Category (if present) in its own standalone icon box nested under Deep
  * - Detailed Categories (1 or more nested levels under Finest) in amber boxes
  */
-export const CategoryHierarchyBadges: React.FC<CategoryHierarchyBadgesProps> = ({
+const CategoryHierarchyBadgesInner: React.FC<CategoryHierarchyBadgesProps> = ({
   categoryId,
   categories,
   compact = false,
@@ -162,3 +162,5 @@ export const CategoryHierarchyBadges: React.FC<CategoryHierarchyBadgesProps> = (
     </div>
   );
 };
+
+export const CategoryHierarchyBadges = React.memo(CategoryHierarchyBadgesInner);

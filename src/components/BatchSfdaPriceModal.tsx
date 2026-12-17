@@ -10,9 +10,24 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import {
+  getCountryMarketByCode,
+  getDefaultPriceSourceForCountry,
+  getPriceSourcesForCountry,
+  isValidSourceForCountry,
+  normalizeCountryCode,
+} from '../../shared/countryMarkets';
 import type { DrugFull } from '../types/pharmacology';
-import type { DrugOfficialPriceMeta, PriceSourceKind } from '../types/smartEntry';
+import type {
+  DrugOfficialPriceMeta,
+  PriceSearchSourceId,
+  PriceSourceKind,
+} from '../types/smartEntry';
 import { updateDrugPriceOnly } from '../db/database';
+import {
+  getActiveCountryMarketSettings,
+  subscribeCountryMarketSettings,
+} from '../utils/countryMarketSettings';
 import {
   appendPriceHistoryEntry,
   evaluateSafePriceApplication,
@@ -25,6 +40,8 @@ import {
 interface BatchSfdaPriceModalProps {
   open: boolean;
   drugs: DrugFull[];
+  preselectedIds?: string[];
+  initialScope?: 'all' | 'missing_only' | 'selected';
   onClose: () => void;
   onDataChanged?: () => Promise<void>;
 }
@@ -33,8 +50,10 @@ interface BatchItemReport {
   drugId: string;
   drugName: string;
   previousPrice: string;
+  previousCurrency: string;
   foundPrice: string | null;
   currency: string;
+  priceUnitMode?: 'pack' | 'unit' | 'unknown';
   priceType: PriceSourceKind;
   sourceName: string;
   sourceUrl: string;
@@ -47,10 +66,15 @@ interface BatchItemReport {
 export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
   open,
   drugs,
+  preselectedIds,
+  initialScope,
   onClose,
   onDataChanged,
 }) => {
-  const [scope, setScope] = useState<'all' | 'missing_only'>('all');
+  const hasPreselected = Array.isArray(preselectedIds) && preselectedIds.length > 0;
+  const [scope, setScope] = useState<'all' | 'missing_only' | 'selected'>(() =>
+    hasPreselected ? 'selected' : initialScope || 'all'
+  );
   const [autoUpdateOfficial, setAutoUpdateOfficial] = useState(true);
   const [running, setRunning] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -58,13 +82,53 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
   const [reports, setReports] = useState<BatchItemReport[]>([]);
   const abortRef = useRef<AbortController | null>(null);
 
-  const targetDrugs = useMemo(
-    () =>
-      scope === 'missing_only'
-        ? drugs.filter((d) => !d.price || !d.price.trim())
-        : drugs,
-    [drugs, scope]
+  const [marketSettings, setMarketSettings] = useState(() => getActiveCountryMarketSettings());
+  const countryCode = normalizeCountryCode(marketSettings.countryCode);
+  const activeCountry = useMemo(() => getCountryMarketByCode(countryCode), [countryCode]);
+  const countrySources = useMemo(() => getPriceSourcesForCountry(countryCode), [countryCode]);
+  const [selectedSource, setSelectedSource] = useState<PriceSearchSourceId>(() =>
+    isValidSourceForCountry(marketSettings.preferredSource, countryCode)
+      ? marketSettings.preferredSource
+      : getDefaultPriceSourceForCountry(countryCode)
   );
+
+  useEffect(
+    () =>
+      subscribeCountryMarketSettings(() => {
+        const next = getActiveCountryMarketSettings();
+        setMarketSettings(next);
+        const code = normalizeCountryCode(next.countryCode);
+        setSelectedSource(
+          isValidSourceForCountry(next.preferredSource, code)
+            ? next.preferredSource
+            : getDefaultPriceSourceForCountry(code)
+        );
+      }),
+    []
+  );
+
+  useEffect(() => {
+    if (open) {
+      if (preselectedIds && preselectedIds.length > 0) {
+        setScope('selected');
+      } else if (initialScope) {
+        setScope(initialScope);
+      }
+      setReports([]);
+    }
+  }, [open, preselectedIds, initialScope]);
+
+  const preselectedSet = useMemo(() => new Set(preselectedIds || []), [preselectedIds]);
+
+  const targetDrugs = useMemo(() => {
+    if (scope === 'selected' && preselectedSet.size > 0) {
+      return drugs.filter((d) => preselectedSet.has(d.id));
+    }
+    if (scope === 'missing_only') {
+      return drugs.filter((d) => !d.price || !d.price.trim());
+    }
+    return drugs;
+  }, [drugs, scope, preselectedSet]);
 
   const stats = useMemo(() => {
     let updated = 0;
@@ -124,8 +188,9 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
               drugId: drug.id,
               drugName: label,
               previousPrice: drug.price || '',
+              previousCurrency: drug.currency || '',
               foundPrice: null,
-              currency: drug.currency || 'SAR',
+              currency: activeCountry.currency,
               priceType: 'none',
               sourceName: '',
               sourceUrl: '',
@@ -139,6 +204,7 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
         try {
           const prevMeta = await getDrugSfdaMeta(drug.id);
           const res = await lookupSfdaPriceByBarcodeOrDrug({
+            countryCode,
             barcode: drug.barcode,
             brandName: drug.brandName,
             genericName: drug.genericName,
@@ -147,6 +213,7 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
             packSize: drug.packSize,
             manufacturer: drug.manufacturer,
             registrationNumber: drug.registrationNumber,
+            source: selectedSource,
             includeCommercialComparison: true,
             forceRefresh: true,
             signal: ctrl.signal,
@@ -155,23 +222,21 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
 
           const evaluated = evaluateSafePriceApplication({
             currentPrice: drug.price,
+            currentCurrency: drug.currency,
             sfdaResult: res,
             previousMeta: prevMeta,
             autoApplyOfficialChange: autoUpdateOfficial,
           });
           await saveDrugSfdaMeta(drug.id, evaluated.nextMeta);
 
+          const appliedCurrency = res.currency || activeCountry.currency;
+
           if (evaluated.action === 'auto_fill' && evaluated.candidatePriceStr) {
-            await updateDrugPriceOnly(
-              drug.id,
-              evaluated.candidatePriceStr,
-              drug.currency || res.currency || 'SAR',
-              {
-                sourceName: res.sourceName,
-                priceType: evaluated.candidatePriceType,
-                sourceUrl: res.sourceUrl,
-              }
-            );
+            await updateDrugPriceOnly(drug.id, evaluated.candidatePriceStr, appliedCurrency, {
+              sourceName: res.sourceName,
+              priceType: evaluated.candidatePriceType,
+              sourceUrl: res.sourceUrl,
+            });
             anySaved = true;
             setReports((prev) => [
               ...prev,
@@ -179,13 +244,15 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
                 drugId: drug.id,
                 drugName: label,
                 previousPrice: drug.price || '—',
+                previousCurrency: drug.currency || '',
                 foundPrice: evaluated.candidatePriceStr,
-                currency: res.currency || 'SAR',
+                currency: appliedCurrency,
+                priceUnitMode: res.priceUnitMode,
                 priceType: evaluated.candidatePriceType,
                 sourceName: res.sourceName,
                 sourceUrl: res.sourceUrl,
                 outcome: 'updated',
-                message: `تم تحديث السعر إلى ${evaluated.candidatePriceStr} ر.س`,
+                message: `تم تحديث السعر إلى ${evaluated.candidatePriceStr} ${appliedCurrency}${res.priceUnitMode === 'unit' ? ' (سعر الوحدة)' : ''}`,
                 metaToSave: evaluated.nextMeta,
               },
             ]);
@@ -196,8 +263,10 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
                 drugId: drug.id,
                 drugName: label,
                 previousPrice: drug.price || '—',
+                previousCurrency: drug.currency || '',
                 foundPrice: evaluated.candidatePriceStr,
-                currency: res.currency || 'SAR',
+                currency: appliedCurrency,
+                priceUnitMode: res.priceUnitMode,
                 priceType: evaluated.candidatePriceType,
                 sourceName: res.sourceName,
                 sourceUrl: res.sourceUrl,
@@ -213,13 +282,15 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
                 drugId: drug.id,
                 drugName: label,
                 previousPrice: drug.price || '—',
+                previousCurrency: drug.currency || '',
                 foundPrice: evaluated.candidatePriceStr,
-                currency: res.currency || 'SAR',
+                currency: appliedCurrency,
+                priceUnitMode: res.priceUnitMode,
                 priceType: evaluated.candidatePriceType,
                 sourceName: res.sourceName,
                 sourceUrl: res.sourceUrl,
                 outcome: 'needs_review',
-                message: `وجد ${formatPriceTypeLabelAr(evaluated.candidatePriceType)}: ${evaluated.candidatePriceStr} ر.س`,
+                message: `وجد ${formatPriceTypeLabelAr(evaluated.candidatePriceType, countryCode)}: ${evaluated.candidatePriceStr} ${appliedCurrency}${res.priceUnitMode === 'unit' ? ' (سعر الوحدة)' : ''}`,
                 metaToSave: evaluated.nextMeta,
               },
             ]);
@@ -230,8 +301,9 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
                 drugId: drug.id,
                 drugName: label,
                 previousPrice: drug.price || '—',
+                previousCurrency: drug.currency || '',
                 foundPrice: null,
-                currency: 'SAR',
+                currency: appliedCurrency,
                 priceType: 'none',
                 sourceName: res.sourceName,
                 sourceUrl: res.sourceUrl,
@@ -246,8 +318,9 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
                 drugId: drug.id,
                 drugName: label,
                 previousPrice: drug.price || '—',
+                previousCurrency: drug.currency || '',
                 foundPrice: null,
-                currency: 'SAR',
+                currency: appliedCurrency,
                 priceType: 'none',
                 sourceName: res.sourceName,
                 sourceUrl: res.sourceUrl,
@@ -264,8 +337,9 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
               drugId: drug.id,
               drugName: label,
               previousPrice: drug.price || '—',
+              previousCurrency: drug.currency || '',
               foundPrice: null,
-              currency: 'SAR',
+              currency: activeCountry.currency,
               priceType: 'none',
               sourceName: '',
               sourceUrl: '',
@@ -292,7 +366,8 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
 
   const handleApproveReviewItem = async (item: BatchItemReport) => {
     if (!item.foundPrice) return;
-    await updateDrugPriceOnly(item.drugId, item.foundPrice, item.currency || 'SAR', {
+    const nextCurrency = item.currency || activeCountry.currency;
+    await updateDrugPriceOnly(item.drugId, item.foundPrice, nextCurrency, {
       sourceName: item.sourceName,
       priceType: item.priceType,
       sourceUrl: item.sourceUrl,
@@ -300,8 +375,11 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
     if (item.metaToSave) {
       const nextMeta = appendPriceHistoryEntry(item.metaToSave, {
         previousPrice: item.previousPrice || '—',
+        previousCurrency: item.previousCurrency || undefined,
         newPrice: item.foundPrice,
-        currency: item.currency || 'SAR',
+        currency: nextCurrency,
+        countryCode,
+        priceUnitMode: item.priceUnitMode || 'pack',
         priceType: item.priceType,
         sourceName: item.sourceName,
         sourceUrl: item.sourceUrl,
@@ -320,7 +398,7 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
               ...r,
               outcome: 'updated',
               approvedManually: true,
-              message: `تم اعتماد التحديث إلى ${item.foundPrice} ر.س`,
+              message: `تم اعتماد التحديث إلى ${item.foundPrice} ${nextCurrency}`,
             }
           : r
       )
@@ -334,7 +412,7 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
       dir="rtl"
       role="dialog"
       aria-modal="true"
-      aria-label="تحديث أسعار الأدوية (SFDA)"
+      aria-label={`تحديث أسعار الأدوية (${activeCountry.nameAr})`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !running) {
           onClose();
@@ -342,16 +420,16 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
       }}
     >
       <div className="w-full max-w-3xl max-h-[90dvh] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
-        {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <RefreshCw className={`w-5 h-5 text-emerald-600 dark:text-emerald-400 ${running ? 'animate-spin' : ''}`} />
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                تحديث أسعار الأدوية الشامل (SFDA والمصادر المسموح بها)
+              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <span>{activeCountry.flag}</span>
+                <span>تحديث أسعار الأدوية — سوق {activeCountry.nameAr} ({activeCountry.currency})</span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                يبحث أولاً في قائمة الأدوية الرسمية لـ SFDA، ثم ينتقل تلقائياً للمصادر الموثوقة عند الحاجة.
+                {activeCountry.supportNoteAr}
               </p>
             </div>
           </div>
@@ -366,11 +444,22 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
           </button>
         </div>
 
-        {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4">
-          {/* Scope & Safety Options */}
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
             <div className="flex flex-wrap items-center gap-3">
+              {hasPreselected && (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-blue-700 dark:text-blue-300">
+                  <input
+                    type="radio"
+                    name="batchPriceScope"
+                    checked={scope === 'selected'}
+                    disabled={running}
+                    onChange={() => setScope('selected')}
+                    className="accent-blue-600"
+                  />
+                  <span>الأدوية المحددة ({preselectedIds!.length})</span>
+                </label>
+              )}
               <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-800 dark:text-slate-200">
                 <input
                   type="radio"
@@ -398,22 +487,39 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
               </label>
             </div>
 
-            <label className="flex items-start gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-              <input
-                type="checkbox"
-                checked={autoUpdateOfficial}
-                disabled={running}
-                onChange={(e) => setAutoUpdateOfficial(e.target.checked)}
-                className="mt-0.5 accent-emerald-600"
-              />
-              <span>
-                اعتماد تحديثات <strong>السعر الرسمي (SFDA)</strong> تلقائياً مع حفظ السعر السابق في
-                سجل التغييرات (الأسعار التجارية لا تستبدل الأسعار الحالية تلقائياً وتُعرض للمراجعة).
-              </span>
-            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  مصدر البحث في {activeCountry.nameAr}
+                </label>
+                <select
+                  value={selectedSource}
+                  disabled={running}
+                  onChange={(e) => setSelectedSource(e.target.value as PriceSearchSourceId)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100"
+                >
+                  {countrySources.map((src) => (
+                    <option key={src.id} value={src.id}>
+                      {src.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="flex items-start gap-2 cursor-pointer text-slate-700 dark:text-slate-300 sm:pt-5">
+                <input
+                  type="checkbox"
+                  checked={autoUpdateOfficial}
+                  disabled={running}
+                  onChange={(e) => setAutoUpdateOfficial(e.target.checked)}
+                  className="mt-0.5 accent-emerald-600"
+                />
+                <span>
+                  اعتماد التسعيرات الرسمية تلقائياً مع حفظ السعر السابق في السجل (الأسعار التجارية تُعرض للمراجعة).
+                </span>
+              </label>
+            </div>
           </div>
 
-          {/* Controls + Live Progress */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               {!running ? (
@@ -448,7 +554,6 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
             )}
           </div>
 
-          {/* Required Summary Counters */}
           {reports.length > 0 && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
               <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800">
@@ -486,7 +591,6 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
             </div>
           )}
 
-          {/* Detailed Per-Drug Breakdown */}
           {reports.length > 0 && (
             <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
               {reports.map((item) => (
@@ -504,8 +608,13 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
                       <span>{item.drugName}</span>
                     </div>
                     <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                      السابق: <span className="font-mono">{item.previousPrice || '—'}</span> ·{' '}
-                      {item.message}
+                      السابق:{' '}
+                      <span className="font-mono">
+                        {item.previousPrice
+                          ? `${item.previousPrice} ${item.previousCurrency || ''}`.trim()
+                          : '—'}
+                      </span>{' '}
+                      · {item.message}
                     </div>
                   </div>
 
@@ -516,7 +625,7 @@ export const BatchSfdaPriceModal: React.FC<BatchSfdaPriceModalProps> = ({
                         onClick={() => void handleApproveReviewItem(item)}
                         className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
                       >
-                        اعتماد ({item.foundPrice} ر.س)
+                        اعتماد ({item.foundPrice} {item.currency})
                       </button>
                     )}
                     {item.sourceUrl && (
