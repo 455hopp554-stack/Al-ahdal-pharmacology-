@@ -67,6 +67,7 @@ import { isUndoSuspended, pushDbUndoEntry, withUndoSuspended } from '../utils/un
 import { hasRichTextContent } from '../utils/richText';
 import { compareCategoriesByOrder } from '../utils/categoriesTree';
 import { INITIAL_GP_SECTIONS, INITIAL_GP_TOPICS } from '../data/generalPharmacologySeed';
+import { formatEnglishMedicalText, formatRichHtmlEnglishText } from '../utils/englishAutoCap';
 
 export const DB_NAME = 'pharmacology_encyclopedia_db';
 export const DB_VERSION = 11;
@@ -259,9 +260,7 @@ export function normalizeText(value: string): string {
 
 export function capitalizeFirstLetter(value: string): string {
   if (!value) return value;
-  const match = /^(\s*)([a-z])(.*)$/s.exec(value);
-  if (!match) return value;
-  return `${match[1]}${match[2].toUpperCase()}${match[3]}`;
+  return formatEnglishMedicalText(value);
 }
 
 export async function getDB(): Promise<IDBPDatabase<PharmacologyDBSchema>> {
@@ -2661,52 +2660,61 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
     preparedBarcodes[0];
   const trimmedBarcode = effectivePrimary?.code || trimmedBarcodeInput;
 
+  const fmtRichOpt = (v?: string): string | undefined => {
+    const cleaned = cleanOptionalText(v);
+    return cleaned ? formatRichHtmlEnglishText(cleaned) : undefined;
+  };
+  const fmtPlainOpt = (v?: string): string | undefined => {
+    const cleaned = cleanOptionalText(v);
+    return cleaned ? formatEnglishMedicalText(cleaned) : undefined;
+  };
+
   const drugRecord: Drug = {
     id: drugId,
     categoryId: payload.categoryId,
-    genericName: capitalizeFirstLetter(payload.genericName.trim()),
-    brandName: capitalizeFirstLetter(payload.brandName.trim()),
-    mechanismOfAction: payload.mechanismOfAction.trim(),
-    indications: payload.indications.trim(),
-    contraindications: payload.contraindications.trim(),
-    sideEffects: payload.sideEffects.trim(),
-    dosageForm: payload.dosageForm.trim(),
-    strength: payload.strength.trim(),
-    dosage: payload.dosage.trim(),
-    administration: payload.administration.trim(),
-    manufacturer: payload.manufacturer.trim(),
-    countryOfOrigin: payload.countryOfOrigin.trim(),
+    genericName: formatEnglishMedicalText(payload.genericName.trim()),
+    brandName: formatEnglishMedicalText(payload.brandName.trim()),
+    mechanismOfAction: formatRichHtmlEnglishText(payload.mechanismOfAction.trim()),
+    indications: formatRichHtmlEnglishText(payload.indications.trim()),
+    contraindications: formatRichHtmlEnglishText(payload.contraindications.trim()),
+    sideEffects: formatRichHtmlEnglishText(payload.sideEffects.trim()),
+    dosageForm: formatEnglishMedicalText(payload.dosageForm.trim()),
+    strength: formatEnglishMedicalText(payload.strength.trim()),
+    dosage: formatRichHtmlEnglishText(payload.dosage.trim()),
+    administration: formatRichHtmlEnglishText(payload.administration.trim()),
+    manufacturer: formatEnglishMedicalText(payload.manufacturer.trim()),
+    countryOfOrigin: formatEnglishMedicalText(payload.countryOfOrigin.trim()),
     price: payload.price.trim(),
     currency: payload.currency.trim(),
-    pharmacistNotes: payload.pharmacistNotes.trim(),
+    pharmacistNotes: formatRichHtmlEnglishText(payload.pharmacistNotes.trim()),
     barcode: trimmedBarcode,
-    fullComposition: cleanOptionalText(payload.fullComposition),
-    excipients: cleanOptionalText(payload.excipients),
-    packSize: cleanOptionalText(payload.packSize),
-    adultDose: cleanOptionalText(payload.adultDose),
-    pediatricDose: cleanOptionalText(payload.pediatricDose),
-    weightBasedDose: cleanOptionalText(payload.weightBasedDose),
-    geriatricDose: cleanOptionalText(payload.geriatricDose),
-    renalDose: cleanOptionalText(payload.renalDose),
-    hepaticDose: cleanOptionalText(payload.hepaticDose),
-    dosingFrequency: cleanOptionalText(payload.dosingFrequency),
-    treatmentDuration: cleanOptionalText(payload.treatmentDuration),
-    maxDose: cleanOptionalText(payload.maxDose),
-    administrationInstructions: cleanOptionalText(payload.administrationInstructions),
-    overdoseManagement: cleanOptionalText(payload.overdoseManagement),
-    pharmacodynamics: cleanOptionalText(payload.pharmacodynamics),
-    pharmacokinetics: cleanOptionalText(payload.pharmacokinetics),
-    warningsAndPrecautions: cleanOptionalText(payload.warningsAndPrecautions),
-    adverseReactions: cleanOptionalText(payload.adverseReactions),
-    pregnancy: cleanOptionalText(payload.pregnancy),
-    lactation: cleanOptionalText(payload.lactation),
-    pediatricUse: cleanOptionalText(payload.pediatricUse),
-    geriatricUse: cleanOptionalText(payload.geriatricUse),
-    renalImpairment: cleanOptionalText(payload.renalImpairment),
-    hepaticImpairment: cleanOptionalText(payload.hepaticImpairment),
-    overdose: cleanOptionalText(payload.overdose),
-    monitoringParameters: cleanOptionalText(payload.monitoringParameters),
-    marketingCompany: cleanOptionalText(payload.marketingCompany),
+    fullComposition: fmtRichOpt(payload.fullComposition),
+    excipients: fmtRichOpt(payload.excipients),
+    packSize: fmtPlainOpt(payload.packSize),
+    adultDose: fmtRichOpt(payload.adultDose),
+    pediatricDose: fmtRichOpt(payload.pediatricDose),
+    weightBasedDose: fmtRichOpt(payload.weightBasedDose),
+    geriatricDose: fmtRichOpt(payload.geriatricDose),
+    renalDose: fmtRichOpt(payload.renalDose),
+    hepaticDose: fmtRichOpt(payload.hepaticDose),
+    dosingFrequency: fmtPlainOpt(payload.dosingFrequency),
+    treatmentDuration: fmtPlainOpt(payload.treatmentDuration),
+    maxDose: fmtPlainOpt(payload.maxDose),
+    administrationInstructions: fmtRichOpt(payload.administrationInstructions),
+    overdoseManagement: fmtRichOpt(payload.overdoseManagement),
+    pharmacodynamics: fmtRichOpt(payload.pharmacodynamics),
+    pharmacokinetics: fmtRichOpt(payload.pharmacokinetics),
+    warningsAndPrecautions: fmtRichOpt(payload.warningsAndPrecautions),
+    adverseReactions: fmtRichOpt(payload.adverseReactions),
+    pregnancy: fmtRichOpt(payload.pregnancy),
+    lactation: fmtRichOpt(payload.lactation),
+    pediatricUse: fmtRichOpt(payload.pediatricUse),
+    geriatricUse: fmtRichOpt(payload.geriatricUse),
+    renalImpairment: fmtRichOpt(payload.renalImpairment),
+    hepaticImpairment: fmtRichOpt(payload.hepaticImpairment),
+    overdose: fmtRichOpt(payload.overdose),
+    monitoringParameters: fmtRichOpt(payload.monitoringParameters),
+    marketingCompany: fmtPlainOpt(payload.marketingCompany),
     registrationNumber: cleanOptionalText(payload.registrationNumber),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
@@ -3694,9 +3702,9 @@ export async function saveNote(input: {
   const note: PharmacistNote = {
     id: existing?.id || input.id || generateId(),
     drugId: input.drugId,
-    title: input.title.trim(),
-    content: input.content.trim(),
-    category: (input.category ?? existing?.category ?? 'عامة').trim() || 'عامة',
+    title: formatEnglishMedicalText(input.title.trim()),
+    content: formatRichHtmlEnglishText(input.content.trim()),
+    category: formatEnglishMedicalText((input.category ?? existing?.category ?? 'عامة').trim() || 'عامة'),
     pinned: input.pinned ?? existing?.pinned ?? false,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
@@ -4075,15 +4083,15 @@ export async function saveMedicalReference(input: {
   const record: MedicalReference = {
     id: existing?.id || input.id || generateId(),
     drugId: input.drugId || null,
-    sourceName: input.sourceName.trim(),
+    sourceName: formatEnglishMedicalText(input.sourceName.trim()),
     sourceType: input.sourceType,
-    publicationTitle: input.publicationTitle.trim(),
+    publicationTitle: formatEnglishMedicalText(input.publicationTitle.trim()),
     url: input.url.trim(),
-    authorOrPublisher: input.authorOrPublisher.trim(),
+    authorOrPublisher: formatEnglishMedicalText(input.authorOrPublisher.trim()),
     publishedDate: input.publishedDate.trim(),
     lastReviewedDate: input.lastReviewedDate.trim(),
-    supportedSection: input.supportedSection.trim() || 'عام',
-    pharmacistNotes: input.pharmacistNotes.trim(),
+    supportedSection: formatEnglishMedicalText(input.supportedSection.trim() || 'عام'),
+    pharmacistNotes: formatRichHtmlEnglishText(input.pharmacistNotes.trim()),
     verifiedByPharmacist: Boolean(input.verifiedByPharmacist),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
@@ -4216,17 +4224,19 @@ export async function saveInteractionRule(input: {
   const db = await getDB();
   const now = new Date().toISOString();
   const existing = input.id ? await db.get('interactionRules', input.id) : undefined;
+  const cleanSubA = formatEnglishMedicalText(input.substanceA.trim());
+  const cleanSubB = formatEnglishMedicalText(input.substanceB.trim());
   const record: InteractionRule = {
     id: existing?.id || input.id || generateId(),
-    substanceA: input.substanceA.trim(),
-    normalizedA: normalizeText(input.substanceA),
-    substanceB: input.substanceB.trim(),
-    normalizedB: normalizeText(input.substanceB),
+    substanceA: cleanSubA,
+    normalizedA: normalizeText(cleanSubA),
+    substanceB: cleanSubB,
+    normalizedB: normalizeText(cleanSubB),
     severity: input.severity,
-    mechanism: input.mechanism.trim(),
-    potentialEffect: input.potentialEffect.trim(),
-    recommendation: input.recommendation.trim(),
-    referenceName: input.referenceName.trim(),
+    mechanism: formatRichHtmlEnglishText(input.mechanism.trim()),
+    potentialEffect: formatRichHtmlEnglishText(input.potentialEffect.trim()),
+    recommendation: formatRichHtmlEnglishText(input.recommendation.trim()),
+    referenceName: formatEnglishMedicalText(input.referenceName.trim()),
     referenceUrl: input.referenceUrl.trim(),
     reviewed: Boolean(input.reviewed),
     createdAt: existing?.createdAt || now,
@@ -7073,23 +7083,23 @@ export async function saveGpTopic(input: {
   }
 
   const cleanStrList = (arr?: string[]) =>
-    (arr || []).map((s) => s.trim()).filter(Boolean);
+    (arr || []).map((s) => formatRichHtmlEnglishText(s.trim())).filter(Boolean);
 
   const cleanTerms: GpBilingualTerm[] = (input.englishTerms || [])
     .map((t) => ({
       id: t.id || generateId(),
-      termAr: (t.termAr || '').trim(),
-      termEn: (t.termEn || '').trim(),
-      ...(t.note?.trim() ? { note: t.note.trim() } : {}),
+      termAr: formatEnglishMedicalText((t.termAr || '').trim()),
+      termEn: formatEnglishMedicalText((t.termEn || '').trim()),
+      ...(t.note?.trim() ? { note: formatEnglishMedicalText(t.note.trim()) } : {}),
     }))
     .filter((t) => t.termAr || t.termEn);
 
   const cleanTables: GpComparisonTable[] = (input.comparisonTables || [])
     .map((tbl) => ({
       id: tbl.id || generateId(),
-      title: (tbl.title || '').trim(),
-      headers: (tbl.headers || []).map((h) => h.trim()),
-      rows: (tbl.rows || []).map((row) => row.map((cell) => String(cell ?? '').trim())),
+      title: formatEnglishMedicalText((tbl.title || '').trim()),
+      headers: (tbl.headers || []).map((h) => formatEnglishMedicalText(h.trim())),
+      rows: (tbl.rows || []).map((row) => row.map((cell) => formatEnglishMedicalText(String(cell ?? '').trim()))),
     }))
     .filter((tbl) => tbl.headers.some(Boolean) || tbl.rows.some((r) => r.some(Boolean)));
 
@@ -7097,9 +7107,9 @@ export async function saveGpTopic(input: {
     .map((n, idx) => ({
       id: n.id || generateId(),
       parentId: n.parentId || null,
-      labelAr: (n.labelAr || '').trim(),
-      ...(n.labelEn?.trim() ? { labelEn: n.labelEn.trim() } : {}),
-      ...(n.note?.trim() ? { note: n.note.trim() } : {}),
+      labelAr: formatEnglishMedicalText((n.labelAr || '').trim()),
+      ...(n.labelEn?.trim() ? { labelEn: formatEnglishMedicalText(n.labelEn.trim()) } : {}),
+      ...(n.note?.trim() ? { note: formatEnglishMedicalText(n.note.trim()) } : {}),
       ...(n.color ? { color: n.color } : {}),
       order: Number.isFinite(Number(n.order)) ? Math.round(Number(n.order)) : idx,
     }))
@@ -7108,8 +7118,8 @@ export async function saveGpTopic(input: {
   const cleanRefs: GpReferenceItem[] = (input.references || [])
     .map((r) => ({
       id: r.id || generateId(),
-      title: (r.title || '').trim(),
-      source: (r.source || '').trim(),
+      title: formatEnglishMedicalText((r.title || '').trim()),
+      source: formatEnglishMedicalText((r.source || '').trim()),
       ...(r.year?.trim() ? { year: r.year.trim() } : {}),
       ...(r.url?.trim() ? { url: r.url.trim() } : {}),
     }))
@@ -7122,16 +7132,16 @@ export async function saveGpTopic(input: {
   const topic: GpTopic = {
     id: existing?.id || input.id || `gptop-${generateId()}`,
     sectionId: input.sectionId,
-    titleAr: input.titleAr.trim(),
+    titleAr: formatEnglishMedicalText(input.titleAr.trim()),
     titleEn: capitalizeFirstLetter((input.titleEn || '').trim()),
     order: orderVal,
     englishTerms: cleanTerms,
-    definition: (input.definition || '').trim(),
-    mechanism: (input.mechanism || '').trim(),
-    detailedContent: (input.detailedContent || '').trim(),
+    definition: formatRichHtmlEnglishText((input.definition || '').trim()),
+    mechanism: formatRichHtmlEnglishText((input.mechanism || '').trim()),
+    detailedContent: formatRichHtmlEnglishText((input.detailedContent || '').trim()),
     keyPoints: cleanStrList(input.keyPoints),
     warnings: cleanStrList(input.warnings),
-    clinicalExamples: (input.clinicalExamples || '').trim(),
+    clinicalExamples: formatRichHtmlEnglishText((input.clinicalExamples || '').trim()),
     comparisonTables: cleanTables,
     mindMapNodes: cleanNodes,
     references: cleanRefs,

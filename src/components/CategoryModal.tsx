@@ -425,7 +425,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                 type="text"
                 dir="ltr"
                 value={nameEn}
-                onChange={(e) => setNameEn(capitalizeFirstLetter(e.target.value))}
+                onChange={(e) => setNameEn(e.target.value)}
                 placeholder={
                   state.mode === 'create' && state.levelMode === 'main'
                     ? 'e.g. Gastrointestinal Drugs, Antibiotics...'
@@ -452,7 +452,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                 type="text"
                 dir="rtl"
                 value={nameAr}
-                onChange={(e) => setNameAr(capitalizeFirstLetter(e.target.value))}
+                onChange={(e) => setNameAr(e.target.value)}
                 placeholder={
                   state.mode === 'create' && state.levelMode === 'main'
                     ? 'مثال: أدوية الجهاز الهضمي، المضادات الحيوية...'

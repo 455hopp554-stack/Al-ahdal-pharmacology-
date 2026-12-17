@@ -66,6 +66,11 @@ import {
   type HeadingStyle,
   type TextAlignment,
 } from '../utils/richEditorCommands';
+import {
+  formatEnglishAroundCursor,
+  formatEnglishMedicalText,
+  formatRichHtmlEnglishText,
+} from '../utils/englishAutoCap';
 
 interface RichTextEditorProps {
   value: string;
@@ -394,7 +399,8 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
     if (pastedText) {
       range.deleteContents();
-      const textNode = el.ownerDocument.createTextNode(pastedText);
+      const formattedPaste = formatEnglishMedicalText(pastedText);
+      const textNode = el.ownerDocument.createTextNode(formattedPaste);
       range.insertNode(textNode);
       range.setStartAfter(textNode);
       range.collapse(true);
@@ -410,7 +416,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     if (internalClipboardRef.current?.html) {
       range.deleteContents();
       const fragContainer = el.ownerDocument.createElement('div');
-      fragContainer.innerHTML = sanitizeRichHtml(internalClipboardRef.current.html);
+      fragContainer.innerHTML = sanitizeRichHtml(
+        formatRichHtmlEnglishText(internalClipboardRef.current.html)
+      );
       const frag = el.ownerDocument.createDocumentFragment();
       while (fragContainer.firstChild) frag.appendChild(fragContainer.firstChild);
       range.insertNode(frag);
@@ -459,7 +467,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
     range.deleteContents();
     if (htmlData && /<(?:strong|b|em|i|u|ul|ol|li|h[1-3]|p|table|a)\b/i.test(htmlData)) {
-      const safeHtml = sanitizeRichHtml(htmlData);
+      const safeHtml = formatRichHtmlEnglishText(sanitizeRichHtml(htmlData));
       const holder = el.ownerDocument.createElement('div');
       holder.innerHTML = safeHtml;
       const frag = el.ownerDocument.createDocumentFragment();
@@ -469,7 +477,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       sel.removeAllRanges();
       sel.addRange(range);
     } else if (plain) {
-      const textNode = el.ownerDocument.createTextNode(plain);
+      const textNode = el.ownerDocument.createTextNode(formatEnglishMedicalText(plain));
       range.insertNode(textNode);
       range.setStartAfter(textNode);
       range.collapse(true);
@@ -480,6 +488,31 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     emitChangeFromDom(true);
     saveCurrentDomRange();
   };
+
+  const applyRichTextAutoCapAtCaret = useCallback((inputType?: string) => {
+    if (inputType && inputType.startsWith('delete')) return;
+    const el = editorRef.current;
+    if (!el) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!range.collapsed) return;
+    const container = range.startContainer;
+    if (container.nodeType !== Node.TEXT_NODE || !el.contains(container)) return;
+
+    const textNode = container as Text;
+    const offset = range.startOffset;
+    const res = formatEnglishAroundCursor(textNode.data, offset, inputType);
+    if (!res.changed) return;
+
+    textNode.data = res.value;
+    const nextRange = el.ownerDocument.createRange();
+    const clamped = Math.max(0, Math.min(res.cursorPos, textNode.data.length));
+    nextRange.setStart(textNode, clamped);
+    nextRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+  }, []);
 
   const activeColorHex = useMemo(() => {
     const preset = RICH_TEXT_COLORS.find((c) => c.key === lastColor);
@@ -1295,6 +1328,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center gap-2 text-xs">
               <input
                 type="text"
+                data-no-autocap="true"
                 value={findQuery}
                 onChange={(e) => setFindQuery(e.target.value)}
                 placeholder="بحث عن نص..."
@@ -1302,6 +1336,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
               />
               <input
                 type="text"
+                data-no-autocap="true"
                 value={replaceText}
                 onChange={(e) => setReplaceText(e.target.value)}
                 placeholder="استبدال بـ..."
@@ -1398,11 +1433,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           }}
           onCompositionEnd={() => {
             isComposingRef.current = false;
+            applyRichTextAutoCapAtCaret('insertCompositionText');
             emitChangeFromDom(true);
             saveCurrentDomRange();
           }}
-          onInput={() => {
+          onInput={(e) => {
             if (!isComposingRef.current) {
+              const nativeEvt = e.nativeEvent as InputEvent | undefined;
+              applyRichTextAutoCapAtCaret(nativeEvt?.inputType);
               emitChangeFromDom(false);
             }
           }}

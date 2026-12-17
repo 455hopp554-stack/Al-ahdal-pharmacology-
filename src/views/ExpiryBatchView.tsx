@@ -339,6 +339,7 @@ export const ExpiryBatchView: React.FC<ExpiryBatchViewProps> = ({
               <input
                 type="text"
                 dir="ltr"
+                data-no-autocap="true"
                 value={batchNumber}
                 onChange={(e) => setBatchNumber(e.target.value)}
                 placeholder="e.g. LOT-24A9"
@@ -435,6 +436,7 @@ export const ExpiryBatchView: React.FC<ExpiryBatchViewProps> = ({
               <input
                 type="text"
                 dir="ltr"
+                data-no-autocap="true"
                 value={barcode}
                 onChange={(e) => setBarcode(e.target.value)}
                 placeholder="EAN-13 / GTIN"

@@ -3321,7 +3321,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
             <input
               type="text"
               value={brandName}
-              onChange={(e) => setBrandName(capitalizeFirstLetter(e.target.value))}
+              onChange={(e) => setBrandName(e.target.value)}
               placeholder="مثال: Nexium 40 mg"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
             />
@@ -3339,7 +3339,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
               type="text"
               dir="ltr"
               value={genericName}
-              onChange={(e) => setGenericName(capitalizeFirstLetter(e.target.value))}
+              onChange={(e) => setGenericName(e.target.value)}
               placeholder="e.g. Esomeprazole"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
             />
@@ -3762,7 +3762,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                       type="text"
                       dir="ltr"
                       value={quickCatNameEn}
-                      onChange={(e) => setQuickCatNameEn(capitalizeFirstLetter(e.target.value))}
+                      onChange={(e) => setQuickCatNameEn(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
@@ -3791,7 +3791,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                       type="text"
                       dir="rtl"
                       value={quickCatNameAr}
-                      onChange={(e) => setQuickCatNameAr(capitalizeFirstLetter(e.target.value))}
+                      onChange={(e) => setQuickCatNameAr(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
@@ -3980,6 +3980,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
               <input
                 type="text"
                 dir="ltr"
+                data-no-autocap="true"
                 value={barcode}
                 onChange={(e) => setBarcode(e.target.value)}
                 placeholder="رمز الباركود أو امسحه بالكاميرا..."
@@ -4137,6 +4138,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                         <input
                           type="text"
                           dir="ltr"
+                          data-no-autocap="true"
                           value={newExtraCode}
                           onChange={(e) => {
                             setNewExtraCode(e.target.value);
@@ -4291,7 +4293,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                 dir="ltr"
                 value={ing.name}
                 onChange={(e) => {
-                  const nextVal = capitalizeFirstLetter(e.target.value);
+                  const nextVal = e.target.value;
                   setIngredients((prev) =>
                     prev.map((item) =>
                       item.id === ing.id ? { ...item, name: nextVal } : item
@@ -5041,6 +5043,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
             <input
               type="text"
               dir="ltr"
+              data-no-autocap="true"
               value={registrationNumber}
               onChange={(e) => setRegistrationNumber(e.target.value)}
               placeholder="رقم التسجيل إن ظهر على العبوة"

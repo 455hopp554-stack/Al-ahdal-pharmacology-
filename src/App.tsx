@@ -66,6 +66,7 @@ import { getCategoryPath } from './utils/categoriesTree';
 import { matchesBilingualQuery } from './utils/bilingualSearch';
 import { sortDrugsMarketAvailableFirst } from './utils/drugSorting';
 import { stripRichTextFormatting } from './utils/richText';
+import { runEnglishAutoCapMigrationIfNeeded } from './utils/englishMigration';
 import {
   getUndoUiState,
   performRedo,
@@ -709,6 +710,7 @@ export default function App() {
   const refreshData = useCallback(async () => {
     try {
       await seedInitialGeneralPharmacologyIfNeeded().catch(() => false);
+      await runEnglishAutoCapMigrationIfNeeded().catch(() => null);
       const data = await loadFullSnapshot();
       setSnapshot(data);
       setLoadError(null);

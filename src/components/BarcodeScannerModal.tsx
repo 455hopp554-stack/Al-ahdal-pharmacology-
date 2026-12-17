@@ -1444,6 +1444,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               <input
                 type="text"
                 dir="ltr"
+                data-no-autocap="true"
                 value={manualCode}
                 onChange={(e) => {
                   setManualCode(e.target.value);

@@ -1381,6 +1381,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                             <input
                               type="text"
                               dir="ltr"
+                              data-no-autocap="true"
                               value={bcCode}
                               onChange={(e) => {
                                 setBcCode(e.target.value);

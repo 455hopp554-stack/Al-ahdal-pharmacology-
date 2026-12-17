@@ -24,6 +24,13 @@ import {
   type PharmacologyBackupFile,
 } from '../db/backup';
 import { findExistingDuplicateDrugGroups } from '../utils/drugDeduplication';
+import {
+  exportPreMigrationBackupJson,
+  getEnglishMigrationStatus,
+  rollbackEnglishAutoCapMigration,
+  runEnglishAutoCapMigrationIfNeeded,
+  type EnglishMigrationMetaState,
+} from '../utils/englishMigration';
 
 interface BackupViewProps {
   categories: Category[];
@@ -46,8 +53,28 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetChecked, setResetChecked] = useState(false);
+  const [englishMigrationState, setEnglishMigrationState] = useState<{
+    meta: EnglishMigrationMetaState | null;
+    hasBackup: boolean;
+    backupModifiedCount: number;
+    backupCreatedAt: string | null;
+  }>({ meta: null, hasBackup: false, backupModifiedCount: 0, backupCreatedAt: null });
+  const [migrationBusy, setMigrationBusy] = useState(false);
 
   const duplicateGroups = useMemo(() => findExistingDuplicateDrugGroups(drugs), [drugs]);
+
+  useEffect(() => {
+    void getEnglishMigrationStatus()
+      .then((res) => {
+        setEnglishMigrationState({
+          meta: res.meta,
+          hasBackup: Boolean(res.backupSummary),
+          backupModifiedCount: res.backupSummary?.totalModifiedRecords || 0,
+          backupCreatedAt: res.backupSummary?.createdAt || null,
+        });
+      })
+      .catch(() => {});
+  }, [drugs]);
 
   useEffect(() => {
     if (navigator.storage?.estimate) {
@@ -412,6 +439,139 @@ export const BackupView: React.FC<BackupViewProps> = ({
           )}
         </section>
       </div>
+
+      {/* Reversible Pre-Formatting Backup & Rollback for English Auto-Capitalization */}
+      {englishMigrationState.meta && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                نسخة الأمان لتنسيق الأحرف الإنجليزية التلقائي
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {englishMigrationState.meta.status === 'rolled_back'
+                  ? `تمت استعادة ${englishMigrationState.meta.totalModifiedRecords} سجل إلى وضعها الأصلي قبل التنسيق.`
+                  : englishMigrationState.meta.totalModifiedRecords > 0
+                    ? `تم فحص ${englishMigrationState.meta.totalScannedRecords} سجل وتنسيق الأحرف الإنجليزية في ${englishMigrationState.meta.totalModifiedRecords} سجل مع حفظ نسخة احتياطية أصلية قبل التحديث.`
+                    : `تم فحص ${englishMigrationState.meta.totalScannedRecords} سجل؛ جميع السجلات منسقة مسبقاً.`}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {englishMigrationState.hasBackup && (
+                <button
+                  type="button"
+                  disabled={migrationBusy}
+                  onClick={async () => {
+                    setMigrationBusy(true);
+                    setStatusMsg(null);
+                    try {
+                      const snap = await exportPreMigrationBackupJson();
+                      if (!snap) throw new Error('لا توجد نسخة محفوظة');
+                      const json = JSON.stringify(snap, null, 2);
+                      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `pharmacology-pre-formatting-backup-${snap.createdAt.slice(0, 10)}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      setStatusMsg({
+                        type: 'success',
+                        text: `تم تحميل نسخة ما قبل تنسيق الأحرف (${snap.totalModifiedRecords} سجل).`,
+                      });
+                    } catch {
+                      setStatusMsg({
+                        type: 'error',
+                        text: 'تعذر تحميل نسخة ما قبل تنسيق الأحرف.',
+                      });
+                    } finally {
+                      setMigrationBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>تنزيل نسخة ما قبل التنسيق</span>
+                </button>
+              )}
+
+              {englishMigrationState.hasBackup && englishMigrationState.meta.status === 'completed' && (
+                <button
+                  type="button"
+                  disabled={migrationBusy}
+                  onClick={async () => {
+                    setMigrationBusy(true);
+                    setStatusMsg(null);
+                    try {
+                      const { restoredCount } = await rollbackEnglishAutoCapMigration();
+                      await onDataChanged();
+                      const updatedStatus = await getEnglishMigrationStatus();
+                      setEnglishMigrationState({
+                        meta: updatedStatus.meta,
+                        hasBackup: Boolean(updatedStatus.backupSummary),
+                        backupModifiedCount: updatedStatus.backupSummary?.totalModifiedRecords || 0,
+                        backupCreatedAt: updatedStatus.backupSummary?.createdAt || null,
+                      });
+                      setStatusMsg({
+                        type: 'success',
+                        text: `تمت استعادة ${restoredCount} سجل إلى نصوصها الأصلية قبل تنسيق الأحرف بنجاح.`,
+                      });
+                    } catch (err) {
+                      setStatusMsg({
+                        type: 'error',
+                        text: err instanceof Error ? err.message : 'تعذر استعادة البيانات قبل التنسيق.',
+                      });
+                    } finally {
+                      setMigrationBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-xs font-semibold text-amber-800 dark:text-amber-200 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${migrationBusy ? 'animate-spin' : ''}`} />
+                  <span>استعادة البيانات قبل التنسيق</span>
+                </button>
+              )}
+
+              {englishMigrationState.meta.status === 'rolled_back' && (
+                <button
+                  type="button"
+                  disabled={migrationBusy}
+                  onClick={async () => {
+                    setMigrationBusy(true);
+                    setStatusMsg(null);
+                    try {
+                      const res = await runEnglishAutoCapMigrationIfNeeded(true);
+                      await onDataChanged();
+                      const updatedStatus = await getEnglishMigrationStatus();
+                      setEnglishMigrationState({
+                        meta: updatedStatus.meta,
+                        hasBackup: Boolean(updatedStatus.backupSummary),
+                        backupModifiedCount: updatedStatus.backupSummary?.totalModifiedRecords || 0,
+                        backupCreatedAt: updatedStatus.backupSummary?.createdAt || null,
+                      });
+                      setStatusMsg({
+                        type: 'success',
+                        text: `تم إعادة تطبيق تنسيق الأحرف الإنجليزية على ${res.modifiedCount} سجل بنجاح.`,
+                      });
+                    } catch {
+                      setStatusMsg({
+                        type: 'error',
+                        text: 'تعذر إعادة تطبيق تنسيق الأحرف.',
+                      });
+                    } finally {
+                      setMigrationBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${migrationBusy ? 'animate-spin' : ''}`} />
+                  <span>إعادة تطبيق التنسيق</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Safe Database Reset */}
       <section className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/50 rounded-2xl p-6 space-y-3">

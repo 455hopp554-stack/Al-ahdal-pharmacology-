@@ -3,6 +3,11 @@ import App from './App.tsx';
 import './index.css';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { createPwaUpdaterController } from './utils/pwaUpdater';
+import { installGlobalEnglishAutoCapListeners } from './utils/englishAutoCapDom';
+
+if (typeof document !== 'undefined') {
+  installGlobalEnglishAutoCapListeners();
+}
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
