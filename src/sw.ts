@@ -51,8 +51,8 @@ const sw = self as unknown as SwScopeLike;
 const PROD_SHELL_CACHE = 'pharma-app-shell-v4';
 const PROD_ASSETS_CACHE = 'pharma-app-assets-v4';
 const PROD_PACKS_CACHE = 'offline-medical-packs';
-const DEV_SHELL_CACHE = 'pharma-dev-shell-v2';
-const DEV_MODULES_CACHE = 'pharma-dev-modules-v2';
+const DEV_SHELL_CACHE = 'pharma-dev-shell-v4';
+const DEV_MODULES_CACHE = 'pharma-dev-modules-v4';
 
 const IS_DEV_SW =
   Boolean(import.meta.env.DEV) || sw.location.pathname.includes('dev-sw.js');
@@ -258,7 +258,11 @@ if (IS_DEV_SW) {
       return;
     }
 
-    if (url.pathname.startsWith('/api/') || url.pathname === '/@vite/hmr') {
+    if (
+      url.pathname.startsWith('/api/') ||
+      url.pathname.startsWith('/__pharma') ||
+      url.pathname === '/@vite/hmr'
+    ) {
       return;
     }
 
@@ -293,9 +297,9 @@ if (IS_DEV_SW) {
           }
           return netRes;
         } catch {
-          const exact = await modCache.match(req);
-          if (exact) return exact;
           if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const exact = await modCache.match(req);
+            if (exact) return exact;
             const byPath = await modCache.match(req, { ignoreSearch: true });
             if (byPath) return byPath;
           }
@@ -338,6 +342,10 @@ if (IS_DEV_SW) {
                 k === DEV_MODULES_CACHE ||
                 k === 'pharma-dev-shell-v1' ||
                 k === 'pharma-dev-modules-v1' ||
+                k === 'pharma-dev-shell-v2' ||
+                k === 'pharma-dev-modules-v2' ||
+                k === 'pharma-dev-shell-v3' ||
+                k === 'pharma-dev-modules-v3' ||
                 k === 'pharma-app-shell-v1' ||
                 k === 'pharma-app-shell-v2' ||
                 k === 'pharma-app-shell-v3' ||

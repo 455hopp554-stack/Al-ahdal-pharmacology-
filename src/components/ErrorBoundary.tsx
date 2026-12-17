@@ -43,6 +43,38 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
     console.error('Pharmacology ErrorBoundary caught:', error, info.componentStack);
+    const msg = error instanceof Error ? error.message : String(error || '');
+    const isReactHookInstanceSkew =
+      msg.includes("reading 'useState'") ||
+      msg.includes("reading 'useMemo'") ||
+      msg.includes("reading 'useEffect'") ||
+      msg.includes("reading 'useRef'") ||
+      msg.includes("reading 'useCallback'") ||
+      msg.includes('Invalid hook call');
+
+    if (
+      isReactHookInstanceSkew &&
+      typeof window !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine !== false
+    ) {
+      try {
+        const key = 'pharma_hook_skew_recover_at';
+        const prev = Number(sessionStorage.getItem(key) || '0');
+        if (!prev || Date.now() - prev > 45000) {
+          sessionStorage.setItem(key, String(Date.now()));
+          const forceRefresh = (window as Window & { __pharmaForceRefresh?: () => void })
+            .__pharmaForceRefresh;
+          if (typeof forceRefresh === 'function') {
+            forceRefresh();
+            return;
+          }
+          window.location.reload();
+        }
+      } catch {
+        // fallback to error UI
+      }
+    }
   }
 
   render(): React.ReactNode {
@@ -72,7 +104,17 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => {
+                const forceRefresh =
+                  typeof window !== 'undefined'
+                    ? (window as Window & { __pharmaForceRefresh?: () => void }).__pharmaForceRefresh
+                    : undefined;
+                if (typeof forceRefresh === 'function') {
+                  forceRefresh();
+                } else {
+                  window.location.reload();
+                }
+              }}
               className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
             >
               <RefreshCw className="w-4 h-4" />

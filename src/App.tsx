@@ -138,6 +138,45 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
   loader: () => Promise<{ default: T }>
 ): React.LazyExoticComponent<T> {
   return lazy(async () => {
+    if (
+      import.meta.env.DEV &&
+      typeof window !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine !== false
+    ) {
+      const win = window as Window & {
+        __PHARMA_VITE_REACT_HASH?: string;
+        __pharmaForceRefresh?: () => void;
+      };
+      const bootHash = win.__PHARMA_VITE_REACT_HASH;
+      if (bootHash) {
+        try {
+          const res = await fetch('/__pharma_vite_hash', {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(1500),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { browserHash?: string };
+            if (data?.browserHash && data.browserHash !== bootHash) {
+              const key = 'pharma_vite_hash_reload_at';
+              const prev = Number(sessionStorage.getItem(key) || '0');
+              if (!prev || Date.now() - prev > 15000) {
+                sessionStorage.setItem(key, String(Date.now()));
+                if (typeof win.__pharmaForceRefresh === 'function') {
+                  win.__pharmaForceRefresh();
+                } else {
+                  window.location.reload();
+                }
+                return await new Promise<never>(() => {});
+              }
+            }
+          }
+        } catch {
+          // Non-fatal; proceed to loader()
+        }
+      }
+    }
+
     try {
       return await loader();
     } catch (firstErr) {

@@ -55,6 +55,21 @@ async function startServer() {
         next();
       }
     });
+    app.get('/__pharma_vite_hash', async (_req: Request, res: Response) => {
+      try {
+        const result = await vite.transformRequest('/src/main.tsx');
+        const match = result?.code?.match(/\/node_modules\/\.vite\/deps\/[^"']+\?v=([a-f0-9]+)/);
+        res.status(200);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ browserHash: match?.[1] || '' });
+      } catch {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ browserHash: '' });
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

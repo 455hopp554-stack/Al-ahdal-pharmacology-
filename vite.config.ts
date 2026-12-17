@@ -95,9 +95,29 @@ export default defineConfig(() => {
       },
     ],
     resolve: {
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'lucide-react',
+        'idb',
+        'dompurify',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        '@zxing/library',
+        'pdfjs-dist',
+        'xlsx',
+        'workbox-window',
+      ],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
