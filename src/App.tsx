@@ -104,6 +104,11 @@ import { VoiceSearchButton } from './components/VoiceSearchButton';
 import { HomeView } from './views/HomeView';
 import { CategoriesView } from './views/CategoriesView';
 import { DrugsSearchView } from './views/DrugsSearchView';
+import { ImageLightboxModal } from './components/ImageLightboxModal';
+import {
+  subscribeDrugImageLightbox,
+  type DrugLightboxRequest,
+} from './utils/drugLightboxBridge';
 
 function lazyWithRetry<T extends React.ComponentType<any>>(
   loader: () => Promise<{ default: T }>
@@ -466,6 +471,7 @@ export default function App() {
   const [sheetDrugId, setSheetDrugId] = useState<string | null>(
     () => initialNav?.sheetDrugId ?? null
   );
+  const [cardLightbox, setCardLightbox] = useState<DrugLightboxRequest | null>(null);
   const [editingDrugId, setEditingDrugId] = useState<string | null>(
     () => initialNav?.editingDrugId ?? null
   );
@@ -633,6 +639,7 @@ export default function App() {
       Boolean(categoryModal) ||
       syncModalOpen ||
       Boolean(sheetDrugId) ||
+      Boolean(cardLightbox) ||
       showInstallGuide;
     setPwaAutoReloadPaused(shouldPause);
   }, [
@@ -642,8 +649,15 @@ export default function App() {
     categoryModal,
     syncModalOpen,
     sheetDrugId,
+    cardLightbox,
     showInstallGuide,
   ]);
+
+  useEffect(() => {
+    return subscribeDrugImageLightbox((req) => {
+      setCardLightbox(req);
+    });
+  }, []);
 
   // Safety guard: guarantee document scroll is never left stuck hidden when no scroll-locking modal is open
   useEffect(() => {
@@ -2477,6 +2491,14 @@ export default function App() {
         </LazyModalBoundary>
       )}
       </div>
+      {cardLightbox && (
+        <ImageLightboxModal
+          open={Boolean(cardLightbox)}
+          images={cardLightbox.images}
+          initialIndex={cardLightbox.initialIndex}
+          onClose={() => setCardLightbox(null)}
+        />
+      )}
       <BarcodePrintPortal />
       <EmergencyPrintPortal />
     </>
