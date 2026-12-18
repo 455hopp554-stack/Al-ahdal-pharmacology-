@@ -27,6 +27,8 @@ export interface InteractionExtendedAuditMeta {
   canCombineGuidance?: string;
   monitoringAndDoseGuidance?: string;
   warningSigns?: string;
+  linkedDrugIds?: string[];
+  linkedDrugNames?: string[];
   sources: InteractionCitationSource[];
   addedAt: string;
   lastCheckedAt?: string;
@@ -243,6 +245,12 @@ export async function saveInteractionAuditMeta(
       monitoringAndDoseGuidance:
         update.monitoringAndDoseGuidance || prev?.monitoringAndDoseGuidance,
       warningSigns: update.warningSigns || prev?.warningSigns,
+      linkedDrugIds: Array.from(
+        new Set([...(prev?.linkedDrugIds || []), ...(update.linkedDrugIds || [])])
+      ),
+      linkedDrugNames: Array.from(
+        new Set([...(prev?.linkedDrugNames || []), ...(update.linkedDrugNames || [])])
+      ),
       sources: Array.from(mergedSourcesMap.values()),
       addedAt: prev?.addedAt || update.addedAt || new Date().toISOString(),
       lastCheckedAt: update.lastCheckedAt || new Date().toISOString(),

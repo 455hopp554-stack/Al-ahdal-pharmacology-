@@ -404,7 +404,11 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
         if (tA.drug) {
           for (const inter of tA.drug.interactions) {
             const targetSub = inter.interactingSubstance || '';
-            if (bNames.some((b) => substancesOrAliasesMatch(b, targetSub))) {
+            const interMeta = auditMetaMap[`drugInt:${inter.id}`];
+            const linkedMatch = Boolean(
+              tB.drug && interMeta?.linkedDrugIds?.includes(tB.drug.id)
+            );
+            if (linkedMatch || bNames.some((b) => substancesOrAliasesMatch(b, targetSub))) {
               const key = `rec:${inter.id}:${tB.key}`;
               if (!seen.has(key)) {
                 seen.add(key);
@@ -442,7 +446,11 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
         if (tB.drug) {
           for (const inter of tB.drug.interactions) {
             const targetSub = inter.interactingSubstance || '';
-            if (aNames.some((a) => substancesOrAliasesMatch(a, targetSub))) {
+            const interMeta = auditMetaMap[`drugInt:${inter.id}`];
+            const linkedMatch = Boolean(
+              tA.drug && interMeta?.linkedDrugIds?.includes(tA.drug.id)
+            );
+            if (linkedMatch || aNames.some((a) => substancesOrAliasesMatch(a, targetSub))) {
               const key = `rec:${inter.id}:${tA.key}`;
               if (!seen.has(key)) {
                 seen.add(key);
@@ -479,7 +487,7 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
     }
 
     return hits.sort((a, b) => severityRankOrder(a.severity) - severityRankOrder(b.severity));
-  }, [targets, interactionRules]);
+  }, [targets, interactionRules, auditMetaMap]);
 
   const handleRunAiResearch = async (forceRefresh = false) => {
     if (activeSearchSubstances.length < 2) {
@@ -554,7 +562,8 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
     }
   };
 
-  const findTargetDrugIdForSubstance = (substance: string): string | null => {
+  const findTargetDrugIdsForSubstance = (substance: string): string[] => {
+    const ids: string[] = [];
     for (const t of targets) {
       if (!t.drug) continue;
       const names = [
@@ -563,10 +572,10 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
         ...t.substances.map((s) => s.name),
       ].filter(Boolean);
       if (names.some((n) => substancesOrAliasesMatch(n, substance))) {
-        return t.drug.id;
+        ids.push(t.drug.id);
       }
     }
-    return null;
+    return ids;
   };
 
   const findLocalMatchForAiPair = (pair: ClinicalInteractionPairResult): DetectedInteractionHit | null => {
@@ -582,9 +591,12 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
   };
 
   const openSavePairModal = (pair: ClinicalInteractionPairResult) => {
-    const idA = findTargetDrugIdForSubstance(pair.canonicalA || pair.substanceA);
-    const idB = findTargetDrugIdForSubstance(pair.canonicalB || pair.substanceB);
-    setSaveDraft(aiPairToSaveDraft(pair, idA, idB));
+    const idsA = findTargetDrugIdsForSubstance(pair.canonicalA || pair.substanceA);
+    const idsB = findTargetDrugIdsForSubstance(pair.canonicalB || pair.substanceB);
+    const draft = aiPairToSaveDraft(pair, idsA[0] || null, idsB[0] || null);
+    draft.preferredDrugIdsA = idsA;
+    draft.preferredDrugIdsB = idsB;
+    setSaveDraft(draft);
     setSaveModalOpen(true);
   };
 

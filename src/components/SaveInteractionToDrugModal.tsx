@@ -49,6 +49,8 @@ export interface SaveInteractionDraft {
   sources: InteractionCitationSource[];
   preferredDrugIdA?: string | null;
   preferredDrugIdB?: string | null;
+  preferredDrugIdsA?: string[];
+  preferredDrugIdsB?: string[];
   origin: 'ai_external' | 'multi_source_verified' | 'local';
 }
 
@@ -61,24 +63,23 @@ interface SaveInteractionToDrugModalProps {
   onSaved: (summaryAr: string) => Promise<void>;
 }
 
-function findBestMatchingDrugId(
+function findAllMatchingDrugs(
   substance: string,
   drugs: DrugFull[],
-  preferredId?: string | null
-): string {
-  if (preferredId && drugs.some((d) => d.id === preferredId)) {
-    return preferredId;
-  }
-  const aliases = expandSubstanceAliases(substance);
-  for (const d of drugs) {
+  canonical?: string
+): DrugFull[] {
+  const aliases = Array.from(
+    new Set([
+      ...expandSubstanceAliases(substance),
+      ...(canonical ? expandSubstanceAliases(canonical) : []),
+    ])
+  );
+  return drugs.filter((d) => {
     const names = [d.genericName, d.brandName, ...d.ingredients.map((i) => i.name)].filter(
       Boolean
     );
-    if (names.some((n) => aliases.some((a) => substancesOrAliasesMatch(n, a)))) {
-      return d.id;
-    }
-  }
-  return '';
+    return names.some((n) => aliases.some((a) => substancesOrAliasesMatch(n, a)));
+  });
 }
 
 function findExistingDrugInteraction(
@@ -93,6 +94,228 @@ function findExistingDrugInteraction(
   );
 }
 
+interface MultiDrugPickerPanelProps {
+  substanceLabel: string;
+  otherSubstance: string;
+  allDrugs: DrugFull[];
+  matchingDrugs: DrugFull[];
+  selectedIds: string[];
+  searchQuery: string;
+  showAll: boolean;
+  onSearchChange: (value: string) => void;
+  onToggleShowAll: () => void;
+  onToggleId: (drugId: string) => void;
+  onSelectAllVisible: (visibleIds: string[]) => void;
+  onClearSelection: () => void;
+}
+
+const MultiDrugPickerPanel: React.FC<MultiDrugPickerPanelProps> = ({
+  substanceLabel,
+  otherSubstance,
+  allDrugs,
+  matchingDrugs,
+  selectedIds,
+  searchQuery,
+  showAll,
+  onSearchChange,
+  onToggleShowAll,
+  onToggleId,
+  onSelectAllVisible,
+  onClearSelection,
+}) => {
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const matchingIdSet = useMemo(() => new Set(matchingDrugs.map((d) => d.id)), [matchingDrugs]);
+  const drugMap = useMemo(() => new Map(allDrugs.map((d) => [d.id, d])), [allDrugs]);
+
+  const visibleDrugs = useMemo(() => {
+    const q = normalizeText(searchQuery);
+    const prioritized = [
+      ...matchingDrugs,
+      ...allDrugs.filter((d) => !matchingIdSet.has(d.id)),
+    ];
+
+    if (q) {
+      return prioritized
+        .filter((d) =>
+          normalizeText(
+            `${d.brandName} ${d.genericName} ${d.strength} ${d.manufacturer} ${d.ingredients.map((i) => i.name).join(' ')}`
+          ).includes(q)
+        )
+        .slice(0, 60);
+    }
+
+    if (!showAll && matchingDrugs.length > 0) {
+      return matchingDrugs;
+    }
+
+    return prioritized.slice(0, 60);
+  }, [allDrugs, matchingDrugs, matchingIdSet, searchQuery, showAll]);
+
+  const selectedDrugs = useMemo(
+    () => selectedIds.map((id) => drugMap.get(id)).filter((d): d is DrugFull => Boolean(d)),
+    [selectedIds, drugMap]
+  );
+
+  const visibleIds = useMemo(() => visibleDrugs.map((d) => d.id), [visibleDrugs]);
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedSet.has(id));
+
+  return (
+    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5 flex flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 min-w-0">
+          <span className="truncate">ملفات الدواء لـ ({substanceLabel})</span>
+        </div>
+        <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 text-[10px] font-bold shrink-0">
+          المحددة: {selectedIds.length}
+        </span>
+      </div>
+
+      {/* Search + Select All / Clear controls */}
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2" />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+          placeholder="تصفية ملفات الأدوية بالاسم التجاري أو العلمي..."
+          className="w-full pr-8 pl-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px]"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={visibleIds.length === 0 || allVisibleSelected}
+            onClick={() => onSelectAllVisible(visibleIds)}
+            className="px-2 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 font-semibold disabled:opacity-40 hover:bg-sky-100 dark:hover:bg-sky-900/50"
+          >
+            تحديد الكل ({visibleIds.length})
+          </button>
+          <button
+            type="button"
+            disabled={selectedIds.length === 0}
+            onClick={onClearSelection}
+            className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-semibold disabled:opacity-40 hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            إلغاء التحديد
+          </button>
+        </div>
+
+        {matchingDrugs.length > 0 && !searchQuery.trim() && (
+          <button
+            type="button"
+            onClick={onToggleShowAll}
+            className="text-[10px] font-semibold text-sky-700 dark:text-sky-400 hover:underline"
+          >
+            {showAll
+              ? `إظهار المطابقة فقط (${matchingDrugs.length})`
+              : `عرض كل الأدوية (${allDrugs.length})`}
+          </button>
+        )}
+      </div>
+
+      {/* Selected Drug Names Chips */}
+      {selectedDrugs.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800">
+          {selectedDrugs.map((d) => {
+            const existing = findExistingDrugInteraction(d, otherSubstance);
+            const label = d.brandName || d.genericName;
+            return (
+              <span
+                key={d.id}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                  existing
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                    : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200'
+                }`}
+              >
+                <span className="truncate max-w-[140px]">
+                  {label}
+                  {d.strength ? ` ${d.strength}` : ''}
+                </span>
+                {existing && <span title="مسجل مسبقاً">•</span>}
+                <button
+                  type="button"
+                  onClick={() => onToggleId(d.id)}
+                  className="hover:text-rose-600 p-0.5"
+                  aria-label={`إزالة ${label}`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Multi-Select Scrollable Checkbox List */}
+      <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80 bg-slate-50/50 dark:bg-slate-950/40">
+        {visibleDrugs.length === 0 ? (
+          <div className="p-3 text-center text-[11px] text-slate-500 dark:text-slate-400">
+            لا توجد ملفات أدوية مطابقة للبحث الحالي.
+          </div>
+        ) : (
+          visibleDrugs.map((d) => {
+            const isChecked = selectedSet.has(d.id);
+            const isMatch = matchingIdSet.has(d.id);
+            const existing = findExistingDrugInteraction(d, otherSubstance);
+            const primaryName = d.brandName || d.genericName;
+
+            return (
+              <label
+                key={d.id}
+                className={`flex items-start gap-2.5 px-2.5 py-2 cursor-pointer transition-colors select-none ${
+                  isChecked
+                    ? 'bg-sky-50/90 dark:bg-sky-950/40'
+                    : 'hover:bg-slate-100/80 dark:hover:bg-slate-900/70'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onChange={() => onToggleId(d.id)}
+                  className="accent-sky-600 mt-0.5 w-4 h-4 shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-900 dark:text-white break-words">
+                      {primaryName}
+                    </span>
+                    {d.strength && (
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400" dir="ltr">
+                        {d.strength}
+                      </span>
+                    )}
+                    {isMatch && (
+                      <span className="px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[9px] font-bold">
+                        مطابق
+                      </span>
+                    )}
+                    {existing && (
+                      <span className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[9px] font-bold">
+                        مسجل مسبقاً ({existing.severity})
+                      </span>
+                    )}
+                  </div>
+                  {(d.genericName && d.brandName) || d.dosageForm ? (
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
+                      {[d.genericName !== primaryName ? d.genericName : '', d.dosageForm]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  ) : null}
+                </div>
+              </label>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProps> = ({
   open,
   draft,
@@ -101,12 +324,12 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
   onClose,
   onSaved,
 }) => {
-  const [drugIdA, setDrugIdA] = useState('');
-  const [drugIdB, setDrugIdB] = useState('');
+  const [selectedDrugIdsA, setSelectedDrugIdsA] = useState<string[]>([]);
+  const [selectedDrugIdsB, setSelectedDrugIdsB] = useState<string[]>([]);
   const [searchDrugA, setSearchDrugA] = useState('');
   const [searchDrugB, setSearchDrugB] = useState('');
-  const [saveToA, setSaveToA] = useState(false);
-  const [saveToB, setSaveToB] = useState(false);
+  const [showAllDrugsA, setShowAllDrugsA] = useState(false);
+  const [showAllDrugsB, setShowAllDrugsB] = useState(false);
   const [saveAsLocalRule, setSaveAsLocalRule] = useState(true);
   const [allowOverwriteExisting, setAllowOverwriteExisting] = useState(false);
 
@@ -122,18 +345,53 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const matchingDrugsA = useMemo(
+    () => (draft ? findAllMatchingDrugs(draft.substanceA, drugs, draft.canonicalA) : []),
+    [draft, drugs]
+  );
+  const matchingDrugsB = useMemo(
+    () => (draft ? findAllMatchingDrugs(draft.substanceB, drugs, draft.canonicalB) : []),
+    [draft, drugs]
+  );
+
   useEffect(() => {
     if (!open || !draft) return;
-    const matchA = findBestMatchingDrugId(draft.substanceA, drugs, draft.preferredDrugIdA);
-    const matchB = findBestMatchingDrugId(draft.substanceB, drugs, draft.preferredDrugIdB);
-    setDrugIdA(matchA);
-    setDrugIdB(matchB && matchB !== matchA ? matchB : '');
-    setSaveToA(Boolean(matchA));
-    setSaveToB(Boolean(matchB && matchB !== matchA));
-    setSaveAsLocalRule(true);
-    setAllowOverwriteExisting(false);
+
+    const preferredA = Array.from(
+      new Set([
+        ...(draft.preferredDrugIdsA || []),
+        ...(draft.preferredDrugIdA ? [draft.preferredDrugIdA] : []),
+      ])
+    ).filter((id) => drugs.some((d) => d.id === id));
+
+    const preferredB = Array.from(
+      new Set([
+        ...(draft.preferredDrugIdsB || []),
+        ...(draft.preferredDrugIdB ? [draft.preferredDrugIdB] : []),
+      ])
+    ).filter((id) => drugs.some((d) => d.id === id) && !preferredA.includes(id));
+
+    const initA =
+      preferredA.length > 0
+        ? preferredA
+        : matchingDrugsA.length === 1
+        ? [matchingDrugsA[0].id]
+        : [];
+    const initB =
+      preferredB.length > 0
+        ? preferredB
+        : matchingDrugsB.length === 1 && !initA.includes(matchingDrugsB[0].id)
+        ? [matchingDrugsB[0].id]
+        : [];
+
+    setSelectedDrugIdsA(initA);
+    setSelectedDrugIdsB(initB);
     setSearchDrugA('');
     setSearchDrugB('');
+    setShowAllDrugsA(false);
+    setShowAllDrugsB(false);
+    setSaveAsLocalRule(true);
+    setAllowOverwriteExisting(false);
 
     setSeverity(draft.severity);
     setMechanism(draft.mechanism || '');
@@ -159,16 +417,16 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
     const originPrefix =
       draft.origin === 'multi_source_verified'
         ? 'بحث سريري متعدد المصادر'
+        : draft.origin === 'local'
+        ? 'قاعدة التداخلات المحلية'
         : 'مكتشف من بحث خارجي بالذكاء الاصطناعي';
-    setSourceName(
-      primarySrc ? `${originPrefix} — ${primarySrc.sourceName}` : originPrefix
-    );
+    setSourceName(primarySrc ? `${originPrefix} — ${primarySrc.sourceName}` : originPrefix);
     setSourceUrl(primarySrc?.url || '');
     setExtraSources(draft.sources || []);
     setNewExtraSourceTitle('');
     setNewExtraSourceUrl('');
     setErrorMsg('');
-  }, [open, draft, drugs]);
+  }, [open, draft, drugs, matchingDrugsA, matchingDrugsB]);
 
   useEffect(() => {
     if (!open) return;
@@ -180,37 +438,36 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
   }, [open, saving, onClose]);
 
   const drugMap = useMemo(() => new Map(drugs.map((d) => [d.id, d])), [drugs]);
-  const selectedDrugA = drugIdA ? drugMap.get(drugIdA) : undefined;
-  const selectedDrugB = drugIdB ? drugMap.get(drugIdB) : undefined;
 
-  const filteredDrugsA = useMemo(() => {
-    const q = normalizeText(searchDrugA);
-    if (!q) return drugs.slice(0, 25);
-    return drugs
-      .filter((d) =>
-        normalizeText(`${d.brandName} ${d.genericName} ${d.ingredients.map((i) => i.name).join(' ')}`).includes(q)
-      )
-      .slice(0, 25);
-  }, [drugs, searchDrugA]);
-
-  const filteredDrugsB = useMemo(() => {
-    const q = normalizeText(searchDrugB);
-    if (!q) return drugs.slice(0, 25);
-    return drugs
-      .filter((d) =>
-        normalizeText(`${d.brandName} ${d.genericName} ${d.ingredients.map((i) => i.name).join(' ')}`).includes(q)
-      )
-      .slice(0, 25);
-  }, [drugs, searchDrugB]);
-
-  const existingInA = useMemo(
-    () => (draft ? findExistingDrugInteraction(selectedDrugA, draft.substanceB) : null),
-    [selectedDrugA, draft]
+  const selectedDrugsA = useMemo(
+    () => selectedDrugIdsA.map((id) => drugMap.get(id)).filter((d): d is DrugFull => Boolean(d)),
+    [selectedDrugIdsA, drugMap]
   );
-  const existingInB = useMemo(
-    () => (draft ? findExistingDrugInteraction(selectedDrugB, draft.substanceA) : null),
-    [selectedDrugB, draft]
+  const selectedDrugsB = useMemo(
+    () => selectedDrugIdsB.map((id) => drugMap.get(id)).filter((d): d is DrugFull => Boolean(d)),
+    [selectedDrugIdsB, drugMap]
   );
+
+  const existingInSelectedA = useMemo(() => {
+    if (!draft) return [];
+    return selectedDrugsA
+      .map((drug) => {
+        const existing = findExistingDrugInteraction(drug, draft.substanceB);
+        return existing ? { drug, existing } : null;
+      })
+      .filter((x): x is { drug: DrugFull; existing: DrugInteraction } => Boolean(x));
+  }, [selectedDrugsA, draft]);
+
+  const existingInSelectedB = useMemo(() => {
+    if (!draft) return [];
+    return selectedDrugsB
+      .map((drug) => {
+        const existing = findExistingDrugInteraction(drug, draft.substanceA);
+        return existing ? { drug, existing } : null;
+      })
+      .filter((x): x is { drug: DrugFull; existing: DrugInteraction } => Boolean(x));
+  }, [selectedDrugsB, draft]);
+
   const existingRule = useMemo(() => {
     if (!draft) return null;
     return (
@@ -225,11 +482,25 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
   }, [interactionRules, draft]);
 
   const hasAnyDuplicate =
-    Boolean(saveToA && existingInA) ||
-    Boolean(saveToB && existingInB) ||
+    existingInSelectedA.length > 0 ||
+    existingInSelectedB.length > 0 ||
     Boolean(saveAsLocalRule && existingRule);
 
   if (!open || !draft) return null;
+
+  const toggleIdInList = (
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    id: string
+  ) => {
+    setter((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const selectAllVisibleInList = (
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    visibleIds: string[]
+  ) => {
+    setter((prev) => Array.from(new Set([...prev, ...visibleIds])));
+  };
 
   const handleAddExtraSource = () => {
     const title = newExtraSourceTitle.trim();
@@ -256,21 +527,13 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!saveToA && !saveToB && !saveAsLocalRule) {
+    if (selectedDrugIdsA.length === 0 && selectedDrugIdsB.length === 0 && !saveAsLocalRule) {
       setErrorMsg('اختر ملف دواء واحداً على الأقل أو فعّل الحفظ في سجل التداخلات المحلية.');
-      return;
-    }
-    if (saveToA && !drugIdA) {
-      setErrorMsg('يرجى تحديد ملف الدواء الأول أو إلغاء تحديد خياره.');
-      return;
-    }
-    if (saveToB && !drugIdB) {
-      setErrorMsg('يرجى تحديد ملف الدواء الثاني أو إلغاء تحديد خياره.');
       return;
     }
     if (hasAnyDuplicate && !allowOverwriteExisting) {
       setErrorMsg(
-        'يوجد تداخل مسجل مسبقاً في أحد الأهداف المحددة. فعّل خيار «تحديث التداخل المسجل مسبقاً بعد المراجعة» لمنع التكرار.'
+        'يوجد تداخل مسجل مسبقاً في أحد الملفات أو القواعد المحددة. فعّل خيار «تحديث التداخل المسجل مسبقاً بعد المراجعة» لمنع التكرار.'
       );
       return;
     }
@@ -280,25 +543,37 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
     try {
       const nowIso = new Date().toISOString();
       const dateStr = nowIso.slice(0, 10);
-      const richDescription = [
-        draft.evidenceLevelAr ? `قوة الدليل: ${draft.evidenceLevelAr}` : '',
-        `تاريخ الإضافة/المراجعة: ${dateStr}`,
-        extraSources.length > 1
-          ? `المراجع (${extraSources.length}): ${extraSources.map((s) => s.sourceName).join(' • ')}`
-          : '',
-      ]
-        .filter(Boolean)
-        .join(' | ');
 
-      const savedTargets: string[] = [];
+      const linkedIdsForA = selectedDrugIdsB;
+      const linkedNamesForA = selectedDrugsB.map((d) => d.brandName || d.genericName).filter(Boolean);
+      const linkedIdsForB = selectedDrugIdsA;
+      const linkedNamesForB = selectedDrugsA.map((d) => d.brandName || d.genericName).filter(Boolean);
 
-      if (saveToA && drugIdA) {
+      const buildRichDescription = (counterpartNames: string[]) =>
+        [
+          draft.evidenceLevelAr ? `قوة الدليل: ${draft.evidenceLevelAr}` : '',
+          `تاريخ الإضافة/المراجعة: ${dateStr}`,
+          sourceName ? `مصدر المعلومات: ${sourceName}` : '',
+          counterpartNames.length > 0
+            ? `مرتبط بملفات (${counterpartNames.length}): ${counterpartNames.join('، ')}`
+            : '',
+          extraSources.length > 1
+            ? `المراجع (${extraSources.length}): ${extraSources.map((s) => s.sourceName).join(' • ')}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' | ');
+
+      const savedFileNames: string[] = [];
+
+      for (const drugA of selectedDrugsA) {
+        const existingA = findExistingDrugInteraction(drugA, draft.substanceB);
         const resA = await upsertDrugInteractionInFile(
-          drugIdA,
+          drugA.id,
           {
             interactingSubstance: draft.substanceB,
             severity,
-            description: richDescription,
+            description: buildRichDescription(linkedNamesForA),
             mechanism,
             effect: clinicalEffect,
             recommendation,
@@ -307,12 +582,14 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
           },
           {
             allowUpdateExisting: allowOverwriteExisting,
-            existingInteractionId: existingInA?.id,
+            existingInteractionId: existingA?.id,
             matchAliases: expandSubstanceAliases(draft.substanceB),
           }
         );
         if (resA.status === 'already_exists') {
-          setErrorMsg('التداخل موجود مسبقاً في ملف الدواء الأول؛ فعّل التحديث بعد المراجعة.');
+          setErrorMsg(
+            `التداخل موجود مسبقاً في ملف "${drugA.brandName || drugA.genericName}"؛ فعّل التحديث بعد المراجعة.`
+          );
           setSaving(false);
           return;
         }
@@ -324,6 +601,8 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
           canCombineGuidance: draft.canCombineGuidance,
           monitoringAndDoseGuidance: draft.monitoringAndDoseGuidance,
           warningSigns: draft.warningSigns,
+          linkedDrugIds: linkedIdsForA,
+          linkedDrugNames: linkedNamesForA,
           sources: extraSources,
           addedAt: nowIso,
           lastCheckedAt: nowIso,
@@ -333,20 +612,21 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
             summary:
               resA.status === 'updated'
                 ? 'تم تحديث التداخل بعد مراجعة الصيدلي'
-                : 'تمت إضافة التداخل من البحث السريري الخارجي بعد المراجعة',
-            previousSeverity: existingInA?.severity,
+                : 'تمت إضافة التداخل وحفظه في ملف الدواء بعد المراجعة',
+            previousSeverity: existingA?.severity,
           },
         });
-        savedTargets.push(selectedDrugA?.brandName || selectedDrugA?.genericName || 'الدواء الأول');
+        savedFileNames.push(drugA.brandName || drugA.genericName);
       }
 
-      if (saveToB && drugIdB) {
+      for (const drugB of selectedDrugsB) {
+        const existingB = findExistingDrugInteraction(drugB, draft.substanceA);
         const resB = await upsertDrugInteractionInFile(
-          drugIdB,
+          drugB.id,
           {
             interactingSubstance: draft.substanceA,
             severity,
-            description: richDescription,
+            description: buildRichDescription(linkedNamesForB),
             mechanism,
             effect: clinicalEffect,
             recommendation,
@@ -355,12 +635,14 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
           },
           {
             allowUpdateExisting: allowOverwriteExisting,
-            existingInteractionId: existingInB?.id,
+            existingInteractionId: existingB?.id,
             matchAliases: expandSubstanceAliases(draft.substanceA),
           }
         );
         if (resB.status === 'already_exists') {
-          setErrorMsg('التداخل موجود مسبقاً في ملف الدواء الثاني؛ فعّل التحديث بعد المراجعة.');
+          setErrorMsg(
+            `التداخل موجود مسبقاً في ملف "${drugB.brandName || drugB.genericName}"؛ فعّل التحديث بعد المراجعة.`
+          );
           setSaving(false);
           return;
         }
@@ -372,6 +654,8 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
           canCombineGuidance: draft.canCombineGuidance,
           monitoringAndDoseGuidance: draft.monitoringAndDoseGuidance,
           warningSigns: draft.warningSigns,
+          linkedDrugIds: linkedIdsForB,
+          linkedDrugNames: linkedNamesForB,
           sources: extraSources,
           addedAt: nowIso,
           lastCheckedAt: nowIso,
@@ -381,11 +665,16 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
             summary:
               resB.status === 'updated'
                 ? 'تم تحديث التداخل بعد مراجعة الصيدلي'
-                : 'تمت إضافة التداخل من البحث السريري الخارجي بعد المراجعة',
-            previousSeverity: existingInB?.severity,
+                : 'تمت إضافة التداخل وحفظه في ملف الدواء بعد المراجعة',
+            previousSeverity: existingB?.severity,
           },
         });
-        savedTargets.push(selectedDrugB?.brandName || selectedDrugB?.genericName || 'الدواء الثاني');
+        savedFileNames.push(drugB.brandName || drugB.genericName);
+      }
+
+      const summaryParts: string[] = [];
+      if (savedFileNames.length > 0) {
+        summaryParts.push(`${savedFileNames.length} ملف دواء (${savedFileNames.join('، ')})`);
       }
 
       if (saveAsLocalRule) {
@@ -409,6 +698,8 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
           canCombineGuidance: draft.canCombineGuidance,
           monitoringAndDoseGuidance: draft.monitoringAndDoseGuidance,
           warningSigns: draft.warningSigns,
+          linkedDrugIds: [...selectedDrugIdsA, ...selectedDrugIdsB],
+          linkedDrugNames: savedFileNames,
           sources: extraSources,
           addedAt: nowIso,
           lastCheckedAt: nowIso,
@@ -421,10 +712,10 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
             previousSeverity: existingRule?.severity,
           },
         });
-        savedTargets.push('سجل التداخلات المحلي');
+        summaryParts.push('سجل التداخلات المحلي');
       }
 
-      await onSaved(`تم حفظ التداخل بنجاح في: ${savedTargets.join(' + ')}`);
+      await onSaved(`تم اعتماد وحفظ التداخل المتبادل بنجاح في: ${summaryParts.join(' + ')}`);
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'تعذر حفظ التداخل.');
@@ -433,9 +724,11 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
     }
   };
 
+  const totalSelectedFiles = selectedDrugIdsA.length + selectedDrugIdsB.length;
+
   const modal = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-3 sm:p-4"
       dir="rtl"
       role="dialog"
       aria-modal="true"
@@ -446,7 +739,7 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -471,108 +764,55 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 text-xs">
           <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200 flex items-start gap-2">
             <Info className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              راجع التفاصيل السريرية أدناه وعدّلها عند الحاجة قبل الاعتماد. يمكنك حفظ التداخل داخل ملف الدواء الأول أو الثاني أو كليهما معاً، إضافةً إلى قاعدة التداخلات المحلية.
+              يمكنك تحديد ملف دواء واحد أو عدة ملفات لكل مادة علمية أدناه ليُحفظ التداخل متبادلاً في جميع الملفات المختارة دفعة واحدة، إضافةً إلى قاعدة التداخلات المحلية.
             </span>
           </div>
 
-          {/* Target Drug Files Selection */}
+          {/* Target Drug Files Multi-Selection */}
           <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800">
-            <div className="font-bold text-slate-900 dark:text-white">
-              1. اختيار ملفات الأدوية للحفظ
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-900 dark:text-white">
+                1. اختيار ملفات الأدوية للحفظ (متعدد)
+              </div>
+              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                إجمالي الملفات المختارة: {totalSelectedFiles}
+              </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {/* Drug A Picker */}
-              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-                <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={saveToA}
-                    onChange={(e) => setSaveToA(e.target.checked)}
-                    className="accent-sky-600"
-                  />
-                  <span>ملف الدواء لـ ({draft.substanceA})</span>
-                </label>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchDrugA}
-                    onChange={(e) => setSearchDrugA(e.target.value)}
-                    placeholder="تصفية قائمة الأدوية..."
-                    className="w-full pr-8 pl-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px]"
-                  />
-                </div>
-                <select
-                  value={drugIdA}
-                  onChange={(e) => {
-                    setDrugIdA(e.target.value);
-                    if (e.target.value) setSaveToA(true);
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]"
-                >
-                  <option value="">-- اختر ملف دواء --</option>
-                  {filteredDrugsA.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.brandName || d.genericName}
-                      {d.genericName && d.brandName ? ` (${d.genericName})` : ''}
-                    </option>
-                  ))}
-                </select>
-                {saveToA && existingInA && (
-                  <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
-                    مسجل مسبقاً مع <strong>{existingInA.interactingSubstance}</strong> ({existingInA.severity}).
-                  </div>
-                )}
-              </div>
+              <MultiDrugPickerPanel
+                substanceLabel={draft.substanceA}
+                otherSubstance={draft.substanceB}
+                allDrugs={drugs}
+                matchingDrugs={matchingDrugsA}
+                selectedIds={selectedDrugIdsA}
+                searchQuery={searchDrugA}
+                showAll={showAllDrugsA}
+                onSearchChange={setSearchDrugA}
+                onToggleShowAll={() => setShowAllDrugsA((prev) => !prev)}
+                onToggleId={(id) => toggleIdInList(setSelectedDrugIdsA, id)}
+                onSelectAllVisible={(ids) => selectAllVisibleInList(setSelectedDrugIdsA, ids)}
+                onClearSelection={() => setSelectedDrugIdsA([])}
+              />
 
-              {/* Drug B Picker */}
-              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-                <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={saveToB}
-                    onChange={(e) => setSaveToB(e.target.checked)}
-                    className="accent-sky-600"
-                  />
-                  <span>ملف الدواء لـ ({draft.substanceB})</span>
-                </label>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchDrugB}
-                    onChange={(e) => setSearchDrugB(e.target.value)}
-                    placeholder="تصفية قائمة الأدوية..."
-                    className="w-full pr-8 pl-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px]"
-                  />
-                </div>
-                <select
-                  value={drugIdB}
-                  onChange={(e) => {
-                    setDrugIdB(e.target.value);
-                    if (e.target.value) setSaveToB(true);
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]"
-                >
-                  <option value="">-- اختر ملف دواء --</option>
-                  {filteredDrugsB.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.brandName || d.genericName}
-                      {d.genericName && d.brandName ? ` (${d.genericName})` : ''}
-                    </option>
-                  ))}
-                </select>
-                {saveToB && existingInB && (
-                  <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
-                    مسجل مسبقاً مع <strong>{existingInB.interactingSubstance}</strong> ({existingInB.severity}).
-                  </div>
-                )}
-              </div>
+              <MultiDrugPickerPanel
+                substanceLabel={draft.substanceB}
+                otherSubstance={draft.substanceA}
+                allDrugs={drugs}
+                matchingDrugs={matchingDrugsB}
+                selectedIds={selectedDrugIdsB}
+                searchQuery={searchDrugB}
+                showAll={showAllDrugsB}
+                onSearchChange={setSearchDrugB}
+                onToggleShowAll={() => setShowAllDrugsB((prev) => !prev)}
+                onToggleId={(id) => toggleIdInList(setSelectedDrugIdsB, id)}
+                onSelectAllVisible={(ids) => selectAllVisibleInList(setSelectedDrugIdsB, ids)}
+                onClearSelection={() => setSelectedDrugIdsB([])}
+              />
             </div>
 
             <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
@@ -593,7 +833,17 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>هذا التداخل مسجل مسبقاً — منع التكرار التلقائي</span>
                 </div>
-                {existingRule && (
+                {(existingInSelectedA.length > 0 || existingInSelectedB.length > 0) && (
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                    ملفات تحتوي على هذا التداخل مسبقاً:{' '}
+                    <strong>
+                      {[...existingInSelectedA, ...existingInSelectedB]
+                        .map((x) => `${x.drug.brandName || x.drug.genericName} (${x.existing.severity})`)
+                        .join('، ')}
+                    </strong>
+                  </p>
+                )}
+                {existingRule && saveAsLocalRule && (
                   <p className="text-[11px] text-amber-800 dark:text-amber-300">
                     المسجل حالياً في القواعد: <strong>{existingRule.substanceA} × {existingRule.substanceB}</strong> ({existingRule.severity}) — المرجع: {existingRule.referenceName || 'محلي'}
                   </p>
@@ -605,7 +855,7 @@ export const SaveInteractionToDrugModal: React.FC<SaveInteractionToDrugModalProp
                     onChange={(e) => setAllowOverwriteExisting(e.target.checked)}
                     className="accent-amber-600"
                   />
-                  <span>تمت مراجعة الفروقات وأوافق على تحديث التداخل المسجل مسبقاً</span>
+                  <span>تمت مراجعة الفروقات وأوافق على تحديث التداخل المسجل مسبقاً (دون تكرار)</span>
                 </label>
               </div>
             )}
