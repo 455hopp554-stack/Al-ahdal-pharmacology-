@@ -2083,8 +2083,19 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                         </p>
                       )}
                       {(inter.sourceName || inter.sourceUrl) && (
-                        <div className="text-[11px] opacity-80">
-                          المصدر: {inter.sourceName || inter.sourceUrl}
+                        <div className="text-[11px] opacity-80 flex flex-wrap items-center gap-2 pt-0.5">
+                          <span>المصدر: {inter.sourceName || 'مرجع علمي'}</span>
+                          {inter.sourceUrl && /^https?:\/\//i.test(inter.sourceUrl.trim()) && (
+                            <a
+                              href={inter.sourceUrl.trim()}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 underline font-semibold"
+                            >
+                              <span>فتح المصدر</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
                         </div>
                       )}
                     </div>

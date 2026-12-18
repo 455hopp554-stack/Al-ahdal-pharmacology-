@@ -38,6 +38,7 @@ import type {
   GpSourceMeta,
   GpTopic,
   InteractionRule,
+  InteractionSeverity,
   MarketAvailabilityRecord,
   MedicalReference,
   NoteAttachment,
@@ -4493,6 +4494,141 @@ export async function deleteInteractionRule(ruleId: string): Promise<void> {
       },
     });
   }
+}
+
+export async function upsertDrugInteractionInFile(
+  drugId: string,
+  input: {
+    interactingSubstance: string;
+    severity: InteractionSeverity;
+    description: string;
+    mechanism?: string;
+    effect?: string;
+    recommendation?: string;
+    sourceName?: string;
+    sourceUrl?: string;
+  },
+  options?: {
+    allowUpdateExisting?: boolean;
+    existingInteractionId?: string;
+    matchAliases?: string[];
+  }
+): Promise<{ status: 'created' | 'updated' | 'already_exists'; interaction: DrugInteraction }> {
+  const db = await getDB();
+  const drug = await db.get('drugs', drugId);
+  if (!drug) {
+    throw new Error('لم يتم العثور على ملف الدواء المطلوب.');
+  }
+
+  const cleanSubstance = formatEnglishMedicalText(input.interactingSubstance.trim());
+  const normTarget = normalizeText(cleanSubstance);
+  const aliasNorms = Array.from(
+    new Set([
+      normTarget,
+      ...(options?.matchAliases || []).map((a) => normalizeText(a)).filter(Boolean),
+    ])
+  ).filter(Boolean);
+
+  const existingList = await db.getAllFromIndex('drugInteractions', 'by-drugId', drugId);
+  const duplicateMatch = existingList.find((item) => {
+    if (options?.existingInteractionId && item.id === options.existingInteractionId) return true;
+    const itemNorm = normalizeText(item.interactingSubstance || '');
+    if (!itemNorm) return false;
+    return aliasNorms.some(
+      (a) =>
+        itemNorm === a ||
+        (a.length >= 4 && itemNorm.includes(a)) ||
+        (itemNorm.length >= 4 && a.includes(itemNorm))
+    );
+  });
+
+  if (duplicateMatch && !options?.allowUpdateExisting) {
+    return { status: 'already_exists', interaction: duplicateMatch };
+  }
+
+  const now = new Date().toISOString();
+  const id = duplicateMatch?.id || options?.existingInteractionId || generateId();
+  const mechanism = formatRichHtmlEnglishText((input.mechanism || '').trim());
+  const effect = formatRichHtmlEnglishText((input.effect || '').trim());
+  const recommendation = formatRichHtmlEnglishText((input.recommendation || '').trim());
+  const description =
+    formatRichHtmlEnglishText((input.description || '').trim()) ||
+    [mechanism, effect, recommendation].filter(Boolean).join(' — ');
+
+  const record: DrugInteraction = {
+    id,
+    drugId,
+    interactingSubstance: cleanSubstance,
+    severity: input.severity,
+    description,
+    mechanism: cleanOptionalText(mechanism),
+    effect: cleanOptionalText(effect),
+    recommendation: cleanOptionalText(recommendation),
+    sourceName: cleanOptionalText(formatEnglishMedicalText((input.sourceName || '').trim())),
+    sourceUrl: cleanOptionalText((input.sourceUrl || '').trim()),
+  };
+
+  await db.put('drugInteractions', record);
+
+  const drugLabel = drug.brandName || drug.genericName || 'دواء';
+  const historyEntry: ChangeHistoryEntry = {
+    id: generateId(),
+    entityType: 'interaction',
+    entityId: record.id,
+    entityName: `${drugLabel} × ${record.interactingSubstance}`,
+    action: duplicateMatch ? 'update' : 'create',
+    summary: duplicateMatch
+      ? `تم تحديث التداخل الدوائي في ملف "${drugLabel}" مع "${record.interactingSubstance}"`
+      : `تمت إضافة تداخل دوائي معتمد إلى ملف "${drugLabel}" مع "${record.interactingSubstance}"`,
+    timestamp: now,
+  };
+  await db.put('changeHistory', historyEntry);
+
+  await queueSyncEntries([
+    {
+      entityType: 'drugInteractions',
+      entityId: record.id,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt: duplicateMatch ? now : null,
+    },
+    {
+      entityType: 'changeHistory',
+      entityId: historyEntry.id,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt: null,
+    },
+  ]);
+
+  return { status: duplicateMatch ? 'updated' : 'created', interaction: record };
+}
+
+export async function deleteDrugInteractionFromFile(
+  drugId: string,
+  interactionId: string
+): Promise<void> {
+  const db = await getDB();
+  const existing = await db.get('drugInteractions', interactionId);
+  if (!existing || existing.drugId !== drugId) return;
+  const drug = await db.get('drugs', drugId);
+  const now = new Date().toISOString();
+
+  await db.delete('drugInteractions', interactionId);
+  const historyEntry: ChangeHistoryEntry = {
+    id: generateId(),
+    entityType: 'interaction',
+    entityId: interactionId,
+    entityName: `${drug?.brandName || drug?.genericName || 'دواء'} × ${existing.interactingSubstance}`,
+    action: 'delete',
+    summary: `تم حذف التداخل مع "${existing.interactingSubstance}" من ملف الدواء`,
+    timestamp: now,
+  };
+  await db.put('changeHistory', historyEntry);
+  await queueSyncEntries([
+    { entityType: 'drugInteractions', entityId: interactionId, action: 'delete', updatedAt: now },
+    { entityType: 'changeHistory', entityId: historyEntry.id, action: 'upsert', updatedAt: now, baseUpdatedAt: null },
+  ]);
 }
 
 export async function clearChangeHistory(): Promise<void> {

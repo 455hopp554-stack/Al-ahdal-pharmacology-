@@ -89,6 +89,7 @@ import {
   runPackagingImageComparison,
   runServerDuplicateCheck,
 } from './drugConflictServer.ts';
+import { runAiDrugInteractionResearch } from './drugInteractionsAi.ts';
 
 const PRIMARY_MODEL_ID = CENTRAL_GEMINI_PRIMARY_MODEL;
 const FALLBACK_MODEL_ID = CENTRAL_GEMINI_FALLBACK_MODEL;
@@ -4243,6 +4244,38 @@ Return ONLY valid JSON with identical keys and Arabic clinical text values.
       const responsePayload = { results: items };
       setCachedValue(fdaLeafletCache, cacheKey, responsePayload);
       res.json(responsePayload);
+    } catch (err) {
+      handleAiError(err, res);
+    }
+  });
+
+  // AI-Powered Clinical Pharmacology Drug Interaction Research (OpenFDA + DailyMed + PubMed + MedlinePlus + Gemini Search Grounding)
+  app.post('/api/interactions/research', async (req: Request, res: Response) => {
+    const body = req.body as {
+      substances?: unknown;
+      forceRefresh?: boolean;
+    };
+    const rawList = Array.isArray(body?.substances) ? body.substances : [];
+    const substances = rawList
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => s.trim().slice(0, 120))
+      .filter((s) => s.length >= 2)
+      .slice(0, 8);
+
+    if (substances.length < 2) {
+      res.status(400).json({
+        error: 'يرجى إدخال مادتين علميتين على الأقل لإجراء البحث السريري عن التداخلات.',
+        code: 'INSUFFICIENT_SUBSTANCES',
+      });
+      return;
+    }
+
+    try {
+      const result = await runAiDrugInteractionResearch({
+        substances,
+        forceRefresh: Boolean(body?.forceRefresh),
+      });
+      res.json(result);
     } catch (err) {
       handleAiError(err, res);
     }
