@@ -396,5 +396,81 @@
   background-color: rgba(30, 41, 59, 0.85);
 }
 
+/* Inline Editor & Viewer Images (preserves aspect ratio & dark mode) */
+.rt-rich-content figure[data-rt-img="1"],
+.rt-editor-surface figure[data-rt-img="1"] {
+  display: block;
+  max-width: 100%;
+  margin-top: 0.65em;
+  margin-bottom: 0.65em;
+  border-radius: 0.75rem;
+  border: 1px solid #cbd5e1;
+  background-color: #f8fafc;
+  overflow: hidden;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
 
+.dark .rt-rich-content figure[data-rt-img="1"],
+.dark .rt-editor-surface figure[data-rt-img="1"] {
+  border-color: #334155;
+  background-color: rgba(15, 23, 42, 0.8);
+}
 
+.rt-rich-content figure[data-rt-img="1"][data-rt-align="center"],
+.rt-editor-surface figure[data-rt-img="1"][data-rt-align="center"] {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.rt-rich-content figure[data-rt-img="1"][data-rt-align="right"],
+.rt-editor-surface figure[data-rt-img="1"][data-rt-align="right"] {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.rt-rich-content figure[data-rt-img="1"][data-rt-align="left"],
+.rt-editor-surface figure[data-rt-img="1"][data-rt-align="left"] {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+.rt-rich-content figure[data-rt-img="1"] img,
+.rt-editor-surface figure[data-rt-img="1"] img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.rt-rich-content figure[data-rt-img="1"] figcaption,
+.rt-editor-surface figure[data-rt-img="1"] figcaption {
+  padding: 0.375rem 0.625rem;
+  font-size: 0.8em;
+  line-height: 1.45;
+  text-align: center;
+  color: #475569;
+  border-top: 1px solid #e2e8f0;
+  background-color: rgba(248, 250, 252, 0.9);
+  word-break: break-word;
+}
+
+.dark .rt-rich-content figure[data-rt-img="1"] figcaption,
+.dark .rt-editor-surface figure[data-rt-img="1"] figcaption {
+  color: #cbd5e1;
+  border-top-color: #334155;
+  background-color: rgba(30, 41, 59, 0.75);
+}
+
+.rt-editor-surface figure[data-rt-img="1"] {
+  cursor: pointer;
+}
+
+.rt-editor-surface figure[data-rt-img="1"]:hover {
+  border-color: #38bdf8;
+}
+
+.rt-editor-surface figure[data-rt-img="1"][data-rt-selected="1"] {
+  border-color: #0284c7;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.35);
+}

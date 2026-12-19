@@ -190,7 +190,9 @@ export function stripRichTextFormatting(raw?: string | null): string {
 }
 
 export function hasRichTextContent(raw?: string | null): boolean {
-  return stripRichTextFormatting(raw).trim().length > 0;
+  if (!raw) return false;
+  if (stripRichTextFormatting(raw).trim().length > 0) return true;
+  return /<img\b[^>]*src\s*=\s*["']data:image\/(?:jpeg|png|webp);base64,/i.test(raw);
 }
 
 export type RichFormatOperation =

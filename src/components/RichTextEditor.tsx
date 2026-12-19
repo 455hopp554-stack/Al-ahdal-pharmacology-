@@ -5,20 +5,26 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  Camera,
   Check,
   ChevronDown,
   Clipboard,
   ClipboardCopy,
+  FolderOpen,
   Highlighter,
+  ImagePlus,
+  Images,
   Indent,
   Italic,
   Link2,
   List,
   ListOrdered,
+  Loader2,
   MoreHorizontal,
   Outdent,
   Palette,
   Redo2,
+  RefreshCw,
   RemoveFormatting,
   Replace,
   Scissors,
@@ -27,6 +33,7 @@ import {
   Subscript,
   Superscript,
   Table,
+  Trash2,
   Underline,
   Undo2,
   X,
@@ -56,14 +63,20 @@ import {
   clearFormattingOnSelection,
   countMatchesInEditor,
   findAndReplaceInEditor,
+  insertImageFigureAtSelection,
   insertSafeLinkAtSelection,
   insertTableAtSelection,
+  insertWritableParagraphAroundFigure,
   inspectEditorSelectionState,
   modifyCurrentTable,
+  readImageFigureMeta,
+  removeImageFigure,
   toggleInlineTagOnSelection,
   toggleListOnSelection,
+  updateImageFigure,
   type ActiveEditorState,
   type HeadingStyle,
+  type InlineImageAlignment,
   type TextAlignment,
 } from '../utils/richEditorCommands';
 import {
@@ -71,6 +84,11 @@ import {
   formatEnglishMedicalText,
   formatRichHtmlEnglishText,
 } from '../utils/englishAutoCap';
+import {
+  InlineImageValidationError,
+  processInlineEditorImage,
+} from '../utils/richImageUtils';
+import { CameraCaptureModal } from './CameraCaptureModal';
 
 interface RichTextEditorProps {
   value: string;
@@ -85,7 +103,7 @@ interface RichTextEditorProps {
   ariaLabel?: string;
 }
 
-type ActivePanel = 'color' | 'highlight' | 'link' | 'table' | 'find' | null;
+type ActivePanel = 'color' | 'highlight' | 'link' | 'table' | 'find' | 'image' | null;
 
 const INITIAL_STYLE_STATE: ActiveEditorState = {
   bold: false,
@@ -146,6 +164,73 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const [findQuery, setFindQuery] = useState('');
   const [replaceText, setReplaceText] = useState('');
 
+  // Inline Image state & refs
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetRef = useRef<HTMLElement | null>(null);
+  const selectedFigureRef = useRef<HTMLElement | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [imageBusy, setImageBusy] = useState(false);
+  const [showReplaceMenu, setShowReplaceMenu] = useState(false);
+  const [selectedImageMeta, setSelectedImageMeta] = useState<{
+    align: InlineImageAlignment;
+    widthPercent: number;
+    caption: string;
+  } | null>(null);
+
+  const hydrateEditorFigures = useCallback((el: HTMLElement | null) => {
+    if (!el) return;
+    el.querySelectorAll<HTMLElement>('figure[data-rt-img="1"]').forEach((fig) => {
+      fig.setAttribute('contenteditable', 'false');
+      const wAttr = fig.getAttribute('data-rt-width');
+      if (wAttr) {
+        const w = parseInt(wAttr, 10);
+        if (Number.isFinite(w) && w >= 15 && w <= 100) {
+          fig.style.width = `${w}%`;
+        }
+      }
+      const align = fig.getAttribute('data-rt-align');
+      if (!align) fig.setAttribute('data-rt-align', 'center');
+    });
+  }, []);
+
+  const clearSelectedFigure = useCallback(() => {
+    const el = editorRef.current;
+    if (el) {
+      el.querySelectorAll('figure[data-rt-selected="1"]').forEach((fig) => {
+        fig.removeAttribute('data-rt-selected');
+      });
+    }
+    selectedFigureRef.current = null;
+    setSelectedImageMeta(null);
+    setShowReplaceMenu(false);
+  }, []);
+
+  const selectImageFigure = useCallback(
+    (figure: HTMLElement | null) => {
+      const el = editorRef.current;
+      if (!el || !figure || !el.contains(figure)) {
+        clearSelectedFigure();
+        return;
+      }
+      el.querySelectorAll('figure[data-rt-selected="1"]').forEach((fig) => {
+        if (fig !== figure) fig.removeAttribute('data-rt-selected');
+      });
+      figure.setAttribute('data-rt-selected', '1');
+      figure.setAttribute('contenteditable', 'false');
+      selectedFigureRef.current = figure;
+      const meta = readImageFigureMeta(figure);
+      setSelectedImageMeta({
+        align: meta.align,
+        widthPercent: meta.widthPercent,
+        caption: meta.caption,
+      });
+      setActivePanel(null);
+      setShowReplaceMenu(false);
+    },
+    [clearSelectedFigure]
+  );
+
   const syncHistoryFlags = useCallback(() => {
     setHistoryMeta({
       canUndo: historyIndexRef.current > 0,
@@ -176,6 +261,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     if (!el) return;
     const html = convertRichTextToSafeHtml(value || '');
     el.innerHTML = html;
+    hydrateEditorFigures(el);
     lastStorageRef.current = value || '';
     historyRef.current = [html];
     historyIndexRef.current = 0;
@@ -192,8 +278,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     lastStorageRef.current = normalized;
     const html = convertRichTextToSafeHtml(normalized);
     el.innerHTML = html;
+    hydrateEditorFigures(el);
+    clearSelectedFigure();
     pushHistorySnapshot(html);
-  }, [value, pushHistorySnapshot]);
+  }, [value, pushHistorySnapshot, hydrateEditorFigures, clearSelectedFigure]);
 
   const saveCurrentDomRange = useCallback(() => {
     const el = editorRef.current;
@@ -243,13 +331,16 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     return () => document.removeEventListener('selectionchange', onSelectionChange);
   }, [saveCurrentDomRange]);
 
-  // Close popovers when clicking outside editor wrapper
+  // Close popovers and image selection when clicking outside editor wrapper (ignore portal camera modal)
   useEffect(() => {
-    if (!activePanel) return;
+    if (!activePanel && !selectedImageMeta) return;
     const onPointerDownOutside = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
+      if (cameraOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[role="dialog"]')) return;
       if (wrapperRef.current && target && !wrapperRef.current.contains(target)) {
         setActivePanel(null);
+        clearSelectedFigure();
       }
     };
     document.addEventListener('mousedown', onPointerDownOutside);
@@ -258,7 +349,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       document.removeEventListener('mousedown', onPointerDownOutside);
       document.removeEventListener('touchstart', onPointerDownOutside);
     };
-  }, [activePanel]);
+  }, [activePanel, selectedImageMeta, cameraOpen, clearSelectedFigure]);
 
   useEffect(() => {
     if (!hintText) return;
@@ -310,13 +401,15 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     historyIndexRef.current -= 1;
     const html = historyRef.current[historyIndexRef.current] ?? '';
     el.innerHTML = sanitizeRichHtml(html);
+    hydrateEditorFigures(el);
+    clearSelectedFigure();
     syncHistoryFlags();
     const nextStorage = serializeRichEditorElement(el);
     lastStorageRef.current = nextStorage;
     onChange(nextStorage);
     el.focus({ preventScroll: true });
     setStyleState(inspectEditorSelectionState(el));
-  }, [onChange, syncHistoryFlags]);
+  }, [onChange, syncHistoryFlags, hydrateEditorFigures, clearSelectedFigure]);
 
   const handleEditorRedo = useCallback(() => {
     const el = editorRef.current;
@@ -324,13 +417,129 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     historyIndexRef.current += 1;
     const html = historyRef.current[historyIndexRef.current] ?? '';
     el.innerHTML = sanitizeRichHtml(html);
+    hydrateEditorFigures(el);
+    clearSelectedFigure();
     syncHistoryFlags();
     const nextStorage = serializeRichEditorElement(el);
     lastStorageRef.current = nextStorage;
     onChange(nextStorage);
     el.focus({ preventScroll: true });
     setStyleState(inspectEditorSelectionState(el));
-  }, [onChange, syncHistoryFlags]);
+  }, [onChange, syncHistoryFlags, hydrateEditorFigures, clearSelectedFigure]);
+
+  const handleProcessAndApplyImage = useCallback(
+    async (file: File | Blob) => {
+      const el = editorRef.current;
+      if (!el) return;
+      setImageBusy(true);
+      try {
+        const processed = await processInlineEditorImage(file);
+        const replaceTarget = replaceTargetRef.current;
+        replaceTargetRef.current = null;
+
+        if (replaceTarget && el.contains(replaceTarget)) {
+          const ok = updateImageFigure(replaceTarget, { dataUrl: processed.dataUrl });
+          if (ok) {
+            emitChangeFromDom(true);
+            selectImageFigure(replaceTarget);
+            setHintText('تم استبدال الصورة وحفظها مع النص');
+          }
+          setActivePanel(null);
+          return;
+        }
+
+        const range = restoreDomRange();
+        if (!range) return;
+        const inserted = insertImageFigureAtSelection(el, {
+          dataUrl: processed.dataUrl,
+          align: 'center',
+          widthPercent: 75,
+        });
+        if (inserted) {
+          emitChangeFromDom(true);
+          selectImageFigure(inserted);
+          setHintText('تم إدراج الصورة داخل النص بنجاح');
+        }
+        setActivePanel(null);
+      } catch (err) {
+        replaceTargetRef.current = null;
+        if (err instanceof InlineImageValidationError) {
+          setHintText(err.message);
+        } else {
+          setHintText('تعذر إدراج الصورة. يرجى المحاولة بصورة أخرى (JPG / PNG / WEBP).');
+        }
+      } finally {
+        setImageBusy(false);
+      }
+    },
+    [emitChangeFromDom, restoreDomRange, selectImageFigure]
+  );
+
+  const handleImageFileInput = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (file) {
+        void handleProcessAndApplyImage(file);
+      } else {
+        replaceTargetRef.current = null;
+      }
+    },
+    [handleProcessAndApplyImage]
+  );
+
+  const handleTriggerImageSource = useCallback(
+    (source: 'gallery' | 'camera' | 'file', isReplace: boolean) => {
+      saveCurrentDomRange();
+      replaceTargetRef.current = isReplace ? selectedFigureRef.current : null;
+      setShowReplaceMenu(false);
+      if (source === 'gallery') {
+        galleryInputRef.current?.click();
+      } else if (source === 'file') {
+        fileInputRef.current?.click();
+      } else {
+        setCameraOpen(true);
+      }
+    },
+    [saveCurrentDomRange]
+  );
+
+  const handleUpdateSelectedImage = useCallback(
+    (
+      updates: Partial<{
+        align: InlineImageAlignment;
+        widthPercent: number;
+        caption: string;
+      }>,
+      recordHistory = true
+    ) => {
+      const fig = selectedFigureRef.current;
+      const el = editorRef.current;
+      if (!fig || !el || !el.contains(fig)) {
+        clearSelectedFigure();
+        return;
+      }
+      if (!updateImageFigure(fig, updates)) return;
+      const meta = readImageFigureMeta(fig);
+      setSelectedImageMeta({
+        align: meta.align,
+        widthPercent: meta.widthPercent,
+        caption: updates.caption !== undefined ? updates.caption : meta.caption,
+      });
+      emitChangeFromDom(recordHistory);
+    },
+    [emitChangeFromDom, clearSelectedFigure]
+  );
+
+  const handleDeleteSelectedImage = useCallback(() => {
+    const fig = selectedFigureRef.current;
+    const el = editorRef.current;
+    if (!fig || !el) return;
+    clearSelectedFigure();
+    removeImageFigure(el, fig);
+    emitChangeFromDom(true);
+    setHintText('تم حذف الصورة');
+  }, [clearSelectedFigure, emitChangeFromDom]);
 
   const handleToolbarSelectAll = useCallback(() => {
     const el = editorRef.current;
@@ -466,10 +675,11 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     if (!el.contains(range.startContainer)) return;
 
     range.deleteContents();
-    if (htmlData && /<(?:strong|b|em|i|u|ul|ol|li|h[1-3]|p|table|a)\b/i.test(htmlData)) {
+    if (htmlData && /<(?:strong|b|em|i|u|ul|ol|li|h[1-3]|p|table|a|figure|img)\b/i.test(htmlData)) {
       const safeHtml = formatRichHtmlEnglishText(sanitizeRichHtml(htmlData));
       const holder = el.ownerDocument.createElement('div');
       holder.innerHTML = safeHtml;
+      hydrateEditorFigures(holder);
       const frag = el.ownerDocument.createDocumentFragment();
       while (holder.firstChild) frag.appendChild(holder.firstChild);
       range.insertNode(frag);
@@ -535,6 +745,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     focused ||
     activePanel !== null ||
     showMoreTools ||
+    selectedImageMeta !== null ||
+    cameraOpen ||
+    imageBusy ||
     styleState.hasSelection;
 
   const minHeightPx = compact ? 40 : Math.max(68, rows * 24 + 14);
@@ -894,6 +1107,31 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
               className={`${btnBase} ${btnInactive}`}
             >
               <Outdent className="w-3.5 h-3.5" />
+            </button>
+
+            <span className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+
+            {/* Insert Inline Image Button */}
+            <button
+              type="button"
+              {...preventFocusLoss}
+              onClick={() => {
+                saveCurrentDomRange();
+                setActivePanel((p) => (p === 'image' ? null : 'image'));
+              }}
+              title="إدراج صورة داخل النص (معرض، كاميرا، ملف)"
+              aria-label="إدراج صورة"
+              aria-expanded={activePanel === 'image'}
+              className={`${btnBase} px-2 ${
+                activePanel === 'image' || imageBusy ? btnActive : btnInactive
+              }`}
+            >
+              {imageBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              )}
+              <span>صورة</span>
             </button>
 
             <span className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
@@ -1385,6 +1623,256 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             </div>
           )}
 
+          {activePanel === 'image' && (
+            <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
+                  <ImagePlus className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  <span>إدراج صورة في موضع المؤشر</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActivePanel(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={imageBusy}
+                  onClick={() => handleTriggerImageSource('gallery', false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:border-sky-500 text-slate-800 dark:text-slate-100 font-semibold disabled:opacity-50"
+                >
+                  <Images className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>من المعرض</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={imageBusy}
+                  onClick={() => handleTriggerImageSource('camera', false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:border-emerald-500 text-slate-800 dark:text-slate-100 font-semibold disabled:opacity-50"
+                >
+                  <Camera className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>التقاط بالكاميرا</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={imageBusy}
+                  onClick={() => handleTriggerImageSource('file', false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:border-indigo-500 text-slate-800 dark:text-slate-100 font-semibold disabled:opacity-50"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span>من ملف على الجهاز</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                {imageBusy ? (
+                  <span className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-300 font-semibold">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جاري تجهيز الصورة وحفظها محلياً...</span>
+                  </span>
+                ) : (
+                  <span>الصيغ المدعومة: JPG · PNG · WEBP — تُحفظ الصورة دائماً داخل النص محلياً دون رفع خارجي.</span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Contextual Controls for Selected Inline Image */}
+          {selectedImageMeta && (
+            <div className="p-2.5 border-t border-sky-200/80 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/35 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-sky-900 dark:text-sky-200 text-[11px] ml-1">
+                  تحكم بالصورة:
+                </span>
+
+                {/* Alignment */}
+                <div className="flex items-center gap-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-0.5">
+                  {(
+                    [
+                      ['right', AlignRight, 'محاذاة لليمين'],
+                      ['center', AlignCenter, 'توسيط'],
+                      ['left', AlignLeft, 'محاذاة لليسار'],
+                    ] as Array<[InlineImageAlignment, typeof AlignRight, string]>
+                  ).map(([alignKey, IconComp, label]) => (
+                    <button
+                      key={alignKey}
+                      type="button"
+                      onClick={() => handleUpdateSelectedImage({ align: alignKey }, true)}
+                      title={label}
+                      aria-label={label}
+                      aria-pressed={selectedImageMeta.align === alignKey}
+                      className={`p-1 rounded-md transition-colors ${
+                        selectedImageMeta.align === alignKey
+                          ? 'bg-sky-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <IconComp className="w-3.5 h-3.5" />
+                    </button>
+                  ))}
+                </div>
+
+                {/* Size presets */}
+                <div className="flex items-center gap-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-0.5">
+                  {[25, 50, 75, 100].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => handleUpdateSelectedImage({ widthPercent: pct }, true)}
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold transition-colors ${
+                        selectedImageMeta.widthPercent === pct
+                          ? 'bg-sky-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+
+                {/* Smooth Resize Slider */}
+                <label className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-mono text-slate-700 dark:text-slate-200">
+                  <input
+                    type="range"
+                    min={20}
+                    max={100}
+                    step={5}
+                    value={selectedImageMeta.widthPercent}
+                    onChange={(e) =>
+                      handleUpdateSelectedImage({ widthPercent: Number(e.target.value) }, false)
+                    }
+                    onMouseUp={(e) =>
+                      handleUpdateSelectedImage(
+                        { widthPercent: Number((e.target as HTMLInputElement).value) },
+                        true
+                      )
+                    }
+                    onTouchEnd={(e) =>
+                      handleUpdateSelectedImage(
+                        { widthPercent: Number((e.target as HTMLInputElement).value) },
+                        true
+                      )
+                    }
+                    aria-label="حجم الصورة بالنسبة المئوية"
+                    className="w-16 sm:w-20 accent-sky-600"
+                  />
+                  <span>{selectedImageMeta.widthPercent}%</span>
+                </label>
+
+                {/* Before / After writable lines */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = editorRef.current;
+                    const fig = selectedFigureRef.current;
+                    if (!el || !fig) return;
+                    insertWritableParagraphAroundFigure(el, fig, 'before');
+                    clearSelectedFigure();
+                    emitChangeFromDom(true);
+                  }}
+                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                  title="إضافة سطر للكتابة قبل الصورة"
+                >
+                  + سطر قبل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = editorRef.current;
+                    const fig = selectedFigureRef.current;
+                    if (!el || !fig) return;
+                    insertWritableParagraphAroundFigure(el, fig, 'after');
+                    clearSelectedFigure();
+                    emitChangeFromDom(true);
+                  }}
+                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                  title="إضافة سطر للكتابة بعد الصورة"
+                >
+                  + سطر بعد
+                </button>
+
+                {/* Replace Image */}
+                <button
+                  type="button"
+                  disabled={imageBusy}
+                  onClick={() => setShowReplaceMenu((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-[11px] font-semibold text-sky-700 dark:text-sky-300"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>استبدال</span>
+                </button>
+
+                {/* Delete Image */}
+                <button
+                  type="button"
+                  onClick={handleDeleteSelectedImage}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] font-semibold text-rose-600 dark:text-rose-400"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>حذف</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={clearSelectedFigure}
+                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 mr-auto"
+                  aria-label="إغلاق أدوات الصورة"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {showReplaceMenu && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-sky-200/60 dark:border-sky-800/60">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold">
+                    استبدال الصورة عبر:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerImageSource('gallery', true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                  >
+                    <Images className="w-3 h-3 text-sky-600" />
+                    <span>المعرض</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerImageSource('camera', true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                  >
+                    <Camera className="w-3 h-3 text-emerald-600" />
+                    <span>الكاميرا</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerImageSource('file', true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                  >
+                    <FolderOpen className="w-3 h-3 text-indigo-600" />
+                    <span>ملف</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Caption / Description Input */}
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  data-no-autocap="true"
+                  value={selectedImageMeta.caption}
+                  onChange={(e) => handleUpdateSelectedImage({ caption: e.target.value }, false)}
+                  onBlur={() => emitChangeFromDom(true)}
+                  placeholder="أضف وصفاً أو تعليقاً يظهر أسفل الصورة (اختياري)..."
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+          )}
+
           {hintText && (
             <div className="px-3 py-1 border-t border-amber-200/70 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
               {hintText}
@@ -1446,6 +1934,17 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           }}
           onKeyUp={saveCurrentDomRange}
           onMouseUp={saveCurrentDomRange}
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            const fig = target?.closest('figure[data-rt-img="1"]') as HTMLElement | null;
+            if (fig && editorRef.current?.contains(fig)) {
+              selectImageFigure(fig);
+              return;
+            }
+            if (selectedImageMeta) {
+              clearSelectedFigure();
+            }
+          }}
           onTouchEnd={() => {
             window.setTimeout(saveCurrentDomRange, 60);
           }}
@@ -1459,6 +1958,38 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           } ${editorClassName}`.trim()}
         />
       </div>
+
+      {/* Hidden inputs for Gallery and Device File selection (strict JPG/PNG/WEBP) */}
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        onChange={handleImageFileInput}
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+        onChange={handleImageFileInput}
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+
+      {/* Reusable Camera Capture Modal (auto-isolation off so inline photos stay natural) */}
+      <CameraCaptureModal
+        open={cameraOpen}
+        defaultAutoIsolate={false}
+        onClose={() => {
+          setCameraOpen(false);
+        }}
+        onCapture={(blob) => {
+          void handleProcessAndApplyImage(blob);
+        }}
+      />
     </div>
   );
 };

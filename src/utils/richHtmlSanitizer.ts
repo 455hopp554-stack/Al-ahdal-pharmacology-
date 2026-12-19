@@ -1,7 +1,19 @@
 import DOMPurify from 'dompurify';
 
 const RICH_HTML_TAG_RE =
-  /<\/?(?:p|div|br|span|strong|b|em|i|u|s|strike|sub|sup|h[1-3]|ul|ol|li|blockquote|table|thead|tbody|tr|th|td|a|mark)(?:\s|>|\/|$)/i;
+  /<\/?(?:p|div|br|span|strong|b|em|i|u|s|strike|sub|sup|h[1-3]|ul|ol|li|blockquote|table|thead|tbody|tr|th|td|a|mark|figure|figcaption|img)(?:\s|>|\/|$)/i;
+
+export const SAFE_INLINE_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+const MAX_INLINE_IMAGE_DATA_URL_LENGTH = 2_500_000;
+
+export function isSafeInlineImageDataUrl(rawSrc?: string | null): boolean {
+  if (!rawSrc || typeof rawSrc !== 'string') return false;
+  const trimmed = rawSrc.trim();
+  if (!trimmed || trimmed.length > MAX_INLINE_IMAGE_DATA_URL_LENGTH) return false;
+  return SAFE_INLINE_IMAGE_DATA_URL_RE.test(trimmed);
+}
 
 const ALLOWED_TAGS = [
   'p',
@@ -32,6 +44,9 @@ const ALLOWED_TAGS = [
   'td',
   'a',
   'mark',
+  'figure',
+  'figcaption',
+  'img',
 ];
 
 const ALLOWED_ATTRS = [
@@ -40,9 +55,15 @@ const ALLOWED_ATTRS = [
   'href',
   'target',
   'rel',
+  'src',
+  'alt',
+  'loading',
   'data-rt-b',
   'data-rt-c',
   'data-rt-h',
+  'data-rt-img',
+  'data-rt-align',
+  'data-rt-width',
   'colspan',
   'rowspan',
 ];
@@ -63,6 +84,7 @@ const SAFE_CSS_PROPERTIES = new Set([
   'margin-right',
   'margin-left',
   'padding-inline-start',
+  'width',
 ]);
 
 const SAFE_CSS_VALUE_FORBIDDEN = /(?:url\s*\(|expression\s*\(|javascript:|vbscript:|data:|@import|;|\{|\})/i;
@@ -80,6 +102,12 @@ export function sanitizeInlineStyle(rawStyle: string): string {
     if (!val || val.length > 90 || SAFE_CSS_VALUE_FORBIDDEN.test(val)) continue;
     if (prop === 'font-size' && !/^(?:\d{1,2}(?:\.\d+)?(?:px|pt|em|rem|%)|small|medium|large)$/i.test(val)) {
       continue;
+    }
+    if (prop === 'width') {
+      const m = val.match(/^(\d{1,3})%$/);
+      if (!m) continue;
+      const num = Number(m[1]);
+      if (!Number.isFinite(num) || num < 15 || num > 100) continue;
     }
     if (
       (prop === 'margin-top' ||
@@ -150,6 +178,38 @@ function ensurePurifyConfigured(): void {
         }
       }
 
+      if (node.tagName === 'IMG') {
+        const srcAttr = node.getAttribute('src');
+        if (isSafeInlineImageDataUrl(srcAttr)) {
+          node.setAttribute('src', srcAttr!.trim());
+          node.setAttribute('loading', 'lazy');
+        } else {
+          node.removeAttribute('src');
+          node.parentNode?.removeChild(node);
+          return;
+        }
+      }
+
+      if (node.tagName === 'FIGURE') {
+        const imgFlag = node.getAttribute('data-rt-img');
+        if (imgFlag && imgFlag !== '1') {
+          node.removeAttribute('data-rt-img');
+        }
+        const alignAttr = node.getAttribute('data-rt-align');
+        if (alignAttr && alignAttr !== 'right' && alignAttr !== 'center' && alignAttr !== 'left') {
+          node.setAttribute('data-rt-align', 'center');
+        }
+        const widthAttr = node.getAttribute('data-rt-width');
+        if (widthAttr) {
+          const parsedW = parseInt(widthAttr, 10);
+          if (Number.isFinite(parsedW) && parsedW >= 15 && parsedW <= 100) {
+            node.setAttribute('data-rt-width', String(parsedW));
+          } else {
+            node.removeAttribute('data-rt-width');
+          }
+        }
+      }
+
       const dirAttr = node.getAttribute('dir');
       if (dirAttr && dirAttr !== 'rtl' && dirAttr !== 'ltr' && dirAttr !== 'auto') {
         node.removeAttribute('dir');
@@ -170,6 +230,7 @@ export function sanitizeRichHtml(rawHtml: string): string {
     ALLOWED_TAGS,
     ALLOWED_ATTR: ALLOWED_ATTRS,
     ALLOW_DATA_ATTR: false,
+    ADD_DATA_URI_TAGS: ['img'],
     KEEP_CONTENT: true,
   });
 }
@@ -267,7 +328,7 @@ export function extractPlainTextFromRichHtml(html: string): string {
     if (!root) return '';
 
     const parts: string[] = [];
-    const blockTags = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'LI', 'BLOCKQUOTE', 'TR']);
+    const blockTags = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'LI', 'BLOCKQUOTE', 'TR', 'FIGURE', 'FIGCAPTION']);
 
     const walk = (node: Node, isRoot: boolean) => {
       if (node.nodeType === Node.TEXT_NODE) {
@@ -331,7 +392,7 @@ export function extractPlainTextFromRichHtml(html: string): string {
 }
 
 const COMPACT_FORMAT_HINT_RE =
-  /<(?:strong|b|em|i|u|s|strike|sub|sup|h[1-3]|ul|ol|li|blockquote|table|a|mark|span)\b|\sstyle=|\sdir=/i;
+  /<(?:strong|b|em|i|u|s|strike|sub|sup|h[1-3]|ul|ol|li|blockquote|table|a|mark|span|figure|figcaption|img)\b|\sstyle=|\sdir=/i;
 
 /**
  * Serializes a contentEditable container into compact storage string:

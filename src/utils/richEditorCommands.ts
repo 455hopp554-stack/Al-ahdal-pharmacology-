@@ -1,5 +1,7 @@
 import { isRichHighlightKey, isRichTextColorKey, type RichHighlightKey, type RichTextColorKey } from './richText';
-import { sanitizeSafeHttpHref } from './richHtmlSanitizer';
+import { isSafeInlineImageDataUrl, sanitizeSafeHttpHref } from './richHtmlSanitizer';
+
+export type InlineImageAlignment = 'right' | 'center' | 'left';
 
 export type TextAlignment = 'right' | 'center' | 'left' | 'justify';
 export type TextDirection = 'rtl' | 'ltr';
@@ -26,7 +28,7 @@ export interface ActiveEditorState {
   hasAnyFormat: boolean;
 }
 
-const BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIV', 'LI', 'BLOCKQUOTE']);
+const BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIV', 'LI', 'BLOCKQUOTE', 'FIGURE']);
 
 export const FONT_FAMILY_OPTIONS = [
   { value: '', label: 'الافتراضي (IBM Plex)' },
@@ -231,9 +233,10 @@ function ensureSelectedBlocks(root: HTMLElement, range: Range): HTMLElement[] {
   for (const b of allBlocks) {
     if (!(b instanceof HTMLElement)) continue;
     if (b === root) continue;
+    if (b.closest('figure[data-rt-img="1"]')) continue;
     if (range.intersectsNode(b)) {
       // Skip wrapper divs that contain child blocks
-      if (b.tagName === 'DIV' && b.querySelector('p, h1, h2, h3, li, blockquote')) continue;
+      if (b.tagName === 'DIV' && b.querySelector('p, h1, h2, h3, li, blockquote, figure')) continue;
       blocks.push(b);
     }
   }
@@ -448,6 +451,7 @@ export function clearFormattingOnSelection(root: HTMLElement): void {
     el.parentNode?.replaceChild(p, el);
   });
   wrapper.querySelectorAll('[style], [data-rt-b], [data-rt-c], [data-rt-h]').forEach((el) => {
+    if (el.closest('figure[data-rt-img="1"]')) return;
     el.removeAttribute('style');
     el.removeAttribute('data-rt-b');
     el.removeAttribute('data-rt-c');
@@ -805,4 +809,286 @@ export function countMatchesInEditor(root: HTMLElement, query: string): number {
     }
   }
   return count;
+}
+
+export interface InsertInlineImageOptions {
+  dataUrl: string;
+  alt?: string;
+  caption?: string;
+  align?: InlineImageAlignment;
+  widthPercent?: number;
+}
+
+function clampImageWidthPercent(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 75;
+  return Math.max(20, Math.min(100, Math.round(value)));
+}
+
+function createWritableParagraph(doc: Document): HTMLParagraphElement {
+  const p = doc.createElement('p');
+  p.appendChild(doc.createElement('br'));
+  return p;
+}
+
+export function insertImageFigureAtSelection(
+  root: HTMLElement,
+  opts: InsertInlineImageOptions
+): HTMLElement | null {
+  if (!isSafeInlineImageDataUrl(opts.dataUrl)) return null;
+
+  const doc = root.ownerDocument;
+  const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.startContainer)) return null;
+
+  const align: InlineImageAlignment = opts.align || 'center';
+  const widthPercent = clampImageWidthPercent(opts.widthPercent);
+
+  const figure = doc.createElement('figure');
+  figure.setAttribute('data-rt-img', '1');
+  figure.setAttribute('data-rt-align', align);
+  figure.setAttribute('data-rt-width', String(widthPercent));
+  figure.setAttribute('dir', 'auto');
+  figure.setAttribute('contenteditable', 'false');
+  figure.style.width = `${widthPercent}%`;
+
+  const img = doc.createElement('img');
+  img.setAttribute('src', opts.dataUrl.trim());
+  img.setAttribute('alt', (opts.alt || opts.caption || 'صورة داخل النص').trim());
+  img.setAttribute('loading', 'lazy');
+  figure.appendChild(img);
+
+  const cleanCaption = (opts.caption || '').trim();
+  if (cleanCaption) {
+    const figcaption = doc.createElement('figcaption');
+    figcaption.textContent = cleanCaption;
+    figure.appendChild(figcaption);
+  }
+
+  range.deleteContents();
+
+  // If caret is inside an inline/block element nested under root (not root itself), split cleanly or place after block
+  let insertContainer: Node = range.startContainer;
+  if (insertContainer !== root && !root.contains(insertContainer)) return null;
+
+  // Avoid nesting <figure> inside <p>, <h1>-<h3>, <span>, <strong>, etc.
+  let topBlock: HTMLElement | null = null;
+  let cur: Node | null = insertContainer.nodeType === Node.TEXT_NODE ? insertContainer.parentNode : insertContainer;
+  while (cur && cur !== root) {
+    if (cur instanceof HTMLElement && cur.parentNode === root) {
+      topBlock = cur;
+      break;
+    }
+    cur = cur.parentNode;
+  }
+
+  const afterP = createWritableParagraph(doc);
+
+  if (topBlock && topBlock.tagName !== 'TABLE' && topBlock.tagName !== 'UL' && topBlock.tagName !== 'OL') {
+    const isRangeAtStartOfBlock = (() => {
+      const test = doc.createRange();
+      test.selectNodeContents(topBlock);
+      test.setEnd(range.startContainer, range.startOffset);
+      return test.toString().length === 0;
+    })();
+
+    const isRangeAtEndOfBlock = (() => {
+      const test = doc.createRange();
+      test.selectNodeContents(topBlock);
+      test.setStart(range.endContainer, range.endOffset);
+      return test.toString().length === 0;
+    })();
+
+    if (isRangeAtStartOfBlock) {
+      root.insertBefore(figure, topBlock);
+      if (!figure.previousSibling) {
+        root.insertBefore(createWritableParagraph(doc), figure);
+      }
+      if (!topBlock.textContent?.trim() && topBlock.querySelectorAll('img').length === 0) {
+        // Keep empty block below as writable area
+        const nextRange = doc.createRange();
+        nextRange.setStart(topBlock, 0);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        return figure;
+      }
+      const nextRange = doc.createRange();
+      nextRange.setStart(topBlock, 0);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      return figure;
+    }
+
+    if (!isRangeAtEndOfBlock) {
+      // Split block at caret so text before stays above and text after stays below
+      const afterRange = doc.createRange();
+      afterRange.setStart(range.endContainer, range.endOffset);
+      afterRange.setEndAfter(topBlock.lastChild || topBlock);
+      const trailingFrag = afterRange.extractContents();
+      const trailingBlock = doc.createElement(
+        topBlock.tagName === 'H1' || topBlock.tagName === 'H2' || topBlock.tagName === 'H3' ? 'p' : topBlock.tagName.toLowerCase()
+      );
+      trailingBlock.appendChild(trailingFrag);
+      if (!trailingBlock.textContent?.trim() && trailingBlock.querySelectorAll('img, br').length === 0) {
+        trailingBlock.appendChild(doc.createElement('br'));
+      }
+      root.insertBefore(figure, topBlock.nextSibling);
+      root.insertBefore(trailingBlock, figure.nextSibling);
+      const nextRange = doc.createRange();
+      nextRange.setStart(trailingBlock, 0);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      return figure;
+    }
+
+    // Caret at end of block
+    root.insertBefore(figure, topBlock.nextSibling);
+    root.insertBefore(afterP, figure.nextSibling);
+  } else if (topBlock) {
+    root.insertBefore(figure, topBlock.nextSibling);
+    root.insertBefore(afterP, figure.nextSibling);
+  } else {
+    range.insertNode(figure);
+    if (!figure.previousSibling) {
+      figure.parentNode?.insertBefore(createWritableParagraph(doc), figure);
+    }
+    figure.parentNode?.insertBefore(afterP, figure.nextSibling);
+  }
+
+  // Place caret in paragraph immediately after figure so user can keep typing immediately
+  const nextEditable = figure.nextSibling;
+  if (nextEditable) {
+    const nextRange = doc.createRange();
+    nextRange.setStart(nextEditable, 0);
+    nextRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+  }
+
+  return figure;
+}
+
+export function readImageFigureMeta(figure: HTMLElement): {
+  align: InlineImageAlignment;
+  widthPercent: number;
+  caption: string;
+  alt: string;
+} {
+  const alignRaw = figure.getAttribute('data-rt-align');
+  const align: InlineImageAlignment =
+    alignRaw === 'right' || alignRaw === 'left' || alignRaw === 'center' ? alignRaw : 'center';
+  const widthRaw = parseInt(figure.getAttribute('data-rt-width') || figure.style.width || '75', 10);
+  const widthPercent = clampImageWidthPercent(widthRaw);
+  const caption = figure.querySelector('figcaption')?.textContent || '';
+  const alt = figure.querySelector('img')?.getAttribute('alt') || '';
+  return { align, widthPercent, caption, alt };
+}
+
+export function updateImageFigure(
+  figure: HTMLElement,
+  updates: Partial<{
+    dataUrl: string;
+    alt: string;
+    caption: string;
+    align: InlineImageAlignment;
+    widthPercent: number;
+  }>
+): boolean {
+  if (!figure.isConnected) return false;
+  const doc = figure.ownerDocument;
+  const img = figure.querySelector('img');
+  if (!img) return false;
+
+  if (updates.dataUrl !== undefined) {
+    if (!isSafeInlineImageDataUrl(updates.dataUrl)) return false;
+    img.setAttribute('src', updates.dataUrl.trim());
+  }
+
+  if (updates.align !== undefined) {
+    figure.setAttribute('data-rt-align', updates.align);
+  }
+
+  if (updates.widthPercent !== undefined) {
+    const clamped = clampImageWidthPercent(updates.widthPercent);
+    figure.setAttribute('data-rt-width', String(clamped));
+    figure.style.width = `${clamped}%`;
+  }
+
+  if (updates.caption !== undefined) {
+    const rawCaption = updates.caption;
+    const cleanCaption = rawCaption.trim();
+    let figcaption = figure.querySelector('figcaption');
+    if (cleanCaption) {
+      if (!figcaption) {
+        figcaption = doc.createElement('figcaption');
+        figure.appendChild(figcaption);
+      }
+      figcaption.textContent = rawCaption;
+      img.setAttribute('alt', cleanCaption);
+    } else if (figcaption) {
+      figcaption.remove();
+      if (updates.alt === undefined) {
+        img.setAttribute('alt', 'صورة داخل النص');
+      }
+    }
+  }
+
+  if (updates.alt !== undefined) {
+    img.setAttribute('alt', updates.alt.trim() || 'صورة داخل النص');
+  }
+
+  return true;
+}
+
+export function insertWritableParagraphAroundFigure(
+  root: HTMLElement,
+  figure: HTMLElement,
+  position: 'before' | 'after'
+): void {
+  if (!figure.isConnected || !root.contains(figure)) return;
+  const doc = root.ownerDocument;
+  const p = createWritableParagraph(doc);
+  if (position === 'before') {
+    figure.parentNode?.insertBefore(p, figure);
+  } else {
+    figure.parentNode?.insertBefore(p, figure.nextSibling);
+  }
+  const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+  if (sel) {
+    const r = doc.createRange();
+    r.setStart(p, 0);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  root.focus({ preventScroll: true });
+}
+
+export function removeImageFigure(root: HTMLElement, figure: HTMLElement): void {
+  if (!figure.isConnected) return;
+  const doc = root.ownerDocument;
+  const prev = figure.previousSibling;
+  const next = figure.nextSibling;
+  figure.remove();
+
+  let target: Node | null = next || prev;
+  if (!target && root.childNodes.length === 0) {
+    const p = createWritableParagraph(doc);
+    root.appendChild(p);
+    target = p;
+  }
+
+  const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+  if (sel && target) {
+    const r = doc.createRange();
+    r.selectNodeContents(target);
+    r.collapse(target === next);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  root.focus({ preventScroll: true });
 }
