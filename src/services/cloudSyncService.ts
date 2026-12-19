@@ -119,6 +119,9 @@ import {
   testFirestoreConnection,
   VALID_UID_REGEX,
 } from '../firebase/firebaseApp';
+import { PHARMACY_CLOUD_SYNC_ENABLED } from './syncPolicy';
+
+export { PHARMACY_CLOUD_SYNC_ENABLED };
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const MEDIA_CHUNK_CHAR_LIMIT = 360000;
@@ -664,11 +667,15 @@ async function refreshCountersAndState(overrideState?: SyncVisualState): Promise
 
   const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const authed = Boolean(currentUser && currentUser.emailVerified);
-  const pendingCount = queue.length;
+  // When cloud sync is disabled, leave any pre-existing syncQueue rows untouched in IndexedDB
+  // (zero deletion) while presenting 0 active pending uploads.
+  const pendingCount = PHARMACY_CLOUD_SYNC_ENABLED ? queue.length : 0;
   const conflictsCount = conflicts.length;
 
   let computedState: SyncVisualState = overrideState || 'pending';
-  if (!overrideState) {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    computedState = 'pending';
+  } else if (!overrideState) {
     if (stats.lastError && Boolean(currentUser) && online) {
       computedState = 'error';
     } else if (!authed || !online || pendingCount > 0 || conflictsCount > 0) {
@@ -1653,6 +1660,7 @@ async function uploadCategoryDescriptionChunks(
   fullDescription: string,
   now: string
 ): Promise<number> {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) return 0;
   const chunks = splitTextIntoSyncChunks(fullDescription);
   for (let i = 0; i < chunks.length; i++) {
     const chunkId = `${categoryId}_desc__chunk_${i}`;
@@ -1700,6 +1708,7 @@ async function downloadCategoryDescriptionChunks(
   categoryId: string,
   chunkCount: number
 ): Promise<string | null> {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) return null;
   if (!Number.isFinite(chunkCount) || chunkCount <= 0) return null;
   const parts: string[] = [];
   for (let i = 0; i < chunkCount; i++) {
@@ -2901,6 +2910,10 @@ function detachRealtimeListeners(): void {
 }
 
 function attachRealtimeListeners(user: User): void {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    detachRealtimeListeners();
+    return;
+  }
   if (!user.emailVerified || !VALID_UID_REGEX.test(user.uid)) {
     detachRealtimeListeners();
     return;
@@ -3035,6 +3048,23 @@ export async function runPreSyncChecks(options?: {
   testReadWriteDelete?: boolean;
 }): Promise<SyncPrecheckReport> {
   const checkedAt = new Date().toISOString();
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    const report: SyncPrecheckReport = {
+      checkedAt,
+      canSync: false,
+      items: [
+        {
+          id: 'auth',
+          label: 'المزامنة السحابية متوقفة',
+          status: 'warn',
+          detail:
+            'يعمل التطبيق حالياً في وضع قاعدة البيانات المحلية المستقلة لكل جهاز. لن يتم رفع أو تنزيل أي بيانات صيدلية تلقائياً.',
+        },
+      ],
+    };
+    stats.precheck = report;
+    return report;
+  }
   const items: SyncPrecheckItem[] = [];
   const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
 
@@ -3270,6 +3300,15 @@ export async function runFullSyncCycle(options?: {
   forcePull?: boolean;
   bypassQuotaBackoff?: boolean;
 }): Promise<void> {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    detachRealtimeListeners();
+    if (queuedDebouncedTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(queuedDebouncedTimer);
+      queuedDebouncedTimer = null;
+    }
+    await refreshCountersAndState('pending');
+    return;
+  }
   if (syncingInFlight) return syncingInFlight;
 
   if (!options?.bypassQuotaBackoff && isInQuotaBackoff()) {
@@ -3522,6 +3561,7 @@ export async function runFullSyncCycle(options?: {
 }
 
 function scheduleDebouncedSync(delayMs = 2000): void {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) return;
   if (typeof window === 'undefined') return;
   if (isInQuotaBackoff()) return;
   if (queuedDebouncedTimer !== null) {
@@ -3540,24 +3580,26 @@ export function initCloudSync(): void {
   const initiallyOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
   stats.isOnline = initiallyOnline;
 
-  if (initiallyOnline && !isInQuotaBackoff()) {
+  if (PHARMACY_CLOUD_SYNC_ENABLED && initiallyOnline && !isInQuotaBackoff()) {
     void testFirestoreConnection();
   }
   void refreshCountersAndState(initiallyOnline ? undefined : 'pending');
 
-  subscribeLocalMutations(() => {
-    void refreshCountersAndState().then(() => {
-      if (typeof navigator === 'undefined' || navigator.onLine) {
-        scheduleDebouncedSync(2000);
-      }
+  if (PHARMACY_CLOUD_SYNC_ENABLED) {
+    subscribeLocalMutations(() => {
+      void refreshCountersAndState().then(() => {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          scheduleDebouncedSync(2000);
+        }
+      });
     });
-  });
+  }
 
   if (typeof window !== 'undefined') {
     window.addEventListener('online', () => {
       stats.isOnline = true;
       void refreshCountersAndState().then(() => {
-        if (!isInQuotaBackoff()) {
+        if (PHARMACY_CLOUD_SYNC_ENABLED && !isInQuotaBackoff()) {
           void runFullSyncCycle();
         }
       });
@@ -3573,7 +3615,7 @@ export function initCloudSync(): void {
     });
   }
 
-  if (typeof document !== 'undefined') {
+  if (PHARMACY_CLOUD_SYNC_ENABLED && typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -3598,7 +3640,7 @@ export function initCloudSync(): void {
     precheckPassedForUid = null;
     initialPullCompletedForUid = null;
 
-    // Strictly isolate local IndexedDB, richImageVault, drafts, and localStorage BEFORE any sync runs
+    // Strictly isolate local IndexedDB, richImageVault, drafts, and localStorage BEFORE any operation
     const nextScope = user ? user.uid : 'guest';
     setActiveStorageScope(nextScope);
     setCountryMarketUserScope(user ? user.uid : 'local_device');
@@ -3610,6 +3652,11 @@ export function initCloudSync(): void {
     stats.matchesApprovedEmail = computeMatchesApprovedEmail(user?.email);
     stats.precheck = null;
     clearLastError();
+
+    if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+      void refreshCountersAndState('pending');
+      return;
+    }
 
     if (user) {
       if (isInQuotaBackoff()) {
@@ -3631,6 +3678,9 @@ async function syncRichImageVaultForUser(user: User): Promise<{
   uploaded: number;
   downloaded: number;
 }> {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    return { uploaded: 0, downloaded: 0 };
+  }
   const uid = user.uid;
   const ownership = await verifyActiveDbOwnership(uid);
   if (!ownership.ok) return { uploaded: 0, downloaded: 0 };
@@ -3756,10 +3806,14 @@ export async function signInWithGoogleForSync(): Promise<void> {
     currentUser = cred.user;
     setActiveStorageScope(cred.user.uid);
     setCountryMarketUserScope(cred.user.uid);
-    await runFullSyncCycle({ forcePull: true, bypassQuotaBackoff: true });
+    if (PHARMACY_CLOUD_SYNC_ENABLED) {
+      await runFullSyncCycle({ forcePull: true, bypassQuotaBackoff: true });
+    } else {
+      await refreshCountersAndState('pending');
+    }
   } catch (err) {
     setLastErrorFromUnknown(err, { operationType: 'auth.signInWithPopup' });
-    await refreshCountersAndState('error');
+    await refreshCountersAndState(PHARMACY_CLOUD_SYNC_ENABLED ? 'error' : 'pending');
   }
 }
 
@@ -3806,11 +3860,21 @@ export async function resendVerificationEmail(): Promise<{
 }
 
 export async function verifyEmailAndRetrySync(): Promise<void> {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    await reloadAndRefreshAuthUser(auth.currentUser);
+    currentUser = auth.currentUser;
+    await refreshCountersAndState('pending');
+    return;
+  }
   precheckPassedForUid = null;
   await runFullSyncCycle({ forcePull: true, bypassQuotaBackoff: true });
 }
 
 export async function triggerManualSync(): Promise<void> {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    await refreshCountersAndState('pending');
+    return;
+  }
   if (!auth.currentUser) {
     await signInWithGoogleForSync();
     return;
@@ -3856,7 +3920,7 @@ export async function resolveSyncConflict(
     }
   }
 
-  if (user && user.emailVerified) {
+  if (PHARMACY_CLOUD_SYNC_ENABLED && user && user.emailVerified) {
     await ensureWorkspaceDocument(user);
     await processSingleQueueItem(
       user,

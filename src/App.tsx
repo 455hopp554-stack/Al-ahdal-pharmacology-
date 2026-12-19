@@ -8,6 +8,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ClipboardList,
+  CloudOff,
   CloudUpload,
   DatabaseBackup,
   Download,
@@ -121,6 +122,7 @@ import {
 } from './utils/appSessionPersistence';
 import {
   getInitialOrLiveSyncState,
+  PHARMACY_CLOUD_SYNC_ENABLED,
   subscribeLazyCloudSync,
 } from './services/cloudSyncLazy';
 import { BrandLogo } from './components/BrandLogo';
@@ -2401,33 +2403,48 @@ export default function App() {
                 </button>
               )}
 
-              {/* Dedicated Cloud Sync Button (Mobile + Desktop) */}
+              {/* Dedicated Local Workspace / Account Button (Mobile + Desktop) */}
               <button
                 type="button"
                 onClick={() => setSyncModalOpen(true)}
                 className={`relative flex items-center justify-center gap-1.5 w-8 h-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                  syncStats.state === 'synced'
-                    ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
-                    : syncStats.state === 'syncing'
-                      ? 'border-sky-300 dark:border-sky-700 bg-sky-50/80 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
-                      : syncStats.state === 'error'
-                        ? 'border-rose-300 dark:border-rose-700 bg-rose-50/80 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50'
-                        : 'border-amber-300 dark:border-amber-700 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                  !PHARMACY_CLOUD_SYNC_ENABLED
+                    ? 'border-slate-300 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/80'
+                    : syncStats.state === 'synced'
+                      ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+                      : syncStats.state === 'syncing'
+                        ? 'border-sky-300 dark:border-sky-700 bg-sky-50/80 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                        : syncStats.state === 'error'
+                          ? 'border-rose-300 dark:border-rose-700 bg-rose-50/80 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50'
+                          : 'border-amber-300 dark:border-amber-700 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
                 }`}
-                title="حالة المزامنة السحابية بين الجوال والكمبيوتر"
-                aria-label="حالة المزامنة السحابية"
+                title={
+                  PHARMACY_CLOUD_SYNC_ENABLED
+                    ? 'حالة المزامنة السحابية بين الجوال والكمبيوتر'
+                    : 'قاعدة بيانات محلية مستقلة — المزامنة السحابية متوقفة'
+                }
+                aria-label={PHARMACY_CLOUD_SYNC_ENABLED ? 'حالة المزامنة السحابية' : 'التخزين المحلي وحساب المستخدم'}
               >
-                {syncStats.state === 'synced' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
-                {syncStats.state === 'syncing' && <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />}
-                {syncStats.state === 'error' && <AlertTriangle className="w-4 h-4 shrink-0" />}
-                {syncStats.state === 'pending' && <CloudUpload className="w-4 h-4 shrink-0" />}
-                <span className="hidden sm:inline">المزامنة</span>
-                {(syncStats.pendingCount > 0 || syncStats.conflictsCount > 0) &&
-                  syncStats.state !== 'syncing' && (
-                    <span className="max-sm:absolute max-sm:-top-1.5 max-sm:-left-1 max-sm:min-w-[16px] max-sm:h-4 max-sm:px-1 max-sm:flex max-sm:items-center max-sm:justify-center max-sm:rounded-full max-sm:text-[9px] sm:px-1.5 sm:py-0.5 sm:rounded-md bg-amber-600 text-white text-[10px] font-mono leading-none">
-                      {syncStats.pendingCount + syncStats.conflictsCount}
-                    </span>
-                  )}
+                {!PHARMACY_CLOUD_SYNC_ENABLED ? (
+                  <>
+                    <CloudOff className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">محلي</span>
+                  </>
+                ) : (
+                  <>
+                    {syncStats.state === 'synced' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+                    {syncStats.state === 'syncing' && <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />}
+                    {syncStats.state === 'error' && <AlertTriangle className="w-4 h-4 shrink-0" />}
+                    {syncStats.state === 'pending' && <CloudUpload className="w-4 h-4 shrink-0" />}
+                    <span className="hidden sm:inline">المزامنة</span>
+                    {(syncStats.pendingCount > 0 || syncStats.conflictsCount > 0) &&
+                      syncStats.state !== 'syncing' && (
+                        <span className="max-sm:absolute max-sm:-top-1.5 max-sm:-left-1 max-sm:min-w-[16px] max-sm:h-4 max-sm:px-1 max-sm:flex max-sm:items-center max-sm:justify-center max-sm:rounded-full max-sm:text-[9px] sm:px-1.5 sm:py-0.5 sm:rounded-md bg-amber-600 text-white text-[10px] font-mono leading-none">
+                          {syncStats.pendingCount + syncStats.conflictsCount}
+                        </span>
+                      )}
+                  </>
+                )}
               </button>
 
               <button

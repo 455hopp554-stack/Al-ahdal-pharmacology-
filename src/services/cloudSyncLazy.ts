@@ -5,6 +5,10 @@ import type {
   SyncedAppSettings,
 } from '../types/pharmacology';
 
+import { PHARMACY_CLOUD_SYNC_ENABLED } from './syncPolicy';
+
+export { PHARMACY_CLOUD_SYNC_ENABLED };
+
 export const INITIAL_SYNC_STATS: SyncSummaryStats = {
   state: 'pending',
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,

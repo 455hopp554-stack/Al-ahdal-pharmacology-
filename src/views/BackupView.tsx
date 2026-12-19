@@ -51,6 +51,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const [mergePreview, setMergePreview] = useState<BackupMergePreview | null>(null);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [confirmCrossAccountTransfer, setConfirmCrossAccountTransfer] = useState(false);
+  const [confirmReplaceOverwrite, setConfirmReplaceOverwrite] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -165,6 +166,13 @@ export const BackupView: React.FC<BackupViewProps> = ({
       });
       return;
     }
+    if (restoreMode === 'replace' && drugs.length + categories.length > 0 && !confirmReplaceOverwrite) {
+      setStatusMsg({
+        type: 'error',
+        text: 'يرجى تأكيد الموافقة على استبدال البيانات الحالية الموجودة على هذا الجهاز قبل المتابعة.',
+      });
+      return;
+    }
     setRestoring(true);
     setStatusMsg(null);
     try {
@@ -183,6 +191,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
       setPendingBackup(null);
       setMergePreview(null);
       setConfirmCrossAccountTransfer(false);
+      setConfirmReplaceOverwrite(false);
     } catch (err) {
       setStatusMsg({
         type: 'error',
@@ -474,6 +483,27 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 </label>
               </div>
 
+              <div className="p-2.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                يتم هذا الاستيراد <strong>يدوياً على هذا الجهاز فقط</strong> ولن تتم مزامنته تلقائياً مع أي جهاز آخر.
+              </div>
+
+              {restoreMode === 'replace' && drugs.length + categories.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-[11px] text-rose-900 dark:text-rose-200 space-y-1.5">
+                  <div className="font-bold">
+                    تنبيه: سيؤدي الاستبدال إلى حذف البيانات الحالية على هذا الجهاز ({drugs.length} دواء و{categories.length} تصنيف) واستبدالها بمحتوى الملف فقط.
+                  </div>
+                  <label className="flex items-start gap-2 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={confirmReplaceOverwrite}
+                      onChange={(e) => setConfirmReplaceOverwrite(e.target.checked)}
+                      className="mt-0.5 accent-rose-600"
+                    />
+                    <span>أؤكد رغبتي في استبدال البيانات الحالية الموجودة على هذا الجهاز بهذه النسخة الاحتياطية.</span>
+                  </label>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -481,6 +511,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
                     setPendingBackup(null);
                     setMergePreview(null);
                     setConfirmCrossAccountTransfer(false);
+                    setConfirmReplaceOverwrite(false);
                   }}
                   className="px-3.5 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
                 >
@@ -489,7 +520,13 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 <button
                   type="button"
                   onClick={handleConfirmRestore}
-                  disabled={restoring || (isCrossAccountBackup && !confirmCrossAccountTransfer)}
+                  disabled={
+                    restoring ||
+                    (isCrossAccountBackup && !confirmCrossAccountTransfer) ||
+                    (restoreMode === 'replace' &&
+                      drugs.length + categories.length > 0 &&
+                      !confirmReplaceOverwrite)
+                  }
                   className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${restoring ? 'animate-spin' : ''}`} />

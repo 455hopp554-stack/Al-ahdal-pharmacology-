@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { PHARMACY_CLOUD_SYNC_ENABLED } from '../services/syncPolicy';
 
 export const TARGET_SYNC_EMAIL = '455hopp554@gmail.com';
 export const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -319,6 +320,9 @@ export async function resendVerificationEmailForCurrentUser(): Promise<{
 let connectionCheckRan = false;
 
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    return false;
+  }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return false;
   }

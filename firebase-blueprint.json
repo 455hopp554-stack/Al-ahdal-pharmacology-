@@ -113,6 +113,9 @@
           "type": "string",
           "maxLength": 2000
         },
+        "fullDescChunkCount": {
+          "type": "number"
+        },
         "icon": {
           "type": "string",
           "maxLength": 64
@@ -273,7 +276,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "assetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "enum": ["drug_image", "note_attachment", "gp_attachment"] },
+        "kind": { "type": "string", "enum": ["drug_image", "note_attachment", "gp_attachment", "rich_image", "category_desc"] },
         "chunkIndex": { "type": "number" },
         "data": { "type": "string", "maxLength": 650000 },
         "deleted": { "type": "boolean" },
@@ -817,6 +820,28 @@
         "serverUpdatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "topicId", "kind", "fileName", "mimeType", "size", "sha256", "chunkCount", "order", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "RichImageMetaDoc": {
+      "title": "RichImageMetaDoc",
+      "description": "Metadata for untouched full-resolution inline rich editor images stored per owner UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "sizeBytes": { "type": "number" },
+        "fileName": { "type": "string", "maxLength": 300 },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "chunkCount": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "mimeType", "width", "height", "sizeBytes", "sha256", "chunkCount", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
     }
   },
   "firestore": {
@@ -848,9 +873,13 @@
       "schema": { "$ref": "#/entities/DrugImageMetaDoc" },
       "description": "Metadata for drug photos and enhanced studio renders."
     },
+    "/users/{userId}/richImages/{imageId}": {
+      "schema": { "$ref": "#/entities/RichImageMetaDoc" },
+      "description": "Metadata for full-resolution untouched rich editor original images scoped per owner UID."
+    },
     "/users/{userId}/mediaChunks/{chunkId}": {
       "schema": { "$ref": "#/entities/MediaChunkDoc" },
-      "description": "Chunked verified binary payloads for drug images and note attachments."
+      "description": "Chunked verified binary payloads for drug images, note/GP attachments, rich editor originals, and long category descriptions."
     },
     "/users/{userId}/alternatives/{linkId}": {
       "schema": { "$ref": "#/entities/AlternativeLinkDoc" },

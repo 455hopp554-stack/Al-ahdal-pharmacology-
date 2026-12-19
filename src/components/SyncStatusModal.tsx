@@ -26,6 +26,7 @@ import {
 } from '../firebase/firebaseApp';
 import {
   getSyncConflictsList,
+  PHARMACY_CLOUD_SYNC_ENABLED,
   resendVerificationEmail,
   resolveSyncConflict,
   runPreSyncDiagnostics,
@@ -102,6 +103,16 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
     !stats.userEmail || stats.userEmail.toLowerCase() === TARGET_SYNC_EMAIL.toLowerCase();
 
   const stateBanner = (() => {
+    if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+      return {
+        classes:
+          'bg-slate-50 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100',
+        icon: <CloudOff className="w-5 h-5 text-slate-600 dark:text-slate-300 shrink-0" />,
+        title: 'قاعدة بيانات محلية مستقلة — المزامنة السحابية متوقفة',
+        subtitle:
+          'بيانات الأدوية والتصنيفات والصور محفوظة محلياً داخل هذا الجهاز فقط ولا تنتقل تلقائياً بين الكمبيوتر والجوال. لن تُحذف أي بيانات سابقة في جهازك أو في Firebase، ويمكنك نقل البيانات يدوياً عبر صفحة النسخ الاحتياطي والاستعادة.',
+      };
+    }
     switch (stats.state) {
       case 'synced':
         return {
@@ -267,15 +278,19 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 flex items-center justify-center">
-              <Cloud className="w-5 h-5" />
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${PHARMACY_CLOUD_SYNC_ENABLED ? 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+              {PHARMACY_CLOUD_SYNC_ENABLED ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                المزامنة السحابية بين الجوال والكمبيوتر
+                {PHARMACY_CLOUD_SYNC_ENABLED
+                  ? 'المزامنة السحابية بين الجوال والكمبيوتر'
+                  : 'التخزين المحلي وحساب المستخدم'}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                مزامنة ثنائية الاتجاه محمية دون حذف أي بيانات محلية (خطة مجانية آمنة)
+                {PHARMACY_CLOUD_SYNC_ENABLED
+                  ? 'مزامنة ثنائية الاتجاه محمية دون حذف أي بيانات محلية (خطة مجانية آمنة)'
+                  : 'كل جهاز يحتفظ بقاعدة بيانات مستقلة تماماً — النقل بين الأجهزة يتم يدوياً فقط'}
               </p>
             </div>
           </div>
@@ -335,7 +350,9 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500 dark:text-slate-400 font-medium">حساب المزامنة</span>
+                <span className="text-slate-500 dark:text-slate-400 font-medium">
+                  {PHARMACY_CLOUD_SYNC_ENABLED ? 'حساب المزامنة' : 'حساب Google (للهوية والترخيص)'}
+                </span>
                 {stats.isAuthenticated ? (
                   stats.emailVerified ? (
                     <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
@@ -400,7 +417,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
                       )}
                     </div>
                   )}
-                  {!matchesTargetEmail && (
+                  {PHARMACY_CLOUD_SYNC_ENABLED && !matchesTargetEmail && (
                     <div className="text-[11px] text-amber-700 dark:text-amber-300">
                       ملاحظة: لتطابق بياناتك بين الهاتف والكمبيوتر، يُنصح بتسجيل الدخول بنفس البريد ({TARGET_SYNC_EMAIL}) على الجهازين.
                     </div>
@@ -443,97 +460,107 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
                 </span>
               </div>
               <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                <strong>آخر مزامنة ناجحة:</strong>{' '}
-                {stats.lastSyncAt
-                  ? new Date(stats.lastSyncAt).toLocaleString('ar-EG')
-                  : 'لم تتم مزامنة كاملة بعد'}
+                <strong>وضع البيانات:</strong>{' '}
+                {PHARMACY_CLOUD_SYNC_ENABLED ? (
+                  stats.lastSyncAt
+                    ? new Date(stats.lastSyncAt).toLocaleString('ar-EG')
+                    : 'لم تتم مزامنة كاملة بعد'
+                ) : (
+                  'محلي مستقل داخل هذا الجهاز فقط'
+                )}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                تتم المزامنة تلقائياً عند الفتح وعند كل إضافة أو تعديل دون حذف أي عناصر معلقة.
+                {PHARMACY_CLOUD_SYNC_ENABLED
+                  ? 'تتم المزامنة تلقائياً عند الفتح وعند كل إضافة أو تعديل دون حذف أي عناصر معلقة.'
+                  : 'تم إيقاف المزامنة التلقائية نهائياً. تسجيل الدخول بنفس حساب Google لا ينقل بياناتك بين الأجهزة.'}
               </div>
             </div>
           </div>
 
-          {/* Pre-Sync Check Diagnostic Panel */}
-          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                فحص الصلاحيات قبل المزامنة (Pre-Sync Check)
-              </div>
-              <button
-                type="button"
-                onClick={handleRunDiagnostics}
-                disabled={isSyncing || !stats.isAuthenticated}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold hover:bg-sky-100/80 dark:hover:bg-sky-900/50 disabled:opacity-50"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{checkingPermissions ? 'جاري الفحص...' : 'اختبار القراءة والكتابة والحذف'}</span>
-              </button>
-            </div>
-
-            {stats.precheck && stats.precheck.items.length > 0 ? (
-              <div className="space-y-1.5">
-                {stats.precheck.items.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-start gap-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs"
-                  >
-                    {renderPrecheckBadge(item)}
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-slate-800 dark:text-slate-100">
-                        {item.label}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
-                        {item.detail}
-                      </div>
-                    </div>
+          {PHARMACY_CLOUD_SYNC_ENABLED && (
+            <>
+              {/* Pre-Sync Check Diagnostic Panel */}
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                    فحص الصلاحيات قبل المزامنة (Pre-Sync Check)
                   </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                سيتم التحقق تلقائياً من تسجيل الدخول وUID وتوثيق البريد وصلاحية القراءة والكتابة وتخزين الصور عند بدء المزامنة أو عند الضغط على زر الفحص.
-              </p>
-            )}
-          </div>
+                  <button
+                    type="button"
+                    onClick={handleRunDiagnostics}
+                    disabled={isSyncing || !stats.isAuthenticated}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold hover:bg-sky-100/80 dark:hover:bg-sky-900/50 disabled:opacity-50"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>{checkingPermissions ? 'جاري الفحص...' : 'اختبار القراءة والكتابة والحذف'}</span>
+                  </button>
+                </div>
 
-          {/* Sync Counters */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 text-center">
-              <div className="text-lg font-bold font-mono tabular-nums text-sky-700 dark:text-sky-400">
-                {stats.uploadedCount}
+                {stats.precheck && stats.precheck.items.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {stats.precheck.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-start gap-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs"
+                      >
+                        {renderPrecheckBadge(item)}
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-slate-800 dark:text-slate-100">
+                            {item.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                            {item.detail}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    سيتم التحقق تلقائياً من تسجيل الدخول وUID وتوثيق البريد وصلاحية القراءة والكتابة وتخزين الصور عند بدء المزامنة أو عند الضغط على زر الفحص.
+                  </p>
+                )}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">عناصر مرفوعة</div>
-            </div>
 
-            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 text-center">
-              <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                {stats.downloadedCount}
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">تحديثات مستقبَلة</div>
-            </div>
+              {/* Sync Counters */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 text-center">
+                  <div className="text-lg font-bold font-mono tabular-nums text-sky-700 dark:text-sky-400">
+                    {stats.uploadedCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">عناصر مرفوعة</div>
+                </div>
 
-            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 text-center">
-              <div className="inline-flex items-center justify-center gap-1 text-lg font-bold font-mono tabular-nums text-indigo-700 dark:text-indigo-400">
-                <ImageIcon className="w-4 h-4" />
-                <span>{stats.syncedImagesCount}</span>
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">صور متزامنة (SHA-256)</div>
-            </div>
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 text-center">
+                  <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {stats.downloadedCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">تحديثات مستقبَلة</div>
+                </div>
 
-            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 text-center">
-              <div
-                className={`text-lg font-bold font-mono tabular-nums ${
-                  stats.pendingCount > 0 || stats.conflictsCount > 0
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-slate-700 dark:text-slate-300'
-                }`}
-              >
-                {stats.pendingCount + stats.conflictsCount}
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 text-center">
+                  <div className="inline-flex items-center justify-center gap-1 text-lg font-bold font-mono tabular-nums text-indigo-700 dark:text-indigo-400">
+                    <ImageIcon className="w-4 h-4" />
+                    <span>{stats.syncedImagesCount}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">صور متزامنة (SHA-256)</div>
+                </div>
+
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 text-center">
+                  <div
+                    className={`text-lg font-bold font-mono tabular-nums ${
+                      stats.pendingCount > 0 || stats.conflictsCount > 0
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {stats.pendingCount + stats.conflictsCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">بانتظار المعالجة</div>
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">بانتظار المعالجة</div>
-            </div>
-          </div>
+            </>
+          )}
 
           {/* Conflict Resolution Panel */}
           {conflicts.length > 0 && (
@@ -643,23 +670,30 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
             إغلاق
           </button>
 
-          <button
-            type="button"
-            onClick={handleManualSync}
-            disabled={isSyncing}
-            className="flex items-center gap-2 px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>
-              {isSyncing
-                ? 'جاري المزامنة...'
-                : !stats.isAuthenticated
-                  ? 'تسجيل الدخول وبدء المزامنة'
-                  : stats.state === 'error'
-                    ? 'إعادة المحاولة الآن'
-                    : 'مزامنة الآن'}
+          {PHARMACY_CLOUD_SYNC_ENABLED ? (
+            <button
+              type="button"
+              onClick={handleManualSync}
+              disabled={isSyncing}
+              className="flex items-center gap-2 px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>
+                {isSyncing
+                  ? 'جاري المزامنة...'
+                  : !stats.isAuthenticated
+                    ? 'تسجيل الدخول وبدء المزامنة'
+                    : stats.state === 'error'
+                      ? 'إعادة المحاولة الآن'
+                      : 'مزامنة الآن'}
+              </span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              <CloudOff className="w-3.5 h-3.5" />
+              <span>المزامنة التلقائية معطّلة</span>
             </span>
-          </button>
+          )}
         </div>
       </div>
     </div>
