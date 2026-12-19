@@ -1,3 +1,5 @@
+import { getScopedLocalStorageKey } from './storageScope';
+
 const SCANNER_SOUND_STORAGE_KEY = 'pharmacology_scanner_sound_enabled';
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -26,7 +28,7 @@ function getOrCreateAudioContext(): AudioContext | null {
 export function isScannerSoundEnabled(): boolean {
   if (typeof window === 'undefined') return true;
   try {
-    const raw = window.localStorage.getItem(SCANNER_SOUND_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedLocalStorageKey(SCANNER_SOUND_STORAGE_KEY));
     if (raw === null) return true;
     return raw !== '0' && raw !== 'false';
   } catch {
@@ -40,7 +42,10 @@ export function isScannerSoundEnabled(): boolean {
 export function setScannerSoundEnabled(enabled: boolean): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(SCANNER_SOUND_STORAGE_KEY, enabled ? '1' : '0');
+    window.localStorage.setItem(
+      getScopedLocalStorageKey(SCANNER_SOUND_STORAGE_KEY),
+      enabled ? '1' : '0'
+    );
   } catch {
     // ignore storage quota errors
   }

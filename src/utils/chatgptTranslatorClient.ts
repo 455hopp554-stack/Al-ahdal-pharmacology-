@@ -1,4 +1,5 @@
 import { detectMedicalLanguage, stripRichHtmlToPlainText } from './offlineMedicalTranslator';
+import { getScopedLocalStorageKey } from './storageScope';
 
 export type ChatGptProviderStatus =
   | 'ready'
@@ -168,7 +169,7 @@ function buildClientTranslationCacheKey(
 function readClientTranslationCache(key: string): ClientTranslationCacheEntry | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(CLIENT_TRANSLATION_CACHE_KEY);
+    const raw = localStorage.getItem(getScopedLocalStorageKey(CLIENT_TRANSLATION_CACHE_KEY));
     if (!raw) return null;
     const list = JSON.parse(raw) as ClientTranslationCacheEntry[];
     if (!Array.isArray(list)) return null;
@@ -182,12 +183,13 @@ function readClientTranslationCache(key: string): ClientTranslationCacheEntry | 
 function writeClientTranslationCache(entry: ClientTranslationCacheEntry): void {
   if (typeof window === 'undefined') return;
   try {
-    const raw = localStorage.getItem(CLIENT_TRANSLATION_CACHE_KEY);
+    const scopedKey = getScopedLocalStorageKey(CLIENT_TRANSLATION_CACHE_KEY);
+    const raw = localStorage.getItem(scopedKey);
     const list = raw ? (JSON.parse(raw) as ClientTranslationCacheEntry[]) : [];
     const filtered = (Array.isArray(list) ? list : []).filter((e) => e && e.key !== entry.key);
     filtered.push(entry);
     const trimmed = filtered.slice(-MAX_CLIENT_TRANSLATION_CACHE_ENTRIES);
-    localStorage.setItem(CLIENT_TRANSLATION_CACHE_KEY, JSON.stringify(trimmed));
+    localStorage.setItem(scopedKey, JSON.stringify(trimmed));
   } catch {
     // Ignore storage quota errors
   }

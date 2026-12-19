@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Category, DrugFull } from '../types/pharmacology';
 import { getDescendantCategoryIds } from '../db/database';
+import { getScopedLocalStorageKey } from '../utils/storageScope';
 import {
   buildCategoryTree,
   compareCategoriesByOrder,
@@ -81,7 +82,9 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   const [visibleDrugsLimit, setVisibleDrugsLimit] = useState(CATEGORY_DRUGS_PAGE_SIZE);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
     try {
-      const raw = localStorage.getItem('pharmacology_categories_expanded_v1');
+      const raw = localStorage.getItem(
+        getScopedLocalStorageKey('pharmacology_categories_expanded_v1')
+      );
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -133,7 +136,10 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
       if (next.has(id)) next.delete(id);
       else next.add(id);
       try {
-        localStorage.setItem('pharmacology_categories_expanded_v1', JSON.stringify(Array.from(next)));
+        localStorage.setItem(
+          getScopedLocalStorageKey('pharmacology_categories_expanded_v1'),
+          JSON.stringify(Array.from(next))
+        );
       } catch {
         // Ignore storage errors
       }

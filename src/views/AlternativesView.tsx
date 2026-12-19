@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AlternativeLink, Category, DrugFull } from '../types/pharmacology';
 import { linkAlternatives, normalizeText, unlinkAlternatives } from '../db/database';
+import { getScopedLocalStorageKey } from '../utils/storageScope';
 import { barcodesMatch, parseGS1Barcode } from '../utils/gs1Parser';
 import {
   getDrugIngredientSignature,
@@ -54,7 +55,7 @@ interface PersistedAlternativesState {
 
 function loadSavedAlternativesState(): PersistedAlternativesState {
   try {
-    const raw = localStorage.getItem(ALTERNATIVES_STATE_KEY);
+    const raw = localStorage.getItem(getScopedLocalStorageKey(ALTERNATIVES_STATE_KEY));
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedAlternativesState>;
       return {
@@ -141,7 +142,10 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
         sameFormOnly,
         referenceDrugId,
       };
-      localStorage.setItem(ALTERNATIVES_STATE_KEY, JSON.stringify(payload));
+      localStorage.setItem(
+        getScopedLocalStorageKey(ALTERNATIVES_STATE_KEY),
+        JSON.stringify(payload)
+      );
     } catch {
       // Ignore storage errors
     }

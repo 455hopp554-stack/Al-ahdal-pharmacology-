@@ -103,13 +103,14 @@ service cloud.firestore {
 
     function isValidCategory(data, categoryId, userId) {
       return data.keys().hasAll(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'icon', 'parentId', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
         && data.id == categoryId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && data.nameAr is string && data.nameAr.size() <= 300
         && data.nameEn is string && data.nameEn.size() <= 300
         && data.description is string && data.description.size() <= 2000
+        && (data.get('fullDescChunkCount', null) == null || (data.fullDescChunkCount is number && data.fullDescChunkCount >= 0 && data.fullDescChunkCount <= 40))
         && isOptString(data.get('icon', null), 64)
         && isOptionalIdOrNull(data.get('parentId', null))
         && data.order is number && data.order >= 0
@@ -264,6 +265,26 @@ service cloud.firestore {
         && data.serverUpdatedAt is timestamp;
     }
 
+    function isValidRichImageMeta(data, imageId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'mimeType', 'width', 'height', 'sizeBytes', 'sha256', 'chunkCount', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'mimeType', 'width', 'height', 'sizeBytes', 'fileName', 'sha256', 'chunkCount', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == imageId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.width is number && data.width >= 0 && data.width <= 30000
+        && data.height is number && data.height >= 0 && data.height <= 30000
+        && data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 20000000
+        && isOptString(data.get('fileName', null), 300)
+        && data.sha256 is string && data.sha256.size() <= 128
+        && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 40
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
     function isValidMediaChunk(data, chunkId, userId) {
       return data.keys().hasAll(['id', 'ownerId', 'assetId', 'kind', 'chunkIndex', 'data', 'deleted', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
         && data.keys().hasOnly(['id', 'ownerId', 'assetId', 'kind', 'chunkIndex', 'data', 'deleted', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
@@ -271,7 +292,7 @@ service cloud.firestore {
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && isValidId(data.assetId)
-        && data.kind in ['drug_image', 'note_attachment', 'gp_attachment']
+        && data.kind in ['drug_image', 'note_attachment', 'gp_attachment', 'rich_image', 'category_desc']
         && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex < 40
         && data.data is string && data.data.size() <= 650000
         && data.deleted is bool
@@ -816,7 +837,7 @@ service cloud.firestore {
           && hasValidServerTimestampsOnUpdate(incoming(), existing())
           && hasWorkspaceMasterGate(userId)
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['nameAr', 'nameEn', 'description', 'icon', 'parentId', 'order', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
           );
         allow delete: if isOwner(userId) && isValidId(categoryId) && hasWorkspaceMasterGate(userId);
@@ -907,6 +928,25 @@ service cloud.firestore {
           && hasWorkspaceMasterGate(userId)
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['category', 'caption', 'mimeType', 'isPrimary', 'order', 'size', 'sha256', 'chunkCount', 'enhancedFromImageId', 'studioPreset', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(imageId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /richImages/{imageId} {
+        allow get: if isOwner(userId) && isValidId(imageId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(imageId)
+          && isValidRichImageMeta(incoming(), imageId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(imageId)
+          && isValidRichImageMeta(incoming(), imageId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['mimeType', 'width', 'height', 'sizeBytes', 'fileName', 'sha256', 'chunkCount', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
           );
         allow delete: if isOwner(userId) && isValidId(imageId) && hasWorkspaceMasterGate(userId);

@@ -1,10 +1,15 @@
 import type { DrugImage } from '../types/pharmacology';
 import { isSafeInlineImageDataUrl } from './richHtmlSanitizer';
 
+import { isValidRichImageOrigId } from './richImageVault';
+
 export interface LightboxImageItem {
   id: string;
   src?: string;
   blob?: Blob;
+  origImageId?: string;
+  naturalWidth?: number;
+  naturalHeight?: number;
   caption?: string;
   title?: string;
   category?: DrugImage['category'];
@@ -41,7 +46,12 @@ export function openInlineImagesLightbox(
   images: LightboxImageItem[],
   initialIndex = 0
 ): void {
-  const valid = images.filter((img) => Boolean(img?.blob) || isValidInlineSrc(img?.src));
+  const valid = images.filter(
+    (img) =>
+      Boolean(img?.blob) ||
+      isValidInlineSrc(img?.src) ||
+      isValidRichImageOrigId(img?.origImageId)
+  );
   if (valid.length === 0) return;
   const safeIndex = Math.max(0, Math.min(initialIndex, valid.length - 1));
   listeners.forEach((fn) => fn({ images: valid, initialIndex: safeIndex }));

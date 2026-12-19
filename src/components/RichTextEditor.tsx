@@ -443,11 +443,16 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         replaceTargetRef.current = null;
 
         if (replaceTarget && el.contains(replaceTarget)) {
-          const ok = updateImageFigure(replaceTarget, { dataUrl: processed.dataUrl });
+          const ok = updateImageFigure(replaceTarget, {
+            dataUrl: processed.dataUrl,
+            origId: processed.origId ?? null,
+            naturalWidth: processed.width,
+            naturalHeight: processed.height,
+          });
           if (ok) {
             emitChangeFromDom(true);
             selectImageFigure(replaceTarget);
-            setHintText('تم استبدال الصورة وحفظها مع النص');
+            setHintText('تم استبدال الصورة وحفظها بجودتها الأصلية');
           }
           setActivePanel(null);
           return;
@@ -457,13 +462,20 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         if (!range) return;
         const inserted = insertImageFigureAtSelection(el, {
           dataUrl: processed.dataUrl,
+          origId: processed.origId,
+          naturalWidth: processed.width,
+          naturalHeight: processed.height,
           align: 'center',
           widthPercent: 75,
         });
         if (inserted) {
           emitChangeFromDom(true);
           selectImageFigure(inserted);
-          setHintText('تم إدراج الصورة داخل النص بنجاح');
+          setHintText(
+            processed.storedOriginalInVault
+              ? 'تم إدراج الصورة مع حفظ النسخة الأصلية كاملة الدقة'
+              : 'تم إدراج الصورة بجودتها الأصلية داخل النص'
+          );
         }
         setActivePanel(null);
       } catch (err) {
@@ -557,16 +569,22 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
     allImgs.forEach((imgEl) => {
       const src = imgEl.getAttribute('src') || '';
-      if (!src) return;
+      const origImageId = imgEl.getAttribute('data-rt-orig-id')?.trim() || undefined;
+      if (!src && !origImageId) return;
       if (imgEl === targetImg) {
         clickedIndex = items.length;
       }
       const fig = imgEl.closest('figure');
       const captionText = fig?.querySelector('figcaption')?.textContent?.trim() || undefined;
       const altText = imgEl.getAttribute('alt')?.trim() || undefined;
+      const wAttr = parseInt(imgEl.getAttribute('data-rt-w') || '', 10);
+      const hAttr = parseInt(imgEl.getAttribute('data-rt-h') || '', 10);
       items.push({
-        id: `editor-img-${items.length}`,
+        id: origImageId || `editor-img-${items.length}`,
         src,
+        origImageId,
+        naturalWidth: Number.isFinite(wAttr) && wAttr > 0 ? wAttr : undefined,
+        naturalHeight: Number.isFinite(hAttr) && hAttr > 0 ? hAttr : undefined,
         caption: captionText || altText,
       });
     });

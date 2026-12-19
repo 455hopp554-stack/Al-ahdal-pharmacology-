@@ -13,6 +13,22 @@ import {
   logDrugIntakeConflict,
   updateDrugIntakeConflictStatus,
 } from '../db/database';
+import { auth } from '../firebase/firebaseApp';
+
+async function getAuthBearerHeaders(): Promise<Record<string, string> | null> {
+  try {
+    const user = auth?.currentUser;
+    if (!user) return null;
+    const token = await user.getIdToken();
+    if (!token) return null;
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function toLightweightConflictDrug(d: DrugFull): ConflictDrugInput {
   return {
@@ -252,10 +268,12 @@ export async function verifyDrugIntakeBeforeSave(params: {
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
   if (isOnline && typeof fetch === 'function') {
     try {
-      const resp = await fetch('/api/drugs/check-duplicate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const authHeaders = await getAuthBearerHeaders();
+      if (authHeaders) {
+        const resp = await fetch('/api/drugs/check-duplicate', {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
           candidate: params.candidate,
           existingDrugs: params.existingDrugs.map(toLightweightConflictDrug),
           excludeDrugId: params.excludeDrugId,
@@ -295,6 +313,7 @@ export async function verifyDrugIntakeBeforeSave(params: {
             };
           }
         }
+      }
       }
     } catch {
       // Offline or unreachable backend: seamless fallback to local conflict engine
@@ -356,9 +375,11 @@ export async function releaseServerIntakeLockClient(
 ): Promise<void> {
   if (!lockToken || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
   try {
+    const authHeaders = await getAuthBearerHeaders();
+    if (!authHeaders) return;
     await fetch('/api/drugs/release-lock', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ lockToken, committed, drugId }),
       signal: AbortSignal.timeout(4000),
     });
@@ -381,9 +402,11 @@ export async function recordConflictOutcomeDecision(params: {
     ).catch(() => undefined);
   }
   if (params.serverAuditId && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    const authHeaders = await getAuthBearerHeaders();
+    if (!authHeaders) return;
     await fetch('/api/drugs/conflict-audit/resolve', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         id: params.serverAuditId,
         auditStatus: params.auditStatus,

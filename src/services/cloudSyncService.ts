@@ -80,10 +80,30 @@ import {
   deleteSyncConflict,
   readLocalEntityForSync,
   removeSyncQueueItem,
+  setDbOwnerUid,
   setSyncMeta,
   subscribeLocalMutations,
   updateSyncQueueItemError,
+  verifyActiveDbOwnership,
 } from '../db/database';
+import {
+  setActiveStorageScope,
+  subscribeStorageScopeChange,
+} from '../utils/storageScope';
+import { setCountryMarketUserScope } from '../utils/countryMarketSettings';
+import {
+  getRichImageOriginal,
+  isValidRichImageOrigId,
+  listAllRichImageOriginals,
+  saveRichImageOriginal,
+  type SupportedRichImageMime,
+} from '../utils/richImageVault';
+import {
+  CATEGORY_DESC_PREVIEW_LIMIT,
+  getCategoryDescPreview,
+  joinTextFromSyncChunks,
+  splitTextIntoSyncChunks,
+} from './syncChunkUtils';
 import {
   auth,
   db,
@@ -781,12 +801,13 @@ function buildCreateDocPayload(
   switch (entityType) {
     case 'categories': {
       const r = record as unknown as Category;
+      const fullDesc = String(r.description || '');
       return {
         id: r.id,
         ownerId: uid,
         nameAr: clampStr(r.nameAr, 300),
         nameEn: clampStr(r.nameEn, 300),
-        description: clampStr(r.description, 2000),
+        description: getCategoryDescPreview(fullDesc),
         icon: optStr(r.icon, 64),
         parentId: optId(r.parentId),
         order: Number.isFinite(Number(r.order)) ? Math.max(0, Number(r.order)) : 0,
@@ -1421,7 +1442,7 @@ function buildUpdateDocPayload(
 
 const ALLOWED_REMOTE_KEYS_BY_ENTITY: Partial<Record<SyncEntityType, Set<string>>> = {
   categories: new Set([
-    'id', 'ownerId', 'nameAr', 'nameEn', 'description', 'icon', 'parentId', 'order',
+    'id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order',
     'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt',
   ]),
   drugs: new Set([
@@ -1626,10 +1647,76 @@ function arePayloadFieldsEqual(
   return true;
 }
 
+async function uploadCategoryDescriptionChunks(
+  uid: string,
+  categoryId: string,
+  fullDescription: string,
+  now: string
+): Promise<number> {
+  const chunks = splitTextIntoSyncChunks(fullDescription);
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkId = `${categoryId}_desc__chunk_${i}`;
+    const chunkRef = doc(db, 'users', uid, 'mediaChunks', chunkId);
+    const snap = await getDoc(chunkRef);
+    const existingChunk = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    const compatible =
+      existingChunk &&
+      existingChunk.ownerId === uid &&
+      existingChunk.serverCreatedAt != null &&
+      existingChunk.assetId === categoryId &&
+      existingChunk.kind === 'category_desc' &&
+      existingChunk.chunkIndex === i;
+
+    if (!snap.exists() || !compatible) {
+      if (snap.exists()) {
+        await deleteDoc(chunkRef);
+      }
+      await setDoc(chunkRef, {
+        id: chunkId,
+        ownerId: uid,
+        assetId: categoryId,
+        kind: 'category_desc',
+        chunkIndex: i,
+        data: chunks[i],
+        deleted: false,
+        updatedAt: now,
+        serverCreatedAt: serverTimestamp(),
+        serverUpdatedAt: serverTimestamp(),
+      });
+    } else if (existingChunk.data !== chunks[i] || existingChunk.deleted === true) {
+      await updateDoc(chunkRef, {
+        data: chunks[i],
+        deleted: false,
+        updatedAt: now,
+        serverUpdatedAt: serverTimestamp(),
+      });
+    }
+  }
+  return chunks.length;
+}
+
+async function downloadCategoryDescriptionChunks(
+  uid: string,
+  categoryId: string,
+  chunkCount: number
+): Promise<string | null> {
+  if (!Number.isFinite(chunkCount) || chunkCount <= 0) return null;
+  const parts: string[] = [];
+  for (let i = 0; i < chunkCount; i++) {
+    const chunkId = `${categoryId}_desc__chunk_${i}`;
+    const chunkSnap = await getDoc(doc(db, 'users', uid, 'mediaChunks', chunkId));
+    if (!chunkSnap.exists()) return null;
+    const chunkData = chunkSnap.data() as Record<string, unknown>;
+    if (chunkData.deleted === true || chunkData.ownerId !== uid) return null;
+    parts.push(String(chunkData.data || ''));
+  }
+  return joinTextFromSyncChunks(parts);
+}
+
 async function uploadMediaChunks(
   uid: string,
   assetId: string,
-  kind: 'drug_image' | 'note_attachment' | 'gp_attachment',
+  kind: 'drug_image' | 'note_attachment' | 'gp_attachment' | 'rich_image',
   blob: Blob,
   now: string,
   precomputed?: { buf: ArrayBuffer; sha256: string }
@@ -1984,6 +2071,15 @@ async function processSingleQueueItem(
     }
 
     const createPayload = buildCreateDocPayload(item.entityType, localRecord, uid, now, mediaMeta);
+    if (item.entityType === 'categories') {
+      const fullDesc = String((localRecord as unknown as Category).description || '');
+      if (fullDesc.length > CATEGORY_DESC_PREVIEW_LIMIT) {
+        const chunkCount = await uploadCategoryDescriptionChunks(uid, item.entityId, fullDesc, now);
+        createPayload.fullDescChunkCount = chunkCount;
+      } else {
+        createPayload.fullDescChunkCount = 0;
+      }
+    }
     if (
       item.entityType === 'favorites' ||
       item.entityType === 'marketAvailability' ||
@@ -2322,6 +2418,19 @@ async function applyIncomingRemoteDoc(
 
   // 6. Sanitize Firestore doc into exact local IndexedDB record shape
   const cleanRecord = mapFirestoreDocToLocal(entityType, entityId, remoteData);
+  if (entityType === 'categories') {
+    const chunkCount = Number(remoteData.fullDescChunkCount || 0);
+    if (chunkCount > 0) {
+      try {
+        const fullDesc = await downloadCategoryDescriptionChunks(user.uid, entityId, chunkCount);
+        if (fullDesc !== null) {
+          cleanRecord.description = fullDesc;
+        }
+      } catch {
+        // Keep preview description if chunk fetch transiently fails offline
+      }
+    }
+  }
   await applyRemoteEntityDirect(entityType, cleanRecord);
 
   if (entityType === 'settings') {
@@ -3233,6 +3342,22 @@ export async function runFullSyncCycle(options?: {
         return;
       }
 
+      // Hard ownership verification before ANY upload/pull operation
+      const ownership = await verifyActiveDbOwnership(activeUser.uid);
+      if (!ownership.ok) {
+        detachRealtimeListeners();
+        stats.lastError =
+          'تم إيقاف المزامنة مؤقتاً لحماية بياناتك: قاعدة البيانات المحلية النشطة لا تطابق ملكية هذا الحساب. يرجى التبديل للحساب الصحيح أو مراجعة الترحيل.';
+        stats.lastErrorCode = 'ownership-mismatch';
+        stats.lastErrorPath = `users/${activeUser.uid}`;
+        stats.lastErrorOperation = OperationType.GET;
+        await refreshCountersAndState('error');
+        return;
+      }
+      if (!ownership.recordedOwnerUid) {
+        await setDbOwnerUid(activeUser.uid);
+      }
+
       // Attach filtered listeners ONLY after workspace + permissions pass!
       // Note: onSnapshot immediately delivers initial snapshot docs for all 15 collections without needing duplicate getDocs reads.
       const hadListeners = listenersAttachedForUid === activeUser.uid;
@@ -3361,6 +3486,20 @@ export async function runFullSyncCycle(options?: {
         initialPullCompletedForUid = activeUser.uid;
       }
 
+      // 3. Sync full-resolution richImageVault originals strictly within users/{uid}/richImages (no extra compression)
+      if (!isInQuotaBackoff()) {
+        try {
+          const richSyncRes = await syncRichImageVaultForUser(activeUser);
+          if (richSyncRes.uploaded > 0 || richSyncRes.downloaded > 0) {
+            await bumpPersistedCounter({
+              syncedImagesCount: richSyncRes.uploaded + richSyncRes.downloaded,
+            });
+          }
+        } catch {
+          // Non-fatal if richImages Firestore rules are pending remote deployment or offline
+        }
+      }
+
       lastFullCycleAt = Date.now();
       if (!hadQueueFailure) {
         clearLastError();
@@ -3449,11 +3588,21 @@ export function initCloudSync(): void {
   }
 
   onAuthStateChanged(auth, (user) => {
+    if (queuedDebouncedTimer !== null) {
+      window.clearTimeout(queuedDebouncedTimer);
+      queuedDebouncedTimer = null;
+    }
+    detachRealtimeListeners();
     currentUser = user;
     workspaceEnsuredForUid = null;
     precheckPassedForUid = null;
     initialPullCompletedForUid = null;
-    detachRealtimeListeners();
+
+    // Strictly isolate local IndexedDB, richImageVault, drafts, and localStorage BEFORE any sync runs
+    const nextScope = user ? user.uid : 'guest';
+    setActiveStorageScope(nextScope);
+    setCountryMarketUserScope(user ? user.uid : 'local_device');
+
     stats.isAuthenticated = Boolean(user);
     stats.userEmail = user?.email || null;
     stats.userUid = user?.uid || null;
@@ -3466,13 +3615,11 @@ export function initCloudSync(): void {
       if (isInQuotaBackoff()) {
         applyQuotaPausedStats(user.uid);
         void refreshCountersAndState('error');
+      } else if (typeof navigator === 'undefined' || navigator.onLine) {
+        // runFullSyncCycle enforces verifyActiveDbOwnership BEFORE seeding or uploading anything
+        void runFullSyncCycle({ forcePull: true });
       } else {
-        void markAllExistingForSync({ onlyIfNotSeededForUid: user.uid }).then(() => {
-          if (typeof navigator === 'undefined' || navigator.onLine) {
-            return runFullSyncCycle();
-          }
-          return refreshCountersAndState('pending');
-        });
+        void refreshCountersAndState('pending');
       }
     } else {
       void refreshCountersAndState('pending');
@@ -3480,15 +3627,135 @@ export function initCloudSync(): void {
   });
 }
 
+async function syncRichImageVaultForUser(user: User): Promise<{
+  uploaded: number;
+  downloaded: number;
+}> {
+  const uid = user.uid;
+  const ownership = await verifyActiveDbOwnership(uid);
+  if (!ownership.ok) return { uploaded: 0, downloaded: 0 };
+
+  const localOriginals = await listAllRichImageOriginals(uid);
+  const localById = new Map(localOriginals.map((r) => [r.id, r]));
+  let uploaded = 0;
+  let downloaded = 0;
+
+  const remoteCol = collection(db, 'users', uid, 'richImages');
+  const remoteSnap = await getDocs(query(remoteCol, where('ownerId', '==', uid), limit(200)));
+  const remoteById = new Map<string, Record<string, unknown>>();
+  const remoteShas = new Set<string>();
+
+  for (const d of remoteSnap.docs) {
+    const data = d.data() as Record<string, unknown>;
+    remoteById.set(d.id, data);
+    if (data.deleted !== true && typeof data.sha256 === 'string' && data.sha256) {
+      remoteShas.add(data.sha256);
+    }
+  }
+
+  // Upload local originals missing remotely (deduplicated by ID & SHA-256, zero extra compression)
+  for (const rec of localOriginals) {
+    if (!isValidRichImageOrigId(rec.id) || !rec.blob || rec.blob.size === 0) continue;
+    const existingRemote = remoteById.get(rec.id);
+    if (existingRemote && existingRemote.deleted !== true) continue;
+
+    const buf = await rec.blob.arrayBuffer();
+    const sha256 = await computeSha256Hex(buf);
+    if (remoteShas.has(sha256) && existingRemote) continue;
+
+    const now = new Date().toISOString();
+    const mediaMeta = await uploadMediaChunks(uid, rec.id, 'rich_image', rec.blob, now, {
+      buf,
+      sha256,
+    });
+    const ref = doc(db, 'users', uid, 'richImages', rec.id);
+    const payload = {
+      id: rec.id,
+      ownerId: uid,
+      mimeType: rec.mimeType,
+      width: Number(rec.width) || 0,
+      height: Number(rec.height) || 0,
+      sizeBytes: rec.blob.size,
+      fileName: rec.fileName ? clampStr(rec.fileName, 300) : null,
+      sha256: mediaMeta.sha256,
+      chunkCount: mediaMeta.chunkCount,
+      deleted: false,
+      createdAt: new Date(rec.createdAt || Date.now()).toISOString(),
+      updatedAt: now,
+    };
+    if (!existingRemote) {
+      await setDoc(ref, {
+        ...payload,
+        serverCreatedAt: serverTimestamp(),
+        serverUpdatedAt: serverTimestamp(),
+      });
+    } else {
+      const { id: _i, ownerId: _o, createdAt: _c, ...updateFields } = payload;
+      await updateDoc(ref, {
+        ...updateFields,
+        serverUpdatedAt: serverTimestamp(),
+      });
+    }
+    remoteShas.add(sha256);
+    uploaded++;
+  }
+
+  // Download remote originals missing locally into THIS user's scoped vault only
+  for (const [id, data] of remoteById.entries()) {
+    if (data.deleted === true || !isValidRichImageOrigId(id)) continue;
+    if (localById.has(id)) continue;
+    const existingLocalCheck = await getRichImageOriginal(id, uid);
+    if (existingLocalCheck) continue;
+
+    const chunkCount = Number(data.chunkCount || 0);
+    const sha256 = String(data.sha256 || '');
+    const mimeRaw = String(data.mimeType || 'image/png');
+    const mime: SupportedRichImageMime =
+      mimeRaw === 'image/jpeg' || mimeRaw === 'image/webp' ? mimeRaw : 'image/png';
+    if (chunkCount <= 0) continue;
+
+    const blob = await downloadMediaBlob(uid, id, chunkCount, sha256, mime);
+    const saved = await saveRichImageOriginal(
+      {
+        id,
+        blob,
+        mimeType: mime,
+        width: Number(data.width) || 0,
+        height: Number(data.height) || 0,
+        sizeBytes: blob.size,
+        fileName: typeof data.fileName === 'string' ? data.fileName : undefined,
+        ownerUid: uid,
+        createdAt: Date.parse(String(data.createdAt || '')) || Date.now(),
+      },
+      uid
+    );
+    if (saved) downloaded++;
+  }
+
+  return { uploaded, downloaded };
+}
+
+export function subscribeSyncScopeChanged(
+  listener: (nextScope: string, prevScope: string) => void
+): () => void {
+  return subscribeStorageScopeChange(listener);
+}
+
 export async function signInWithGoogleForSync(): Promise<void> {
   try {
+    if (queuedDebouncedTimer !== null) {
+      window.clearTimeout(queuedDebouncedTimer);
+      queuedDebouncedTimer = null;
+    }
+    detachRealtimeListeners();
     stats.state = 'syncing';
     clearLastError();
     clearQuotaBackoff();
     emitStats();
     const cred = await signInWithPopup(auth, googleProvider);
     currentUser = cred.user;
-    await markAllExistingForSync({ onlyIfNotSeededForUid: cred.user.uid });
+    setActiveStorageScope(cred.user.uid);
+    setCountryMarketUserScope(cred.user.uid);
     await runFullSyncCycle({ forcePull: true, bypassQuotaBackoff: true });
   } catch (err) {
     setLastErrorFromUnknown(err, { operationType: 'auth.signInWithPopup' });
@@ -3497,6 +3764,10 @@ export async function signInWithGoogleForSync(): Promise<void> {
 }
 
 export async function signOutCloudSync(): Promise<void> {
+  if (queuedDebouncedTimer !== null) {
+    window.clearTimeout(queuedDebouncedTimer);
+    queuedDebouncedTimer = null;
+  }
   detachRealtimeListeners();
   workspaceEnsuredForUid = null;
   precheckPassedForUid = null;
@@ -3504,6 +3775,8 @@ export async function signOutCloudSync(): Promise<void> {
   clearQuotaBackoff();
   await signOut(auth);
   currentUser = null;
+  setActiveStorageScope('guest');
+  setCountryMarketUserScope('local_device');
   stats.precheck = null;
   clearLastError();
   await refreshCountersAndState('pending');

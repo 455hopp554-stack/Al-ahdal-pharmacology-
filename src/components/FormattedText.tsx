@@ -42,9 +42,15 @@ export const FormattedText: React.FC<FormattedTextProps> = ({
       const fig = imgEl.closest('figure');
       const figcaptionText = fig?.querySelector('figcaption')?.textContent?.trim() || '';
       const altText = imgEl.getAttribute('alt')?.trim() || '';
+      const origImageId = imgEl.getAttribute('data-rt-orig-id')?.trim() || undefined;
+      const wAttr = parseInt(imgEl.getAttribute('data-rt-w') || '', 10);
+      const hAttr = parseInt(imgEl.getAttribute('data-rt-h') || '', 10);
       return {
-        id: `inline-img-${idx}`,
+        id: origImageId || `inline-img-${idx}`,
         src: imgEl.getAttribute('src') || '',
+        origImageId,
+        naturalWidth: Number.isFinite(wAttr) && wAttr > 0 ? wAttr : undefined,
+        naturalHeight: Number.isFinite(hAttr) && hAttr > 0 ? hAttr : undefined,
         title: figcaptionText || altText || 'صورة داخل المحتوى',
         caption: figcaptionText,
       };

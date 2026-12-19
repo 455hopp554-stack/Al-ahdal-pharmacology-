@@ -1,4 +1,5 @@
 import { getSyncMeta, normalizeText, setSyncMeta } from '../db/database';
+import { getScopedLocalStorageKey } from './storageScope';
 import type {
   AiInteractionResearchResponse,
   ClinicalInteractionSeverity,
@@ -120,7 +121,7 @@ export function getCachedInteractionResearch(
 ): AiInteractionResearchResponse | null {
   if (typeof window === 'undefined' || substances.length < 2) return null;
   try {
-    const raw = window.localStorage.getItem(AI_RESEARCH_CACHE_KEY);
+    const raw = window.localStorage.getItem(getScopedLocalStorageKey(AI_RESEARCH_CACHE_KEY));
     if (!raw) return null;
     const map = JSON.parse(raw) as StoredCacheMap;
     const key = makeResearchCacheKey(substances);
@@ -138,7 +139,8 @@ export function saveCachedInteractionResearch(
 ): void {
   if (typeof window === 'undefined' || substances.length < 2) return;
   try {
-    const raw = window.localStorage.getItem(AI_RESEARCH_CACHE_KEY);
+    const cacheKey = getScopedLocalStorageKey(AI_RESEARCH_CACHE_KEY);
+    const raw = window.localStorage.getItem(cacheKey);
     const map: StoredCacheMap = raw ? (JSON.parse(raw) as StoredCacheMap) : {};
     const keys = Object.keys(map);
     if (keys.length >= MAX_LOCAL_CACHE_ENTRIES) {
@@ -147,7 +149,7 @@ export function saveCachedInteractionResearch(
     }
     const key = makeResearchCacheKey(substances);
     map[key] = { cachedAt: Date.now(), data };
-    window.localStorage.setItem(AI_RESEARCH_CACHE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(cacheKey, JSON.stringify(map));
   } catch {
     // ignore storage quota limits
   }

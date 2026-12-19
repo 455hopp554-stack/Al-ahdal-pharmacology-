@@ -1,5 +1,6 @@
 import { isRichHighlightKey, isRichTextColorKey, type RichHighlightKey, type RichTextColorKey } from './richText';
 import { isSafeInlineImageDataUrl, sanitizeSafeHttpHref } from './richHtmlSanitizer';
+import { isValidRichImageOrigId } from './richImageVault';
 
 export type InlineImageAlignment = 'right' | 'center' | 'left';
 
@@ -813,6 +814,9 @@ export function countMatchesInEditor(root: HTMLElement, query: string): number {
 
 export interface InsertInlineImageOptions {
   dataUrl: string;
+  origId?: string;
+  naturalWidth?: number;
+  naturalHeight?: number;
   alt?: string;
   caption?: string;
   align?: InlineImageAlignment;
@@ -855,6 +859,15 @@ export function insertImageFigureAtSelection(
 
   const img = doc.createElement('img');
   img.setAttribute('src', opts.dataUrl.trim());
+  if (opts.origId && isValidRichImageOrigId(opts.origId)) {
+    img.setAttribute('data-rt-orig-id', opts.origId.trim());
+  }
+  if (typeof opts.naturalWidth === 'number' && opts.naturalWidth > 0) {
+    img.setAttribute('data-rt-w', String(Math.round(opts.naturalWidth)));
+  }
+  if (typeof opts.naturalHeight === 'number' && opts.naturalHeight > 0) {
+    img.setAttribute('data-rt-h', String(Math.round(opts.naturalHeight)));
+  }
   img.setAttribute('alt', (opts.alt || opts.caption || 'صورة داخل النص').trim());
   img.setAttribute('loading', 'lazy');
   figure.appendChild(img);
@@ -992,6 +1005,9 @@ export function updateImageFigure(
   figure: HTMLElement,
   updates: Partial<{
     dataUrl: string;
+    origId: string | null;
+    naturalWidth: number | null;
+    naturalHeight: number | null;
     alt: string;
     caption: string;
     align: InlineImageAlignment;
@@ -1006,6 +1022,30 @@ export function updateImageFigure(
   if (updates.dataUrl !== undefined) {
     if (!isSafeInlineImageDataUrl(updates.dataUrl)) return false;
     img.setAttribute('src', updates.dataUrl.trim());
+  }
+
+  if (updates.origId !== undefined) {
+    if (updates.origId && isValidRichImageOrigId(updates.origId)) {
+      img.setAttribute('data-rt-orig-id', updates.origId.trim());
+    } else {
+      img.removeAttribute('data-rt-orig-id');
+    }
+  }
+
+  if (updates.naturalWidth !== undefined) {
+    if (typeof updates.naturalWidth === 'number' && updates.naturalWidth > 0) {
+      img.setAttribute('data-rt-w', String(Math.round(updates.naturalWidth)));
+    } else {
+      img.removeAttribute('data-rt-w');
+    }
+  }
+
+  if (updates.naturalHeight !== undefined) {
+    if (typeof updates.naturalHeight === 'number' && updates.naturalHeight > 0) {
+      img.setAttribute('data-rt-h', String(Math.round(updates.naturalHeight)));
+    } else {
+      img.removeAttribute('data-rt-h');
+    }
   }
 
   if (updates.align !== undefined) {

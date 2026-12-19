@@ -1,9 +1,27 @@
+import {
+  createRichImageOrigId,
+  saveRichImageOriginal,
+  type SupportedRichImageMime,
+} from './richImageVault';
+
 export interface ProcessedInlineImage {
+  /** Fast inline preview data URL (thumbnail if original is stored in vault, otherwise untouched original) */
   dataUrl: string;
+  /** Pointer to the untouched full-resolution original Blob stored locally in IndexedDB */
+  origId?: string;
+  /** Original natural width in pixels (never reduced) */
   width: number;
+  /** Original natural height in pixels (never reduced) */
   height: number;
-  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  /** Original MIME format preserved faithfully (JPG/PNG/WEBP) */
+  mimeType: SupportedRichImageMime;
+  /** Original binary size in bytes */
   sizeBytes: number;
+  /** Preview thumbnail dimensions used inside the page/editor */
+  thumbnailWidth: number;
+  thumbnailHeight: number;
+  thumbnailBytes: number;
+  storedOriginalInVault: boolean;
 }
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -14,10 +32,11 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 ]);
 
 const ALLOWED_IMAGE_EXTENSIONS = /\.(?:jpe?g|png|webp)$/i;
-const MAX_RAW_FILE_BYTES = 20 * 1024 * 1024; // 20 MB raw input guard
-const MAX_INLINE_DATA_URL_BYTES = 450 * 1024; // ~450 KB encoded target for fast IndexedDB & sync
-const DEFAULT_MAX_DIMENSION = 1024;
-const COMPACT_MAX_DIMENSION = 780;
+const MAX_RAW_FILE_BYTES = 35 * 1024 * 1024; // 35 MB safety guard for very large phone images
+const INLINE_DIRECT_MAX_DIMENSION = 1280; // Keep exact untouched file inline if already compact & crisp
+const INLINE_DIRECT_MAX_BYTES = 220 * 1024;
+const THUMBNAIL_MAX_DIMENSION = 1280; // Crisp display preview while full original lives in vault
+const PNG_THUMBNAIL_MAX_BYTES = 380 * 1024; // Preserve lossless PNG for charts/text previews up to 380 KB
 
 export class InlineImageValidationError extends Error {
   constructor(message: string) {
@@ -70,7 +89,7 @@ function supportsCanvasWebp(): boolean {
     const canvas = document.createElement('canvas');
     canvas.width = 2;
     canvas.height = 2;
-    const out = canvas.toDataURL('image/webp', 0.8);
+    const out = canvas.toDataURL('image/webp', 0.85);
     cachedSupportsWebp = out.startsWith('data:image/webp');
   } catch {
     cachedSupportsWebp = false;
@@ -121,9 +140,60 @@ function drawScaledToCanvas(
   return { canvas, ctx, width, height };
 }
 
+function buildDisplayThumbnail(
+  img: HTMLImageElement,
+  originalMime: SupportedRichImageMime
+): { dataUrl: string; width: number; height: number; sizeBytes: number } {
+  const { canvas, ctx, width, height } = drawScaledToCanvas(img, THUMBNAIL_MAX_DIMENSION);
+  const webpOk = supportsCanvasWebp();
+
+  // For PNGs (medical diagrams, screenshots, crisp text), try lossless PNG preview first
+  if (originalMime === 'image/png') {
+    const pngUrl = canvas.toDataURL('image/png');
+    const pngBytes = approxDataUrlBytes(pngUrl);
+    if (pngBytes <= PNG_THUMBNAIL_MAX_BYTES) {
+      return { dataUrl: pngUrl, width, height, sizeBytes: pngBytes };
+    }
+    const preserveAlpha = hasTransparencyInCanvas(ctx, width, height);
+    if (preserveAlpha) {
+      const alphaMime = webpOk ? 'image/webp' : 'image/png';
+      const alphaUrl = canvas.toDataURL(alphaMime, alphaMime === 'image/png' ? undefined : 0.9);
+      return { dataUrl: alphaUrl, width, height, sizeBytes: approxDataUrlBytes(alphaUrl) };
+    }
+    // Crisp high-quality WebP/JPEG preview only (original lossless PNG remains untouched in vault)
+    const fallbackMime = webpOk ? 'image/webp' : 'image/jpeg';
+    const fallbackUrl = canvas.toDataURL(fallbackMime, 0.9);
+    return { dataUrl: fallbackUrl, width, height, sizeBytes: approxDataUrlBytes(fallbackUrl) };
+  }
+
+  // For JPEG / WEBP photos, keep same format whenever supported and high quality for preview
+  const previewMime: SupportedRichImageMime =
+    originalMime === 'image/webp' && webpOk
+      ? 'image/webp'
+      : originalMime === 'image/jpeg'
+      ? 'image/jpeg'
+      : webpOk
+      ? 'image/webp'
+      : 'image/jpeg';
+  const previewQuality = previewMime === 'image/webp' ? 0.88 : 0.88;
+  const outUrl = canvas.toDataURL(previewMime, previewQuality);
+  return {
+    dataUrl: outUrl,
+    width,
+    height,
+    sizeBytes: approxDataUrlBytes(outUrl),
+  };
+}
+
 /**
- * Validates, resizes (preserving exact aspect ratio), and encodes an image locally
- * into a permanent raster data URL (JPG/PNG/WEBP) with zero external uploads or expiring blob URLs.
+ * Validates and preserves the ORIGINAL full-resolution image (exact pixels, bytes, and format)
+ * inside the local IndexedDB vault, while returning a separate lightweight high-clarity thumbnail
+ * for fast inline rendering inside pages and lists.
+ *
+ * - Never downscales or re-compresses the stored original.
+ * - Never converts PNG to lossy JPG for the stored original.
+ * - If the input is already compact (<= 1280px & <= 220 KB), embeds it untouched directly.
+ * - If IndexedDB vault is unavailable, falls back to embedding the untouched original data URL.
  */
 export async function processInlineEditorImage(file: File | Blob): Promise<ProcessedInlineImage> {
   if (!isSupportedInlineImageFile(file)) {
@@ -137,11 +207,11 @@ export async function processInlineEditorImage(file: File | Blob): Promise<Proce
   }
 
   if (file.size > MAX_RAW_FILE_BYTES) {
-    throw new InlineImageValidationError('حجم الصورة كبير جداً (الحد الأقصى 20 ميجابايت).');
+    throw new InlineImageValidationError('حجم الصورة كبير جداً (الحد الأقصى 35 ميجابايت).');
   }
 
   const rawMimeRaw = (file.type || '').toLowerCase();
-  const normalizedInputMime: 'image/jpeg' | 'image/png' | 'image/webp' =
+  const originalMime: SupportedRichImageMime =
     rawMimeRaw === 'image/png'
       ? 'image/png'
       : rawMimeRaw === 'image/webp'
@@ -152,7 +222,7 @@ export async function processInlineEditorImage(file: File | Blob): Promise<Proce
       ? 'image/webp'
       : 'image/jpeg';
 
-  // Read locally via FileReader (no blob: URL created or stored)
+  // Read original untouched bytes locally
   const rawDataUrl = await readBlobAsDataUrl(file);
   if (!/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(rawDataUrl)) {
     throw new InlineImageValidationError(
@@ -160,88 +230,73 @@ export async function processInlineEditorImage(file: File | Blob): Promise<Proce
     );
   }
 
-  const img = await loadImageElement(rawDataUrl);
+  const normalizedOriginalDataUrl = rawDataUrl.replace(/^data:image\/jpg;/i, 'data:image/jpeg;');
+  const img = await loadImageElement(normalizedOriginalDataUrl);
   const natW = img.naturalWidth || img.width;
   const natH = img.naturalHeight || img.height;
   if (!natW || !natH) {
     throw new InlineImageValidationError('أبعاد الصورة غير صالحة.');
   }
 
-  // Fast path: keep original untouched if already small and within max dimension
-  const normalizedRawUrl = rawDataUrl.replace(/^data:image\/jpg;/i, 'data:image/jpeg;');
-  if (Math.max(natW, natH) <= DEFAULT_MAX_DIMENSION && file.size <= 160 * 1024) {
+  const originalBytes = file.size || approxDataUrlBytes(normalizedOriginalDataUrl);
+
+  // Fast path: already compact & crisp — store exact untouched original inline (zero re-encoding)
+  if (Math.max(natW, natH) <= INLINE_DIRECT_MAX_DIMENSION && originalBytes <= INLINE_DIRECT_MAX_BYTES) {
     return {
-      dataUrl: normalizedRawUrl,
+      dataUrl: normalizedOriginalDataUrl,
       width: natW,
       height: natH,
-      mimeType: normalizedInputMime,
-      sizeBytes: approxDataUrlBytes(normalizedRawUrl),
+      mimeType: originalMime,
+      sizeBytes: originalBytes,
+      thumbnailWidth: natW,
+      thumbnailHeight: natH,
+      thumbnailBytes: approxDataUrlBytes(normalizedOriginalDataUrl),
+      storedOriginalInVault: false,
     };
   }
 
-  // Step 1: Resize preserving aspect ratio
-  const webpOk = supportsCanvasWebp();
-  const { canvas, ctx, width, height } = drawScaledToCanvas(img, DEFAULT_MAX_DIMENSION);
-  const preserveAlpha = normalizedInputMime === 'image/png' && hasTransparencyInCanvas(ctx, width, height);
+  // Separate untouched original Blob from fast in-page display thumbnail
+  const originalBlob =
+    file.type === originalMime ? file : new Blob([file], { type: originalMime });
+  const origId = createRichImageOrigId();
+  const savedToVault = await saveRichImageOriginal({
+    id: origId,
+    blob: originalBlob,
+    mimeType: originalMime,
+    width: natW,
+    height: natH,
+    sizeBytes: originalBytes,
+    fileName: file instanceof File ? file.name : undefined,
+    createdAt: Date.now(),
+  });
 
-  let chosenMime: 'image/jpeg' | 'image/png' | 'image/webp' = preserveAlpha
-    ? webpOk
-      ? 'image/webp'
-      : 'image/png'
-    : webpOk
-    ? 'image/webp'
-    : 'image/jpeg';
-
-  let outUrl = canvas.toDataURL(chosenMime, chosenMime === 'image/png' ? undefined : 0.84);
-  let outBytes = approxDataUrlBytes(outUrl);
-
-  // Step 2: If still larger than target, gently tighten quality / dimensions while keeping aspect ratio
-  if (outBytes > MAX_INLINE_DATA_URL_BYTES && chosenMime !== 'image/png') {
-    outUrl = canvas.toDataURL(chosenMime, 0.72);
-    outBytes = approxDataUrlBytes(outUrl);
-  }
-
-  if (outBytes > MAX_INLINE_DATA_URL_BYTES) {
-    const compact = drawScaledToCanvas(img, COMPACT_MAX_DIMENSION);
-    if (preserveAlpha && webpOk) {
-      chosenMime = 'image/webp';
-      outUrl = compact.canvas.toDataURL('image/webp', 0.72);
-    } else {
-      chosenMime = webpOk ? 'image/webp' : 'image/jpeg';
-      outUrl = compact.canvas.toDataURL(chosenMime, 0.74);
-    }
-    outBytes = approxDataUrlBytes(outUrl);
-
-    if (outBytes > MAX_INLINE_DATA_URL_BYTES && preserveAlpha && !webpOk) {
-      // Composite transparent PNG onto white background if browser cannot encode WebP
-      const bgCanvas = document.createElement('canvas');
-      bgCanvas.width = compact.width;
-      bgCanvas.height = compact.height;
-      const bgCtx = bgCanvas.getContext('2d');
-      if (bgCtx) {
-        bgCtx.fillStyle = '#ffffff';
-        bgCtx.fillRect(0, 0, compact.width, compact.height);
-        bgCtx.drawImage(compact.canvas, 0, 0);
-        chosenMime = 'image/jpeg';
-        outUrl = bgCanvas.toDataURL('image/jpeg', 0.76);
-        outBytes = approxDataUrlBytes(outUrl);
-      }
-    }
-
+  // Fallback: if IndexedDB is unavailable, keep the untouched original data URL inline (zero quality loss!)
+  if (!savedToVault) {
     return {
-      dataUrl: outUrl,
-      width: compact.width,
-      height: compact.height,
-      mimeType: chosenMime,
-      sizeBytes: outBytes,
+      dataUrl: normalizedOriginalDataUrl,
+      width: natW,
+      height: natH,
+      mimeType: originalMime,
+      sizeBytes: originalBytes,
+      thumbnailWidth: natW,
+      thumbnailHeight: natH,
+      thumbnailBytes: approxDataUrlBytes(normalizedOriginalDataUrl),
+      storedOriginalInVault: false,
     };
   }
 
+  // Generate separate display thumbnail ONLY for fast inline rendering inside pages/lists
+  const thumb = buildDisplayThumbnail(img, originalMime);
   return {
-    dataUrl: outUrl,
-    width,
-    height,
-    mimeType: chosenMime,
-    sizeBytes: outBytes,
+    dataUrl: thumb.dataUrl,
+    origId,
+    width: natW,
+    height: natH,
+    mimeType: originalMime,
+    sizeBytes: originalBytes,
+    thumbnailWidth: thumb.width,
+    thumbnailHeight: thumb.height,
+    thumbnailBytes: thumb.sizeBytes,
+    storedOriginalInVault: true,
   };
 }

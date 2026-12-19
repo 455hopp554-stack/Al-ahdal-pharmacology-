@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Mic, MicOff } from 'lucide-react';
+import { getScopedLocalStorageKey } from '../utils/storageScope';
 
 export type VoiceRecognitionLang = 'ar-SA' | 'en-US';
 
@@ -51,7 +52,7 @@ function cleanSpeechTranscript(raw: string): string {
 
 function getSavedVoiceLang(): VoiceRecognitionLang {
   try {
-    const saved = localStorage.getItem(VOICE_LANG_STORAGE_KEY);
+    const saved = localStorage.getItem(getScopedLocalStorageKey(VOICE_LANG_STORAGE_KEY));
     if (saved === 'en-US' || saved === 'ar-SA') return saved;
   } catch {
     // Ignore storage error
@@ -113,7 +114,7 @@ export const VoiceSearchButton: React.FC<VoiceSearchButtonProps> = ({
     const next: VoiceRecognitionLang = lang === 'ar-SA' ? 'en-US' : 'ar-SA';
     setLang(next);
     try {
-      localStorage.setItem(VOICE_LANG_STORAGE_KEY, next);
+      localStorage.setItem(getScopedLocalStorageKey(VOICE_LANG_STORAGE_KEY), next);
     } catch {
       // Ignore storage error
     }

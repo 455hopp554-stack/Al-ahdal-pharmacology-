@@ -31,6 +31,8 @@ import {
   runEnglishAutoCapMigrationIfNeeded,
   type EnglishMigrationMetaState,
 } from '../utils/englishMigration';
+import { auth } from '../firebase/firebaseApp';
+import { getActiveStorageScope } from '../utils/storageScope';
 
 interface BackupViewProps {
   categories: Category[];
@@ -48,6 +50,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const [pendingBackup, setPendingBackup] = useState<PharmacologyBackupFile | null>(null);
   const [mergePreview, setMergePreview] = useState<BackupMergePreview | null>(null);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
+  const [confirmCrossAccountTransfer, setConfirmCrossAccountTransfer] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -95,11 +98,15 @@ export const BackupView: React.FC<BackupViewProps> = ({
     setExporting(true);
     setStatusMsg(null);
     try {
-      const backup = await exportDatabaseBackup();
+      const currentUser = auth?.currentUser;
+      const backup = await exportDatabaseBackup({
+        uid: currentUser?.uid || null,
+        email: currentUser?.email || null,
+      });
       downloadJsonBackup(backup);
       setStatusMsg({
         type: 'success',
-        text: `تم تصدير النسخة الاحتياطية الكاملة بنجاح (${backup.counts.drugs} دواء، ${backup.counts.drugImages} صورة).`,
+        text: `تم تصدير النسخة الاحتياطية الكاملة بنجاح (${backup.counts.drugs} دواء، ${backup.counts.drugImages} صورة، ${backup.counts.richImages || 0} صورة أصلية داخل المحرر).`,
       });
     } catch {
       setStatusMsg({
@@ -142,26 +149,47 @@ export const BackupView: React.FC<BackupViewProps> = ({
     }
   };
 
+  const activeScope = getActiveStorageScope();
+  const currentUid = auth?.currentUser?.uid || (activeScope !== 'guest' ? activeScope : null);
+  const backupOwnerUid = pendingBackup?.owner?.uid || null;
+  const isCrossAccountBackup = Boolean(
+    backupOwnerUid && currentUid && backupOwnerUid !== currentUid
+  );
+
   const handleConfirmRestore = async () => {
     if (!pendingBackup) return;
+    if (isCrossAccountBackup && !confirmCrossAccountTransfer) {
+      setStatusMsg({
+        type: 'error',
+        text: 'يرجى تأكيد الموافقة على نقل البيانات من حساب آخر إلى الحساب الحالي قبل المتابعة.',
+      });
+      return;
+    }
     setRestoring(true);
     setStatusMsg(null);
     try {
-      const report = await restoreDatabaseBackup(pendingBackup, restoreMode);
+      const report = await restoreDatabaseBackup(pendingBackup, restoreMode, {
+        allowCrossAccountTransfer: confirmCrossAccountTransfer,
+        currentUid,
+      });
       await onDataChanged();
       setStatusMsg({
         type: 'success',
         text:
           restoreMode === 'replace'
-            ? `تمت استعادة النسخة الاحتياطية واستبدال قاعدة البيانات دون تكرار (${report.restoredDrugs} دواء، ${report.restoredCategories} تصنيف، ${report.restoredImages} صورة).`
-            : `تمت الاستعادة والدمج دون تكرار: أُضيف ${report.restoredDrugs} دواء جديد و${report.restoredCategories} تصنيف و${report.restoredImages} صورة، وتم تخطي ${report.skippedDrugs} دواء و${report.skippedCategories} تصنيف مسجلين مسبقاً.`,
+            ? `تمت استعادة النسخة الاحتياطية واستبدال قاعدة البيانات دون تكرار (${report.restoredDrugs} دواء، ${report.restoredCategories} تصنيف، ${report.restoredImages} صورة، ${report.restoredRichImages} صورة أصلية).`
+            : `تمت الاستعادة والدمج دون تكرار: أُضيف ${report.restoredDrugs} دواء جديد و${report.restoredCategories} تصنيف و${report.restoredImages} صورة و${report.restoredRichImages} صورة أصلية، وتم تخطي ${report.skippedDrugs} دواء و${report.skippedCategories} تصنيف مسجلين مسبقاً.`,
       });
       setPendingBackup(null);
       setMergePreview(null);
-    } catch {
+      setConfirmCrossAccountTransfer(false);
+    } catch (err) {
       setStatusMsg({
         type: 'error',
-        text: 'حدث خطأ أثناء استعادة البيانات.',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'حدث خطأ أثناء استعادة البيانات.',
       });
     } finally {
       setRestoring(false);
@@ -359,7 +387,9 @@ export const BackupView: React.FC<BackupViewProps> = ({
               </div>
               <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
                 {pendingBackup.counts.categories} تصنيف · {pendingBackup.counts.drugs} دواء ·{' '}
-                {pendingBackup.counts.drugImages} صورة · {pendingBackup.counts.notes} ملاحظة
+                {pendingBackup.counts.drugImages} صورة ·{' '}
+                {pendingBackup.counts.richImages || 0} صورة أصلية ·{' '}
+                {pendingBackup.counts.notes} ملاحظة
                 {(pendingBackup.counts.drugBatches || pendingBackup.counts.medicalReferences || pendingBackup.counts.interactionRules || pendingBackup.counts.gpTopics) ? (
                   <>
                     {' · '}
@@ -370,6 +400,36 @@ export const BackupView: React.FC<BackupViewProps> = ({
                   </>
                 ) : null}
               </div>
+
+              {pendingBackup.owner && (pendingBackup.owner.email || pendingBackup.owner.uid) && (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] space-y-1.5 ${
+                    isCrossAccountBackup
+                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                      : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                  }`}
+                >
+                  <div>
+                    مالك النسخة الاحتياطية:{' '}
+                    <strong className="font-mono">
+                      {pendingBackup.owner.email || pendingBackup.owner.uid}
+                    </strong>
+                  </div>
+                  {isCrossAccountBackup && (
+                    <label className="flex items-start gap-2 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={confirmCrossAccountTransfer}
+                        onChange={(e) => setConfirmCrossAccountTransfer(e.target.checked)}
+                        className="mt-0.5 accent-amber-600"
+                      />
+                      <span>
+                        هذه النسخة تخص حساباً مختلفاً. أؤكد رغبتي الصريحة في استيراد ونقل بياناتها إلى الحساب الحالي دون التأثير على الحساب الأصلي.
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
 
               {mergePreview && restoreMode === 'merge' && (
                 <div className="p-2.5 rounded-lg bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-[11px] text-sky-900 dark:text-sky-200 space-y-0.5 tabular-nums">
@@ -420,6 +480,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
                   onClick={() => {
                     setPendingBackup(null);
                     setMergePreview(null);
+                    setConfirmCrossAccountTransfer(false);
                   }}
                   className="px-3.5 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
                 >
@@ -428,7 +489,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 <button
                   type="button"
                   onClick={handleConfirmRestore}
-                  disabled={restoring}
+                  disabled={restoring || (isCrossAccountBackup && !confirmCrossAccountTransfer)}
                   className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${restoring ? 'animate-spin' : ''}`} />

@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide
 import type { ImageCategory } from '../types/pharmacology';
 import type { AnyLightboxImage } from '../utils/drugLightboxBridge';
 import { isSafeInlineImageDataUrl } from '../utils/richHtmlSanitizer';
+import { getRichImageOriginal } from '../utils/richImageVault';
 
 export const IMAGE_CATEGORY_LABELS: Record<ImageCategory, string> = {
   carton_front: 'صورة الواجهة الأمامية للعلبة',
@@ -21,7 +22,7 @@ export const IMAGE_CATEGORY_LABELS: Record<ImageCategory, string> = {
 };
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 4;
+const MAX_ZOOM = 6;
 
 interface ImageLightboxModalProps {
   images: AnyLightboxImage[];
@@ -123,7 +124,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
 
   const current = images[index];
 
-  // Resolve image source directly from existing blob or validated inline src (zero duplication, works offline)
+  // Resolve image source: show preview immediately, and lazily swap to untouched full-resolution original Blob from IndexedDB vault
   useEffect(() => {
     setTriedDataUrl(false);
     if (!open || !current) {
@@ -131,23 +132,50 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
       return;
     }
 
+    let cancelled = false;
+    let createdObjectUrl: string | null = null;
+    const origId =
+      'origImageId' in current && typeof current.origImageId === 'string'
+        ? current.origImageId.trim()
+        : '';
+
+    // Immediate local display (full blob, or fast thumbnail while vault original loads)
+    if (current.blob) {
+      createdObjectUrl = URL.createObjectURL(current.blob);
+      setUrl(createdObjectUrl);
+      return () => {
+        if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
+      };
+    }
+
     if ('src' in current && typeof current.src === 'string' && current.src.trim()) {
       const rawSrc = current.src.trim();
       if (isSafeInlineImageDataUrl(rawSrc) || rawSrc.startsWith('blob:')) {
         setUrl(rawSrc);
-        return;
+      } else {
+        setUrl(null);
       }
+    } else {
       setUrl(null);
-      return;
     }
 
-    if (current.blob) {
-      const objUrl = URL.createObjectURL(current.blob);
-      setUrl(objUrl);
-      return () => URL.revokeObjectURL(objUrl);
+    if (origId) {
+      void getRichImageOriginal(origId).then((record) => {
+        if (cancelled || !record?.blob) return;
+        const fullUrl = URL.createObjectURL(record.blob);
+        if (cancelled) {
+          URL.revokeObjectURL(fullUrl);
+          return;
+        }
+        createdObjectUrl = fullUrl;
+        setUrl(fullUrl);
+      });
     }
 
-    setUrl(null);
+    return () => {
+      cancelled = true;
+      if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
+    };
   }, [open, current]);
 
   // Body scroll lock while lightbox is open

@@ -1,4 +1,4 @@
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { openDB, type DBSchema, type IDBPDatabase, type StoreNames } from 'idb';
 import type {
   ActiveIngredient,
   AlternativeLink,
@@ -69,9 +69,21 @@ import { hasRichTextContent } from '../utils/richText';
 import { compareCategoriesByOrder } from '../utils/categoriesTree';
 import { INITIAL_GP_SECTIONS, INITIAL_GP_TOPICS } from '../data/generalPharmacologySeed';
 import { formatEnglishMedicalText, formatRichHtmlEnglishText } from '../utils/englishAutoCap';
+import {
+  BASE_MAIN_DB_NAME,
+  getActiveStorageScope,
+  getScopedDbName,
+  isAuthenticatedStorageScope,
+  subscribeStorageScopeChange,
+} from '../utils/storageScope';
 
-export const DB_NAME = 'pharmacology_encyclopedia_db';
+export const DB_NAME = BASE_MAIN_DB_NAME;
 export const DB_VERSION = 11;
+export const DB_OWNER_UID_META_KEY = 'db_owner_uid';
+
+export function getCurrentMainDbName(): string {
+  return getScopedDbName(BASE_MAIN_DB_NAME);
+}
 
 interface PharmacologyDBSchema extends DBSchema {
   categories: {
@@ -230,6 +242,26 @@ interface PharmacologyDBSchema extends DBSchema {
 }
 
 let dbPromise: Promise<IDBPDatabase<PharmacologyDBSchema>> | null = null;
+let activeDbName: string | null = null;
+let activeDbInstance: IDBPDatabase<PharmacologyDBSchema> | null = null;
+
+export function resetDbConnectionForScope(): void {
+  if (activeDbInstance) {
+    try {
+      activeDbInstance.close();
+    } catch {
+      // ignore close errors during scope transition
+    }
+    activeDbInstance = null;
+  }
+  dbPromise = null;
+  activeDbName = null;
+  CAP_CACHE.clear();
+}
+
+subscribeStorageScopeChange(() => {
+  resetDbConnectionForScope();
+});
 
 // Async FIFO write mutex preventing concurrent/race-condition duplicate saves & barcode writes
 let drugWriteMutexChain: Promise<void> = Promise.resolve();
@@ -275,8 +307,13 @@ export function capitalizeFirstLetter(value: string): string {
 }
 
 export async function getDB(): Promise<IDBPDatabase<PharmacologyDBSchema>> {
+  const targetDbName = getCurrentMainDbName();
+  if (dbPromise && activeDbName && activeDbName !== targetDbName) {
+    resetDbConnectionForScope();
+  }
   if (!dbPromise) {
-    const openAttempt = openDB<PharmacologyDBSchema>(DB_NAME, DB_VERSION, {
+    activeDbName = targetDbName;
+    const openAttempt = openDB<PharmacologyDBSchema>(targetDbName, DB_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('categories')) {
           const store = db.createObjectStore('categories', { keyPath: 'id' });
@@ -457,15 +494,134 @@ export async function getDB(): Promise<IDBPDatabase<PharmacologyDBSchema>> {
     dbPromise = Promise.race([openAttempt, timeoutPromise])
       .then((db) => {
         if (openTimer !== null) clearTimeout(openTimer);
+        if (activeDbName !== targetDbName) {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          return getDB();
+        }
+        activeDbInstance = db;
         return db;
       })
       .catch((err) => {
         if (openTimer !== null) clearTimeout(openTimer);
-        dbPromise = null;
+        if (activeDbName === targetDbName) {
+          dbPromise = null;
+          activeDbName = null;
+          activeDbInstance = null;
+        }
         throw err;
       });
   }
   return dbPromise;
+}
+
+export async function getDbOwnerUid(): Promise<string | null> {
+  const db = await getDB();
+  const meta = await db.get('syncMeta', DB_OWNER_UID_META_KEY);
+  const val = meta?.value;
+  return typeof val === 'string' && val.trim() ? val.trim() : null;
+}
+
+export async function setDbOwnerUid(uid: string): Promise<void> {
+  const clean = (uid || '').trim();
+  if (!clean) return;
+  const db = await getDB();
+  await db.put('syncMeta', {
+    key: DB_OWNER_UID_META_KEY,
+    value: clean,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+/**
+ * Verifies that the currently open local DB belongs to the expected authenticated UID.
+ * Never deletes or mutates data; returns mismatch info so callers can halt sync safely.
+ */
+export async function verifyActiveDbOwnership(expectedUid: string): Promise<{
+  ok: boolean;
+  reason?: 'scope_mismatch' | 'owner_mismatch';
+  activeScope: string;
+  recordedOwnerUid: string | null;
+}> {
+  const activeScope = getActiveStorageScope();
+  if (!expectedUid || activeScope !== expectedUid) {
+    return {
+      ok: false,
+      reason: 'scope_mismatch',
+      activeScope,
+      recordedOwnerUid: null,
+    };
+  }
+  const recordedOwnerUid = await getDbOwnerUid();
+  if (recordedOwnerUid && recordedOwnerUid !== expectedUid) {
+    return {
+      ok: false,
+      reason: 'owner_mismatch',
+      activeScope,
+      recordedOwnerUid,
+    };
+  }
+  return {
+    ok: true,
+    activeScope,
+    recordedOwnerUid,
+  };
+}
+
+/**
+ * Opens the legacy un-scoped database WITHOUT creating or upgrading it if absent,
+ * strictly for read-only inspection and explicit user-approved migration.
+ */
+export async function openLegacyDatabaseReadOnly(): Promise<IDBPDatabase<PharmacologyDBSchema> | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    if (typeof indexedDB.databases === 'function') {
+      const list = await indexedDB.databases();
+      const exists = list.some((info) => info?.name === BASE_MAIN_DB_NAME);
+      if (!exists) return null;
+    }
+    const db = await openDB<PharmacologyDBSchema>(BASE_MAIN_DB_NAME, undefined);
+    if (!db.objectStoreNames.contains('drugs') && !db.objectStoreNames.contains('categories')) {
+      db.close();
+      return null;
+    }
+    return db;
+  } catch {
+    return null;
+  }
+}
+
+export function getMainDbSyncStoreNames(): Array<StoreNames<PharmacologyDBSchema>> {
+  return [
+    'categories',
+    'drugs',
+    'activeIngredients',
+    'drugImages',
+    'drugBarcodes',
+    'alternatives',
+    'favorites',
+    'marketAvailability',
+    'notes',
+    'drugInteractions',
+    'changeHistory',
+    'recentlyViewed',
+    'drugBatches',
+    'medicalReferences',
+    'interactionRules',
+    'noteAttachments',
+    'drugTranslations',
+    'emergencySales',
+    'emergencySaleItems',
+    'emergencySaleAudits',
+    'emergencyCatalogItems',
+    'gpSections',
+    'gpTopics',
+    'gpAttachments',
+    'drugIntakeConflicts',
+  ];
 }
 
 const mutationSubscribers = new Set<() => void>();
@@ -5213,14 +5369,51 @@ export async function markBackupRestoredForSync(): Promise<void> {
 export async function markAllExistingForSync(options?: {
   onlyIfNotSeededForUid?: string;
   forceReseed?: boolean;
+  expectedOwnerUid?: string;
 }): Promise<number> {
+  const uid = options?.onlyIfNotSeededForUid || options?.expectedOwnerUid;
+  const activeScope = getActiveStorageScope();
+
+  // Hard isolation guard: never seed/queue records into a different user's account
+  if (uid) {
+    const check = await verifyActiveDbOwnership(uid);
+    if (!check.ok) {
+      throw new Error(
+        `OWNERSHIP_MISMATCH: refused to queue local records for uid=${uid} (activeScope=${check.activeScope}, dbOwner=${check.recordedOwnerUid || 'none'})`
+      );
+    }
+  } else if (isAuthenticatedStorageScope(activeScope)) {
+    const check = await verifyActiveDbOwnership(activeScope);
+    if (!check.ok) {
+      throw new Error(
+        `OWNERSHIP_MISMATCH: refused to queue local records under scope=${activeScope} (dbOwner=${check.recordedOwnerUid || 'none'})`
+      );
+    }
+  }
+
   const db = await getDB();
-  const uid = options?.onlyIfNotSeededForUid;
   if (uid && !options?.forceReseed) {
     const seedKey = `initial_seed_completed_${uid}`;
     const alreadySeeded = await db.get('syncMeta', seedKey);
     if (alreadySeeded?.value === true) {
       return 0;
+    }
+  }
+
+  // Also refuse automatic first-time seeding if syncMeta contains another UID's seed marker
+  if (uid && !options?.forceReseed) {
+    const allMeta = await db.getAll('syncMeta');
+    const foreignSeed = allMeta.find(
+      (m) =>
+        typeof m.key === 'string' &&
+        m.key.startsWith('initial_seed_completed_') &&
+        m.key !== `initial_seed_completed_${uid}` &&
+        m.value === true
+    );
+    if (foreignSeed) {
+      throw new Error(
+        `OWNERSHIP_MISMATCH: local DB contains seed marker (${foreignSeed.key}) belonging to another account.`
+      );
     }
   }
 
@@ -5341,6 +5534,11 @@ export async function markAllExistingForSync(options?: {
   }
 
   if (uid) {
+    await db.put('syncMeta', {
+      key: DB_OWNER_UID_META_KEY,
+      value: uid,
+      updatedAt: now,
+    });
     await db.put('syncMeta', {
       key: `initial_seed_completed_${uid}`,
       value: true,

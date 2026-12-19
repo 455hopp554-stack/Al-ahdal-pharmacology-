@@ -6,7 +6,9 @@ const RICH_HTML_TAG_RE =
 export const SAFE_INLINE_IMAGE_DATA_URL_RE =
   /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
 
-const MAX_INLINE_IMAGE_DATA_URL_LENGTH = 2_500_000;
+// Allow full-resolution untouched raster data URLs when vault storage is unavailable
+const MAX_INLINE_IMAGE_DATA_URL_LENGTH = 48_000_000;
+const SAFE_RICH_IMAGE_ORIG_ID_RE = /^rtimg-[a-z0-9_-]{6,64}$/i;
 
 export function isSafeInlineImageDataUrl(rawSrc?: string | null): boolean {
   if (!rawSrc || typeof rawSrc !== 'string') return false;
@@ -64,6 +66,9 @@ const ALLOWED_ATTRS = [
   'data-rt-img',
   'data-rt-align',
   'data-rt-width',
+  'data-rt-orig-id',
+  'data-rt-w',
+  'data-rt-h',
   'colspan',
   'rowspan',
 ];
@@ -187,6 +192,30 @@ function ensurePurifyConfigured(): void {
           node.removeAttribute('src');
           node.parentNode?.removeChild(node);
           return;
+        }
+        const origIdAttr = node.getAttribute('data-rt-orig-id')?.trim();
+        if (origIdAttr && SAFE_RICH_IMAGE_ORIG_ID_RE.test(origIdAttr)) {
+          node.setAttribute('data-rt-orig-id', origIdAttr);
+        } else {
+          node.removeAttribute('data-rt-orig-id');
+        }
+        const wAttr = node.getAttribute('data-rt-w');
+        if (wAttr) {
+          const parsedNatW = parseInt(wAttr, 10);
+          if (Number.isFinite(parsedNatW) && parsedNatW >= 1 && parsedNatW <= 30000) {
+            node.setAttribute('data-rt-w', String(parsedNatW));
+          } else {
+            node.removeAttribute('data-rt-w');
+          }
+        }
+        const hAttr = node.getAttribute('data-rt-h');
+        if (hAttr) {
+          const parsedNatH = parseInt(hAttr, 10);
+          if (Number.isFinite(parsedNatH) && parsedNatH >= 1 && parsedNatH <= 30000) {
+            node.setAttribute('data-rt-h', String(parsedNatH));
+          } else {
+            node.removeAttribute('data-rt-h');
+          }
         }
       }
 

@@ -49,6 +49,7 @@ export function subscribeLazyCloudSync(handlers: {
   onStats: (stats: SyncSummaryStats) => void;
   onRemoteDataChanged: () => void;
   onRemoteSettingsChanged: (settings: SyncedAppSettings) => void;
+  onScopeChanged?: (nextScope: string, prevScope: string) => void;
 }): () => void {
   let disposed = false;
   let unsubs: Array<() => void> = [];
@@ -66,6 +67,9 @@ export function subscribeLazyCloudSync(handlers: {
           mod.subscribeRemoteSyncDataChanged(handlers.onRemoteDataChanged),
           mod.subscribeRemoteSettingsChanged(handlers.onRemoteSettingsChanged),
         ];
+        if (handlers.onScopeChanged && typeof mod.subscribeSyncScopeChanged === 'function') {
+          unsubs.push(mod.subscribeSyncScopeChanged(handlers.onScopeChanged));
+        }
         mod.initCloudSync();
       })
       .catch(() => {

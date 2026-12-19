@@ -13,6 +13,13 @@ import type {
   SmartRecognitionMode,
 } from '../types/smartEntry';
 
+import {
+  BASE_SESSION_DRAFTS_DB_NAME,
+  getScopedDbName,
+  getScopedLocalStorageKey,
+  subscribeStorageScopeChange,
+} from './storageScope';
+
 const NAV_STATE_KEY = 'pharmacology_active_location_v1';
 const FORM_DRAFT_KEY = 'pharmacology_drug_form_draft_v1';
 const SMART_ENTRY_DRAFT_KEY = 'pharmacology_smart_entry_draft_v1';
@@ -60,7 +67,7 @@ export interface PersistedNavState {
 export function loadPersistedNavState(): PersistedNavState | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(NAV_STATE_KEY);
+    const raw = localStorage.getItem(getScopedLocalStorageKey(NAV_STATE_KEY));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedNavState> | null;
     if (!parsed || typeof parsed !== 'object') return null;
@@ -94,7 +101,7 @@ export function savePersistedNavState(state: Omit<PersistedNavState, 'savedAt'>)
       ...state,
       savedAt: Date.now(),
     };
-    localStorage.setItem(NAV_STATE_KEY, JSON.stringify(payload));
+    localStorage.setItem(getScopedLocalStorageKey(NAV_STATE_KEY), JSON.stringify(payload));
   } catch {
     // Ignore restricted/full storage environments
   }
@@ -195,7 +202,7 @@ export interface PersistedDrugFormDraft {
 export function loadDrugFormDraft(targetKey: string): PersistedDrugFormDraft | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(FORM_DRAFT_KEY);
+    const raw = localStorage.getItem(getScopedLocalStorageKey(FORM_DRAFT_KEY));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PersistedDrugFormDraft | null;
     if (!parsed || parsed.targetKey !== targetKey) return null;
@@ -212,7 +219,7 @@ export function saveDrugFormDraft(draft: Omit<PersistedDrugFormDraft, 'savedAt'>
       ...draft,
       savedAt: Date.now(),
     };
-    localStorage.setItem(FORM_DRAFT_KEY, JSON.stringify(payload));
+    localStorage.setItem(getScopedLocalStorageKey(FORM_DRAFT_KEY), JSON.stringify(payload));
   } catch {
     // Ignore storage quota errors
   }
@@ -221,7 +228,7 @@ export function saveDrugFormDraft(draft: Omit<PersistedDrugFormDraft, 'savedAt'>
 export function clearDrugFormDraft(): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.removeItem(FORM_DRAFT_KEY);
+    localStorage.removeItem(getScopedLocalStorageKey(FORM_DRAFT_KEY));
   } catch {
     // Ignore
   }
@@ -252,7 +259,7 @@ export interface PersistedSmartEntryDraft {
 export function loadSmartEntryDraft(): PersistedSmartEntryDraft | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(SMART_ENTRY_DRAFT_KEY);
+    const raw = localStorage.getItem(getScopedLocalStorageKey(SMART_ENTRY_DRAFT_KEY));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PersistedSmartEntryDraft | null;
     if (!parsed || typeof parsed !== 'object') return null;
@@ -269,7 +276,7 @@ export function saveSmartEntryDraft(draft: Omit<PersistedSmartEntryDraft, 'saved
       ...draft,
       savedAt: Date.now(),
     };
-    localStorage.setItem(SMART_ENTRY_DRAFT_KEY, JSON.stringify(payload));
+    localStorage.setItem(getScopedLocalStorageKey(SMART_ENTRY_DRAFT_KEY), JSON.stringify(payload));
   } catch {
     // Ignore storage errors
   }
@@ -278,7 +285,7 @@ export function saveSmartEntryDraft(draft: Omit<PersistedSmartEntryDraft, 'saved
 export function clearSmartEntryDraft(): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.removeItem(SMART_ENTRY_DRAFT_KEY);
+    localStorage.removeItem(getScopedLocalStorageKey(SMART_ENTRY_DRAFT_KEY));
   } catch {
     // Ignore
   }
@@ -287,7 +294,7 @@ export function clearSmartEntryDraft(): void {
 export function loadExpandedCategoryIds(): string[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(EXPANDED_CATEGORIES_KEY);
+    const raw = localStorage.getItem(getScopedLocalStorageKey(EXPANDED_CATEGORIES_KEY));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
@@ -299,7 +306,7 @@ export function loadExpandedCategoryIds(): string[] {
 export function saveExpandedCategoryIds(ids: string[]): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(EXPANDED_CATEGORIES_KEY, JSON.stringify(ids));
+    localStorage.setItem(getScopedLocalStorageKey(EXPANDED_CATEGORIES_KEY), JSON.stringify(ids));
   } catch {
     // Ignore
   }
@@ -330,17 +337,44 @@ interface DraftBlobDBSchema extends DBSchema {
   };
 }
 
+let activeDraftDbName: string | null = null;
 let draftBlobDbPromise: Promise<IDBPDatabase<DraftBlobDBSchema>> | null = null;
+
+export function resetDraftBlobDbForScope(): void {
+  const prev = draftBlobDbPromise;
+  draftBlobDbPromise = null;
+  activeDraftDbName = null;
+  if (prev) {
+    void prev
+      .then((db) => db.close())
+      .catch(() => {
+        // Ignore close errors
+      });
+  }
+}
+
+subscribeStorageScopeChange(() => {
+  resetDraftBlobDbForScope();
+});
 
 function getDraftBlobDb(): Promise<IDBPDatabase<DraftBlobDBSchema>> | null {
   if (typeof indexedDB === 'undefined') return null;
+  const targetDbName = getScopedDbName(BASE_SESSION_DRAFTS_DB_NAME);
+  if (activeDraftDbName !== targetDbName) {
+    resetDraftBlobDbForScope();
+  }
   if (!draftBlobDbPromise) {
-    draftBlobDbPromise = openDB<DraftBlobDBSchema>('pharmacology_session_drafts_db', 1, {
+    activeDraftDbName = targetDbName;
+    draftBlobDbPromise = openDB<DraftBlobDBSchema>(targetDbName, 1, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('draftBatches')) {
           db.createObjectStore('draftBatches', { keyPath: 'scope' });
         }
       },
+    }).catch((err) => {
+      draftBlobDbPromise = null;
+      activeDraftDbName = null;
+      throw err;
     });
   }
   return draftBlobDbPromise;

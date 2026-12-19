@@ -90,6 +90,37 @@ import {
   runServerDuplicateCheck,
 } from './drugConflictServer.ts';
 import { runAiDrugInteractionResearch } from './drugInteractionsAi.ts';
+import {
+  extractBearerToken,
+  verifyFirebaseIdToken,
+  type VerifiedFirebaseToken,
+} from './firebaseTokenVerifier.ts';
+
+type AuthedRequest = Request & { verifiedUser?: VerifiedFirebaseToken };
+
+async function requireVerifiedFirebaseUser(
+  req: AuthedRequest,
+  res: Response,
+  next: express.NextFunction
+): Promise<void> {
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) {
+    res.status(401).json({
+      error: 'يجب تسجيل الدخول بحساب Google موثق للوصول إلى سجل التعارضات وأقفال الإدخال.',
+      code: 'AUTH_REQUIRED',
+    });
+    return;
+  }
+  try {
+    req.verifiedUser = await verifyFirebaseIdToken(token);
+    next();
+  } catch {
+    res.status(401).json({
+      error: 'انتهت صلاحية جلسة التحقق أو الرمز غير صالح. يرجى إعادة تسجيل الدخول.',
+      code: 'INVALID_ID_TOKEN',
+    });
+  }
+}
 
 const PRIMARY_MODEL_ID = CENTRAL_GEMINI_PRIMARY_MODEL;
 const FALLBACK_MODEL_ID = CENTRAL_GEMINI_FALLBACK_MODEL;
@@ -4630,8 +4661,9 @@ Output ONLY JSON:
 
   // ---------- DRUG ANTI-DUPLICATION, CONCURRENCY LOCK & CONFLICT AUDIT APIs ----------
 
-  app.post('/api/drugs/check-duplicate', (req: Request, res: Response) => {
+  app.post('/api/drugs/check-duplicate', requireVerifiedFirebaseUser, (req: AuthedRequest, res: Response) => {
     try {
+      const verifiedUid = req.verifiedUser!.uid;
       const body = (req.body || {}) as Record<string, unknown>;
       const candidate =
         body.candidate && typeof body.candidate === 'object'
@@ -4658,6 +4690,7 @@ Output ONLY JSON:
         : undefined;
 
       const result = runServerDuplicateCheck({
+        ownerUid: verifiedUid,
         candidate,
         existingDrugs,
         excludeDrugId,
@@ -4676,13 +4709,14 @@ Output ONLY JSON:
     }
   });
 
-  app.post('/api/drugs/release-lock', (req: Request, res: Response) => {
+  app.post('/api/drugs/release-lock', requireVerifiedFirebaseUser, (req: AuthedRequest, res: Response) => {
+    const verifiedUid = req.verifiedUser!.uid;
     const body = (req.body || {}) as Record<string, unknown>;
     const lockToken = typeof body.lockToken === 'string' ? body.lockToken : null;
     const committed = Boolean(body.committed);
     const drugId = typeof body.drugId === 'string' ? body.drugId : undefined;
-    releaseServerIntakeLock(lockToken, committed, drugId);
-    res.json({ released: true });
+    const released = releaseServerIntakeLock(verifiedUid, lockToken, committed, drugId);
+    res.json({ released });
   });
 
   app.post('/api/drugs/compare-packaging-images', async (req: Request, res: Response) => {
@@ -4709,14 +4743,16 @@ Output ONLY JSON:
     }
   });
 
-  app.get('/api/drugs/conflict-audit', (_req: Request, res: Response) => {
-    res.json({ items: listServerConflictAudits() });
+  app.get('/api/drugs/conflict-audit', requireVerifiedFirebaseUser, (req: AuthedRequest, res: Response) => {
+    const verifiedUid = req.verifiedUser!.uid;
+    res.json({ items: listServerConflictAudits(verifiedUid) });
   });
 
-  app.post('/api/drugs/conflict-audit', (req: Request, res: Response) => {
+  app.post('/api/drugs/conflict-audit', requireVerifiedFirebaseUser, (req: AuthedRequest, res: Response) => {
     try {
+      const verifiedUid = req.verifiedUser!.uid;
       const body = (req.body || {}) as Record<string, unknown>;
-      const created = appendServerConflictAudit({
+      const created = appendServerConflictAudit(verifiedUid, {
         id: typeof body.id === 'string' ? body.id : undefined,
         source: typeof body.source === 'string' ? body.source : 'manual_form',
         conflictStatus:
@@ -4770,7 +4806,8 @@ Output ONLY JSON:
     }
   });
 
-  app.post('/api/drugs/conflict-audit/resolve', (req: Request, res: Response) => {
+  app.post('/api/drugs/conflict-audit/resolve', requireVerifiedFirebaseUser, (req: AuthedRequest, res: Response) => {
+    const verifiedUid = req.verifiedUser!.uid;
     const body = (req.body || {}) as Record<string, unknown>;
     const id = typeof body.id === 'string' ? body.id : '';
     const auditStatus =
@@ -4782,9 +4819,9 @@ Output ONLY JSON:
         : 'resolved';
     const resolutionNote =
       typeof body.resolutionNote === 'string' ? body.resolutionNote : undefined;
-    const updated = resolveServerConflictAudit(id, auditStatus, resolutionNote);
+    const updated = resolveServerConflictAudit(verifiedUid, id, auditStatus, resolutionNote);
     if (!updated) {
-      res.status(404).json({ error: 'السجل غير موجود' });
+      res.status(404).json({ error: 'السجل غير موجود أو غير مملوك لهذا الحساب' });
       return;
     }
     res.json({ item: updated });

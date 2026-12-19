@@ -50,6 +50,14 @@ import {
 import { barcodesMatch } from '../utils/gs1Parser';
 import { findCategoryByNormalizedName } from '../utils/smartCategoryMatcher';
 import { stripRichTextFormatting } from '../utils/richText';
+import {
+  clearRichImageVault,
+  listAllRichImageOriginals,
+  putRichImageOriginalsBatch,
+  type RichImageOriginalRecord,
+  type SupportedRichImageMime,
+} from '../utils/richImageVault';
+import { getActiveStorageScope } from '../utils/storageScope';
 
 export interface SerializedDrugImage {
   id: string;
@@ -89,16 +97,35 @@ export interface SerializedGpAttachment {
   updatedAt?: string;
 }
 
+export interface SerializedRichImageOriginal {
+  id: string;
+  mimeType: SupportedRichImageMime;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  fileName?: string;
+  createdAt: number;
+  dataUrl: string;
+}
+
+export interface BackupOwnerMeta {
+  uid: string | null;
+  email: string | null;
+  scope: string;
+}
+
 export interface PharmacologyBackupFile {
   app: 'Pharmacology – Drug Encyclopedia';
   schemaVersion: number;
   exportedAt: string;
+  owner?: BackupOwnerMeta;
   counts: {
     categories: number;
     drugs: number;
     drugBarcodes?: number;
     activeIngredients: number;
     drugImages: number;
+    richImages?: number;
     alternatives: number;
     favorites: number;
     marketAvailability?: number;
@@ -124,6 +151,7 @@ export interface PharmacologyBackupFile {
     drugBarcodes?: DrugBarcode[];
     activeIngredients: ActiveIngredient[];
     drugImages: SerializedDrugImage[];
+    richImages?: SerializedRichImageOriginal[];
     alternatives: AlternativeLink[];
     favorites: FavoriteRecord[];
     marketAvailability?: MarketAvailabilityRecord[];
@@ -154,10 +182,12 @@ export interface RestoreDatabaseReport {
   skippedDrugs: number;
   restoredImages: number;
   skippedImages: number;
+  restoredRichImages: number;
   restoredNotes: number;
   skippedNotes: number;
   restoredOther: number;
   skippedOther: number;
+  verifiedComplete: boolean;
 }
 
 export interface BackupMergePreview {
@@ -194,8 +224,17 @@ async function dataUrlToBlob(dataUrl: string, fallbackMime = 'image/jpeg'): Prom
   }
 }
 
-export async function exportDatabaseBackup(): Promise<PharmacologyBackupFile> {
+export async function exportDatabaseBackup(ownerOverride?: {
+  uid?: string | null;
+  email?: string | null;
+}): Promise<PharmacologyBackupFile> {
   const db = await getDB();
+  const activeScope = getActiveStorageScope();
+  const ownerMeta: BackupOwnerMeta = {
+    uid: ownerOverride?.uid ?? (activeScope !== 'guest' ? activeScope : null),
+    email: ownerOverride?.email ?? null,
+    scope: activeScope,
+  };
   const [
     categories,
     drugs,
@@ -292,16 +331,32 @@ export async function exportDatabaseBackup(): Promise<PharmacologyBackupFile> {
     }))
   );
 
+  const rawRichOriginals = await listAllRichImageOriginals();
+  const richImages: SerializedRichImageOriginal[] = await Promise.all(
+    rawRichOriginals.map(async (orig) => ({
+      id: orig.id,
+      mimeType: orig.mimeType,
+      width: orig.width,
+      height: orig.height,
+      sizeBytes: orig.sizeBytes,
+      ...(orig.fileName ? { fileName: orig.fileName } : {}),
+      createdAt: orig.createdAt,
+      dataUrl: await blobToDataUrl(orig.blob),
+    }))
+  );
+
   return {
     app: 'Pharmacology – Drug Encyclopedia',
-    schemaVersion: 3,
+    schemaVersion: 4,
     exportedAt: new Date().toISOString(),
+    owner: ownerMeta,
     counts: {
       categories: categories.length,
       drugs: drugs.length,
       drugBarcodes: drugBarcodes.length,
       activeIngredients: activeIngredients.length,
       drugImages: drugImages.length,
+      richImages: richImages.length,
       alternatives: alternatives.length,
       favorites: favorites.length,
       marketAvailability: marketAvailability.length,
@@ -327,6 +382,7 @@ export async function exportDatabaseBackup(): Promise<PharmacologyBackupFile> {
       drugBarcodes,
       activeIngredients,
       drugImages,
+      richImages,
       alternatives,
       favorites,
       marketAvailability,
@@ -544,14 +600,31 @@ export async function previewBackupMerge(
 
 export async function restoreDatabaseBackup(
   backup: PharmacologyBackupFile,
-  mode: 'replace' | 'merge'
+  mode: 'replace' | 'merge',
+  options?: { allowCrossAccountTransfer?: boolean; currentUid?: string | null }
 ): Promise<RestoreDatabaseReport> {
+  const activeScope = getActiveStorageScope();
+  const currentUid = options?.currentUid ?? (activeScope !== 'guest' ? activeScope : null);
+  const backupOwnerUid = backup.owner?.uid || null;
+
+  if (
+    backupOwnerUid &&
+    currentUid &&
+    backupOwnerUid !== currentUid &&
+    !options?.allowCrossAccountTransfer
+  ) {
+    throw new Error(
+      `BACKUP_OWNERSHIP_MISMATCH: النسخة الاحتياطية مملوكة لحساب آخر (${backup.owner?.email || backupOwnerUid}). يلزم تأكيد النقل الصريح قبل الاستعادة.`
+    );
+  }
+
   return withDrugSaveMutex(async () => {
   const db = await getDB();
   const now = new Date().toISOString();
 
   if (mode === 'replace') {
     await clearAllDatabase();
+    await clearRichImageVault();
   }
 
   const {
@@ -560,6 +633,7 @@ export async function restoreDatabaseBackup(
     drugBarcodes = [],
     activeIngredients = [],
     drugImages = [],
+    richImages = [],
     alternatives = [],
     favorites = [],
     marketAvailability = [],
@@ -1516,10 +1590,56 @@ export async function restoreDatabaseBackup(
     baseUpdatedAt: null,
   });
 
+  // Decode and restore full-resolution original rich images without recompression
+  let restoredRichImages = 0;
+  if (Array.isArray(richImages) && richImages.length > 0) {
+    const decodedRichOriginals: RichImageOriginalRecord[] = await Promise.all(
+      richImages
+        .filter((r) => r && typeof r.id === 'string' && typeof r.dataUrl === 'string')
+        .map(async (r) => {
+          const blob = await dataUrlToBlob(r.dataUrl, r.mimeType || 'image/png');
+          const mime: SupportedRichImageMime =
+            r.mimeType === 'image/png' || r.mimeType === 'image/webp'
+              ? r.mimeType
+              : 'image/jpeg';
+          return {
+            id: r.id,
+            blob,
+            mimeType: mime,
+            width: Number(r.width) || 0,
+            height: Number(r.height) || 0,
+            sizeBytes: blob.size || Number(r.sizeBytes) || 0,
+            ...(r.fileName ? { fileName: r.fileName } : {}),
+            ...(currentUid ? { ownerUid: currentUid } : {}),
+            createdAt: Number(r.createdAt) || Date.now(),
+          };
+        })
+    );
+    restoredRichImages = await putRichImageOriginalsBatch(decodedRichOriginals);
+  }
+
   if (mode === 'replace') {
     await markBackupRestoredForSync();
   } else if (syncAdditions.length > 0) {
     await queueRestoredSyncEntries(syncAdditions);
+  }
+
+  // Verify restore completeness before returning success report
+  const [finalDrugCount, finalCatCount] = await Promise.all([
+    db.count('drugs'),
+    db.count('categories'),
+  ]);
+  const expectedMinDrugs = mode === 'replace' ? drugsToPut.length : curDrugs.length + drugsToPut.length;
+  const expectedMinCats = mode === 'replace' ? catsToPut.length : curCategories.length + catsToPut.length;
+  const verifiedComplete =
+    finalDrugCount >= expectedMinDrugs &&
+    finalCatCount >= expectedMinCats &&
+    restoredRichImages >= (Array.isArray(richImages) ? richImages.length : 0);
+
+  if (!verifiedComplete) {
+    throw new Error(
+      'فشل التحقق من اكتمال استعادة النسخة الاحتياطية (تعارض في عدد السجلات أو الصور الأصلية).'
+    );
   }
 
   return {
@@ -1530,10 +1650,12 @@ export async function restoreDatabaseBackup(
     skippedDrugs,
     restoredImages: imgsToPut.length,
     skippedImages,
+    restoredRichImages,
     restoredNotes: notesToPut.length,
     skippedNotes,
     restoredOther,
     skippedOther,
+    verifiedComplete,
   };
   });
 }

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 import { Type } from '@google/genai';
 import {
   evaluateDrugConflict,
@@ -27,6 +28,7 @@ import {
 
 export interface ServerConflictAuditRecord {
   id: string;
+  ownerUid: string;
   source: string;
   conflictStatus: 'confirmed_duplicate' | 'needs_review';
   relation: string;
@@ -54,13 +56,15 @@ export interface ServerConflictAuditRecord {
   updatedAt: string;
 }
 
-const AUDIT_FILE_PATH = '/tmp/pharmacology_conflict_audit.json';
+const AUDIT_BASE_DIR = path.resolve('/tmp/pharmacology_conflict_audits');
+const SAFE_UID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const MAX_AUDIT_RECORDS = 300;
 const LOCK_TTL_MS = 15_000;
 const RECENT_COMMIT_TTL_MS = 8_000;
 
 interface IntakeLockEntry {
   token: string;
+  ownerUid: string;
   keys: string[];
   summary: string;
   expiresAt: number;
@@ -68,52 +72,86 @@ interface IntakeLockEntry {
 }
 
 interface RecentCommitEntry {
+  ownerUid: string;
   keys: string[];
   summary: string;
   drugId?: string;
   expiresAt: number;
 }
 
-const activeIntakeLocks = new Map<string, IntakeLockEntry>();
-const recentIntakeCommits: RecentCommitEntry[] = [];
-let auditLogCache: ServerConflictAuditRecord[] | null = null;
+// Strictly partitioned by verified Firebase Auth UID
+const activeIntakeLocksByUid = new Map<string, Map<string, IntakeLockEntry>>();
+const recentIntakeCommitsByUid = new Map<string, RecentCommitEntry[]>();
+const auditLogCacheByUid = new Map<string, ServerConflictAuditRecord[]>();
 
-function loadAuditLog(): ServerConflictAuditRecord[] {
-  if (auditLogCache) return auditLogCache;
+function assertValidOwnerUid(ownerUid: string): string {
+  const clean = typeof ownerUid === 'string' ? ownerUid.trim() : '';
+  if (!clean || !SAFE_UID_RE.test(clean)) {
+    throw new Error('INVALID_OWNER_UID: missing or invalid authenticated user ID.');
+  }
+  return clean;
+}
+
+function getAuditFilePathForUid(ownerUid: string): string {
+  const cleanUid = assertValidOwnerUid(ownerUid);
+  const resolved = path.resolve(AUDIT_BASE_DIR, `${cleanUid}.json`);
+  if (!resolved.startsWith(AUDIT_BASE_DIR + path.sep)) {
+    throw new Error('INVALID_AUDIT_PATH: rejected unsafe audit path.');
+  }
+  return resolved;
+}
+
+function loadAuditLog(ownerUid: string): ServerConflictAuditRecord[] {
+  const cleanUid = assertValidOwnerUid(ownerUid);
+  const cached = auditLogCacheByUid.get(cleanUid);
+  if (cached) return cached;
   try {
-    if (fs.existsSync(AUDIT_FILE_PATH)) {
-      const raw = fs.readFileSync(AUDIT_FILE_PATH, 'utf8');
+    const filePath = getAuditFilePathForUid(cleanUid);
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf8');
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        auditLogCache = parsed.slice(0, MAX_AUDIT_RECORDS);
-        return auditLogCache;
+        const filtered = parsed
+          .filter((item): item is ServerConflictAuditRecord => Boolean(item) && item.ownerUid === cleanUid)
+          .slice(0, MAX_AUDIT_RECORDS);
+        auditLogCacheByUid.set(cleanUid, filtered);
+        return filtered;
       }
     }
   } catch {
     // ignore read errors on ephemeral filesystem
   }
-  auditLogCache = [];
-  return auditLogCache;
+  const empty: ServerConflictAuditRecord[] = [];
+  auditLogCacheByUid.set(cleanUid, empty);
+  return empty;
 }
 
-function saveAuditLog(items: ServerConflictAuditRecord[]): void {
-  const trimmed = items.slice(0, MAX_AUDIT_RECORDS);
-  auditLogCache = trimmed;
+function saveAuditLog(ownerUid: string, items: ServerConflictAuditRecord[]): void {
+  const cleanUid = assertValidOwnerUid(ownerUid);
+  const trimmed = items
+    .filter((item) => item.ownerUid === cleanUid)
+    .slice(0, MAX_AUDIT_RECORDS);
+  auditLogCacheByUid.set(cleanUid, trimmed);
   try {
-    fs.writeFileSync(AUDIT_FILE_PATH, JSON.stringify(trimmed), 'utf8');
+    fs.mkdirSync(AUDIT_BASE_DIR, { recursive: true });
+    const filePath = getAuditFilePathForUid(cleanUid);
+    fs.writeFileSync(filePath, JSON.stringify(trimmed), 'utf8');
   } catch {
     // ignore write failures in restricted environments
   }
 }
 
 export function appendServerConflictAudit(
-  entry: Omit<ServerConflictAuditRecord, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ownerUid: string,
+  entry: Omit<ServerConflictAuditRecord, 'id' | 'ownerUid' | 'createdAt' | 'updatedAt'> & { id?: string }
 ): ServerConflictAuditRecord {
-  const items = loadAuditLog();
+  const cleanUid = assertValidOwnerUid(ownerUid);
+  const items = loadAuditLog(cleanUid);
   const now = new Date().toISOString();
-  // Dedupe rapid identical logs within 2.5 seconds
+  // Dedupe rapid identical logs within 2.5 seconds for the SAME user only
   const recentSame = items.find(
     (x) =>
+      x.ownerUid === cleanUid &&
       x.candidateBrandName === entry.candidateBrandName &&
       x.candidateGenericName === entry.candidateGenericName &&
       x.candidateBarcode === entry.candidateBarcode &&
@@ -125,46 +163,77 @@ export function appendServerConflictAudit(
   const record: ServerConflictAuditRecord = {
     ...entry,
     id: entry.id || `srv-conflict-${crypto.randomUUID()}`,
+    ownerUid: cleanUid,
     createdAt: now,
     updatedAt: now,
   };
-  saveAuditLog([record, ...items]);
+  saveAuditLog(cleanUid, [record, ...items]);
   return record;
 }
 
-export function listServerConflictAudits(): ServerConflictAuditRecord[] {
-  return [...loadAuditLog()];
+export function listServerConflictAudits(ownerUid: string): ServerConflictAuditRecord[] {
+  const cleanUid = assertValidOwnerUid(ownerUid);
+  return [...loadAuditLog(cleanUid)];
 }
 
 export function resolveServerConflictAudit(
+  ownerUid: string,
   id: string,
   auditStatus: ServerConflictAuditRecord['auditStatus'],
   resolutionNote?: string
 ): ServerConflictAuditRecord | null {
-  const items = loadAuditLog();
-  const idx = items.findIndex((x) => x.id === id);
+  const cleanUid = assertValidOwnerUid(ownerUid);
+  const items = loadAuditLog(cleanUid);
+  const idx = items.findIndex((x) => x.id === id && x.ownerUid === cleanUid);
   if (idx === -1) return null;
   const updated: ServerConflictAuditRecord = {
     ...items[idx],
+    ownerUid: cleanUid,
     auditStatus,
     ...(resolutionNote !== undefined ? { resolutionNote } : {}),
     updatedAt: new Date().toISOString(),
   };
   const next = [...items];
   next[idx] = updated;
-  saveAuditLog(next);
+  saveAuditLog(cleanUid, next);
   return updated;
 }
 
-function pruneExpiredLocksAndCommits(): void {
-  const now = Date.now();
-  for (const [token, entry] of activeIntakeLocks.entries()) {
-    if (entry.expiresAt <= now) {
-      activeIntakeLocks.delete(token);
-    }
+function getUserLocks(ownerUid: string): Map<string, IntakeLockEntry> {
+  let map = activeIntakeLocksByUid.get(ownerUid);
+  if (!map) {
+    map = new Map<string, IntakeLockEntry>();
+    activeIntakeLocksByUid.set(ownerUid, map);
   }
-  while (recentIntakeCommits.length > 0 && recentIntakeCommits[0].expiresAt <= now) {
-    recentIntakeCommits.shift();
+  return map;
+}
+
+function getUserRecentCommits(ownerUid: string): RecentCommitEntry[] {
+  let list = recentIntakeCommitsByUid.get(ownerUid);
+  if (!list) {
+    list = [];
+    recentIntakeCommitsByUid.set(ownerUid, list);
+  }
+  return list;
+}
+
+function pruneExpiredLocksAndCommits(ownerUid: string): void {
+  const now = Date.now();
+  const locks = activeIntakeLocksByUid.get(ownerUid);
+  if (locks) {
+    for (const [token, entry] of locks.entries()) {
+      if (entry.expiresAt <= now) {
+        locks.delete(token);
+      }
+    }
+    if (locks.size === 0) activeIntakeLocksByUid.delete(ownerUid);
+  }
+  const commits = recentIntakeCommitsByUid.get(ownerUid);
+  if (commits) {
+    while (commits.length > 0 && commits[0].expiresAt <= now) {
+      commits.shift();
+    }
+    if (commits.length === 0) recentIntakeCommitsByUid.delete(ownerUid);
   }
 }
 
@@ -190,24 +259,36 @@ function buildConcurrencyKeys(candidate: ConflictDrugInput): string[] {
   return Array.from(keys);
 }
 
-export function releaseServerIntakeLock(lockToken?: string | null, committed = false, drugId?: string): void {
-  if (!lockToken) return;
-  pruneExpiredLocksAndCommits();
-  const existing = activeIntakeLocks.get(lockToken);
-  if (existing) {
-    activeIntakeLocks.delete(lockToken);
-    if (committed && existing.keys.length > 0) {
-      recentIntakeCommits.push({
-        keys: existing.keys,
-        summary: existing.summary,
-        drugId,
-        expiresAt: Date.now() + RECENT_COMMIT_TTL_MS,
-      });
-    }
+export function releaseServerIntakeLock(
+  ownerUid: string,
+  lockToken?: string | null,
+  committed = false,
+  drugId?: string
+): boolean {
+  const cleanUid = assertValidOwnerUid(ownerUid);
+  if (!lockToken) return false;
+  pruneExpiredLocksAndCommits(cleanUid);
+  const locks = activeIntakeLocksByUid.get(cleanUid);
+  if (!locks) return false;
+  const existing = locks.get(lockToken);
+  if (!existing || existing.ownerUid !== cleanUid) return false;
+
+  locks.delete(lockToken);
+  if (committed && existing.keys.length > 0) {
+    const commits = getUserRecentCommits(cleanUid);
+    commits.push({
+      ownerUid: cleanUid,
+      keys: existing.keys,
+      summary: existing.summary,
+      drugId,
+      expiresAt: Date.now() + RECENT_COMMIT_TTL_MS,
+    });
   }
+  return true;
 }
 
 export function runServerDuplicateCheck(params: {
+  ownerUid: string;
   candidate: ConflictDrugInput;
   existingDrugs: ConflictDrugInput[];
   excludeDrugId?: string;
@@ -223,14 +304,17 @@ export function runServerDuplicateCheck(params: {
   concurrentConflict: boolean;
   auditId?: string;
 } {
-  pruneExpiredLocksAndCommits();
+  const cleanUid = assertValidOwnerUid(params.ownerUid);
+  pruneExpiredLocksAndCommits(cleanUid);
+  const userLocks = getUserLocks(cleanUid);
+  const userRecentCommits = getUserRecentCommits(cleanUid);
 
   const candidate = params.candidate || {};
   const concurrencyKeys = buildConcurrencyKeys(candidate);
 
   // Check concurrent active lock or recent commit ONLY when creating a new drug (not editing same excluded id)
   if (!params.excludeDrugId && concurrencyKeys.length > 0) {
-    for (const [token, lock] of activeIntakeLocks.entries()) {
+    for (const [token, lock] of userLocks.entries()) {
       if (params.existingLockToken && token === params.existingLockToken) continue;
       if (lock.keys.some((k) => concurrencyKeys.includes(k))) {
         const evalBlocked: DrugConflictEvaluationResult<ConflictDrugInput> = {
@@ -250,7 +334,7 @@ export function runServerDuplicateCheck(params: {
           canProceedWithConfirmation: false,
           isHardBlocked: true,
         };
-        const audit = appendServerConflictAudit({
+        const audit = appendServerConflictAudit(cleanUid, {
           source: params.source || 'manual_form',
           conflictStatus: 'confirmed_duplicate',
           relation: 'exact_duplicate',
@@ -283,7 +367,7 @@ export function runServerDuplicateCheck(params: {
       }
     }
 
-    for (const committed of recentIntakeCommits) {
+    for (const committed of userRecentCommits) {
       if (committed.keys.some((k) => concurrencyKeys.includes(k))) {
         const matchedExisting = committed.drugId
           ? params.existingDrugs.find((d) => d.id === committed.drugId) || null
@@ -305,7 +389,7 @@ export function runServerDuplicateCheck(params: {
           canProceedWithConfirmation: false,
           isHardBlocked: true,
         };
-        const audit = appendServerConflictAudit({
+        const audit = appendServerConflictAudit(cleanUid, {
           source: params.source || 'manual_form',
           conflictStatus: 'confirmed_duplicate',
           relation: 'exact_duplicate',
@@ -347,7 +431,7 @@ export function runServerDuplicateCheck(params: {
 
   let auditId: string | undefined;
   if (evaluation.status === 'confirmed_duplicate') {
-    const audit = appendServerConflictAudit({
+    const audit = appendServerConflictAudit(cleanUid, {
       source: params.source || 'manual_form',
       conflictStatus: 'confirmed_duplicate',
       relation: evaluation.relation,
@@ -375,7 +459,7 @@ export function runServerDuplicateCheck(params: {
   }
 
   if (evaluation.status === 'needs_review') {
-    const audit = appendServerConflictAudit({
+    const audit = appendServerConflictAudit(cleanUid, {
       source: params.source || 'manual_form',
       conflictStatus: 'needs_review',
       relation: evaluation.relation,
@@ -411,8 +495,9 @@ export function runServerDuplicateCheck(params: {
     const summary = [candidate.brandName, candidate.genericName, candidate.strength]
       .filter(Boolean)
       .join(' · ') || 'دواء جديد';
-    activeIntakeLocks.set(lockToken, {
+    userLocks.set(lockToken, {
       token: lockToken,
+      ownerUid: cleanUid,
       keys: concurrencyKeys,
       summary,
       createdAt: Date.now(),

@@ -92,6 +92,11 @@ import { stripRichTextFormatting } from './utils/richText';
 import { clearUnusedBlobObjectUrls } from './utils/blobUrlCache';
 import { runEnglishAutoCapMigrationIfNeeded } from './utils/englishMigration';
 import {
+  inspectLegacyDatabase,
+  type LegacyInspectionResult,
+} from './utils/legacyMigration';
+import { LegacyMigrationBanner } from './components/LegacyMigrationBanner';
+import {
   getUndoUiState,
   performRedo,
   performUndo,
@@ -642,6 +647,8 @@ export default function App() {
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [pwaUpdate, setPwaUpdate] = useState<PwaUpdateState>(() => getPwaUpdateState());
   const [syncStats, setSyncStats] = useState<SyncSummaryStats>(() => getInitialOrLiveSyncState());
+  const [legacyInspection, setLegacyInspection] = useState<LegacyInspectionResult | null>(null);
+  const [legacyBannerDismissedUid, setLegacyBannerDismissedUid] = useState<string | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [settingsBatchModal, setSettingsBatchModal] = useState<{
     open: boolean;
@@ -658,6 +665,23 @@ export default function App() {
     const scope = syncStats.userUid || 'local_device';
     setCountryMarketUserScope(scope);
     void hydrateCountryMarketSettings(scope);
+    if (syncStats.userUid) {
+      let cancelled = false;
+      void inspectLegacyDatabase(syncStats.userUid)
+        .then((res) => {
+          if (!cancelled) {
+            setLegacyInspection(res.shouldPromptUser ? res : null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setLegacyInspection(null);
+        });
+      return () => {
+        cancelled = true;
+      };
+    } else {
+      setLegacyInspection(null);
+    }
   }, [syncStats.userUid]);
   useEffect(() => {
     if (!undoToast) return;
@@ -1012,6 +1036,14 @@ export default function App() {
         if (Array.isArray(remoteSettings.compareIds)) {
           setCompareIds(remoteSettings.compareIds);
         }
+      },
+      onScopeChanged: (nextScope) => {
+        setActiveDrugId(null);
+        setEditingDrugId(null);
+        setSheetDrugId(null);
+        setSelectedCategoryId(null);
+        setCountryMarketUserScope(nextScope === 'guest' ? 'local_device' : nextScope);
+        void refreshData();
       },
     });
 
@@ -2455,6 +2487,21 @@ export default function App() {
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {!loading &&
+            syncStats.userUid &&
+            legacyInspection?.shouldPromptUser &&
+            legacyBannerDismissedUid !== syncStats.userUid && (
+              <LegacyMigrationBanner
+                targetUid={syncStats.userUid}
+                userEmail={syncStats.userEmail}
+                inspection={legacyInspection}
+                onDismiss={() => setLegacyBannerDismissedUid(syncStats.userUid)}
+                onMigrated={async () => {
+                  setLegacyInspection(null);
+                  await refreshData();
+                }}
+              />
+            )}
           {loading ? (
             <div className="py-20 text-center text-sm text-slate-500 dark:text-slate-400">
               جاري تحميل الموسوعة الدوائية...
