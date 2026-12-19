@@ -13,7 +13,7 @@
       "destination": "/api/index?__vpath=$1"
     },
     {
-      "source": "/((?!api/|assets/|offline-packs/|ah-.*|sw\\.js|manifest\\.webmanifest|workbox-).*)",
+      "source": "/((?!api/|assets/|offline-packs/|pharmacology-.*|favicon.*|sw\\.js|manifest\\.webmanifest|workbox-).*)",
       "destination": "/index.html"
     }
   ],

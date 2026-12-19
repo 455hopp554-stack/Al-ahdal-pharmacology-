@@ -48,11 +48,11 @@ interface SwScopeLike {
 
 const sw = self as unknown as SwScopeLike;
 
-const PROD_SHELL_CACHE = 'pharma-app-shell-v4';
-const PROD_ASSETS_CACHE = 'pharma-app-assets-v4';
+const PROD_SHELL_CACHE = 'pharma-app-shell-v5';
+const PROD_ASSETS_CACHE = 'pharma-app-assets-v5';
 const PROD_PACKS_CACHE = 'offline-medical-packs';
-const DEV_SHELL_CACHE = 'pharma-dev-shell-v4';
-const DEV_MODULES_CACHE = 'pharma-dev-modules-v4';
+const DEV_SHELL_CACHE = 'pharma-dev-shell-v5';
+const DEV_MODULES_CACHE = 'pharma-dev-modules-v5';
 
 const IS_DEV_SW =
   Boolean(import.meta.env.DEV) || sw.location.pathname.includes('dev-sw.js');
@@ -193,14 +193,20 @@ if (IS_DEV_SW) {
           fetchWithTimeout('/manifest.webmanifest', 3000).then((res) =>
             res.ok ? modCache.put('/manifest.webmanifest', res) : undefined
           ),
-          fetchWithTimeout('/ah-icon-192.png', 3000).then((res) =>
-            res.ok ? modCache.put('/ah-icon-192.png', res) : undefined
+          fetchWithTimeout('/pharmacology-icon-192.png', 3000).then((res) =>
+            res.ok ? modCache.put('/pharmacology-icon-192.png', res) : undefined
           ),
-          fetchWithTimeout('/ah-icon-512.png', 3000).then((res) =>
-            res.ok ? modCache.put('/ah-icon-512.png', res) : undefined
+          fetchWithTimeout('/pharmacology-icon-512.png', 3000).then((res) =>
+            res.ok ? modCache.put('/pharmacology-icon-512.png', res) : undefined
           ),
-          fetchWithTimeout('/ah-apple-touch-icon.png', 3000).then((res) =>
-            res.ok ? modCache.put('/ah-apple-touch-icon.png', res) : undefined
+          fetchWithTimeout('/pharmacology-icon-maskable-512.png', 3000).then((res) =>
+            res.ok ? modCache.put('/pharmacology-icon-maskable-512.png', res) : undefined
+          ),
+          fetchWithTimeout('/pharmacology-apple-touch-icon.png', 3000).then((res) =>
+            res.ok ? modCache.put('/pharmacology-apple-touch-icon.png', res) : undefined
+          ),
+          fetchWithTimeout('/favicon-32x32.png', 3000).then((res) =>
+            res.ok ? modCache.put('/favicon-32x32.png', res) : undefined
           ),
           fetchWithTimeout('/offline-packs/medical-ar-en-v1.json', 3000).then((res) =>
             res.ok ? modCache.put('/offline-packs/medical-ar-en-v1.json', res) : undefined
@@ -347,15 +353,32 @@ if (IS_DEV_SW) {
                 k === 'pharma-dev-modules-v2' ||
                 k === 'pharma-dev-shell-v3' ||
                 k === 'pharma-dev-modules-v3' ||
+                k === 'pharma-dev-shell-v4' ||
+                k === 'pharma-dev-modules-v4' ||
                 k === 'pharma-app-shell-v1' ||
                 k === 'pharma-app-shell-v2' ||
                 k === 'pharma-app-shell-v3' ||
+                k === 'pharma-app-shell-v4' ||
                 k === 'pharma-app-assets-v1' ||
                 k === 'pharma-app-assets-v2' ||
-                k === 'pharma-app-assets-v3'
+                k === 'pharma-app-assets-v3' ||
+                k === 'pharma-app-assets-v4'
             )
             .map((k) => caches.delete(k))
         );
+        // Remove stale legacy AH icon & manifest entries from the persistent packs cache
+        // while keeping the offline medical translation dictionary intact.
+        try {
+          const packsCache = await caches.open(PROD_PACKS_CACHE);
+          const reqs = await packsCache.keys();
+          await Promise.all(
+            reqs
+              .filter((r) => /\/ah-.*\.(?:png|ico|svg)$|bb7ffd80|\/manifest\.webmanifest$/i.test(r.url))
+              .map((r) => packsCache.delete(r))
+          );
+        } catch {
+          // Non-fatal
+        }
       })()
     );
     // Warm remaining heavy optional assets non-blockingly
@@ -456,7 +479,7 @@ if (IS_DEV_SW) {
       request.method === 'GET' &&
       url.origin === sw.location.origin &&
       (/^\/offline-packs\/.*\.json$/i.test(url.pathname) ||
-        /^\/ah-.*\.(?:png|ico|svg)$/i.test(url.pathname) ||
+        /^\/(?:pharmacology-.*|favicon.*)\.(?:png|ico|svg)$/i.test(url.pathname) ||
         url.pathname === '/manifest.webmanifest'),
     new CacheFirst({
       cacheName: PROD_PACKS_CACHE,

@@ -18,11 +18,14 @@ export default defineConfig(() => {
         injectRegister: null,
         manifestFilename: 'manifest.webmanifest',
         includeAssets: [
-          'ah-apple-touch-icon.png',
-          'ah-icon-192.png',
-          'ah-icon-512.png',
-          'ah-icon-maskable-512.png',
-          'assets/aistudio/bb7ffd80-87a5-4868-baee-d3d115e7e4c8_f20e21b0.png',
+          'favicon.ico',
+          'favicon-32x32.png',
+          'pharmacology-apple-touch-icon.png',
+          'pharmacology-icon-192.png',
+          'pharmacology-icon-512.png',
+          'pharmacology-icon-maskable-192.png',
+          'pharmacology-icon-maskable-512.png',
+          'assets/aistudio/file_000000008d04821181589a8495bb12be_832e5b20.png',
           'offline-packs/medical-ar-en-v1.json',
         ],
         manifest: {
@@ -40,19 +43,25 @@ export default defineConfig(() => {
           background_color: '#FFFFFF',
           icons: [
             {
-              src: '/ah-icon-192.png',
+              src: '/pharmacology-icon-192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/ah-icon-512.png',
+              src: '/pharmacology-icon-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/ah-icon-maskable-512.png',
+              src: '/pharmacology-icon-maskable-192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+            {
+              src: '/pharmacology-icon-maskable-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

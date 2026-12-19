@@ -9,8 +9,8 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ compact = false }) => {
     <div className="flex items-center gap-3 shrink-0 select-none">
       <div className="w-9 h-9 rounded-xl bg-white border border-slate-200/80 dark:border-slate-700 flex items-center justify-center shadow-xs overflow-hidden p-0.5 shrink-0">
         <img
-          src="/assets/aistudio/bb7ffd80-87a5-4868-baee-d3d115e7e4c8_f20e21b0.png"
-          alt="A&H Pharmacology Logo"
+          src="/assets/aistudio/file_000000008d04821181589a8495bb12be_832e5b20.png"
+          alt="Pharmacology Logo"
           className="w-full h-full object-contain"
         />
       </div>
