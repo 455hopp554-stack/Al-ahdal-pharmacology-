@@ -6,7 +6,7 @@ import {
   type PrecacheEntry,
 } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
-import { CacheFirst, NetworkOnly } from 'workbox-strategies';
+import { CacheFirst, NetworkFirst, NetworkOnly } from 'workbox-strategies';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 
@@ -48,11 +48,13 @@ interface SwScopeLike {
 
 const sw = self as unknown as SwScopeLike;
 
-const PROD_SHELL_CACHE = 'pharma-app-shell-v5';
-const PROD_ASSETS_CACHE = 'pharma-app-assets-v5';
+const PROD_SHELL_CACHE = 'pharma-app-shell-v6';
+const PROD_ASSETS_CACHE = 'pharma-app-assets-v6';
 const PROD_PACKS_CACHE = 'offline-medical-packs';
-const DEV_SHELL_CACHE = 'pharma-dev-shell-v5';
-const DEV_MODULES_CACHE = 'pharma-dev-modules-v5';
+const PROD_ICONS_CACHE = 'pharma-brand-icons-v6';
+const PROD_MANIFEST_CACHE = 'pharma-manifest-v6';
+const DEV_SHELL_CACHE = 'pharma-dev-shell-v6';
+const DEV_MODULES_CACHE = 'pharma-dev-modules-v6';
 
 const IS_DEV_SW =
   Boolean(import.meta.env.DEV) || sw.location.pathname.includes('dev-sw.js');
@@ -193,20 +195,20 @@ if (IS_DEV_SW) {
           fetchWithTimeout('/manifest.webmanifest', 3000).then((res) =>
             res.ok ? modCache.put('/manifest.webmanifest', res) : undefined
           ),
-          fetchWithTimeout('/pharmacology-icon-192.png', 3000).then((res) =>
-            res.ok ? modCache.put('/pharmacology-icon-192.png', res) : undefined
+          fetchWithTimeout('/pharmacology-icon-832e5b20-192.png', 3000).then((res) =>
+            res.ok ? modCache.put('/pharmacology-icon-832e5b20-192.png', res) : undefined
           ),
-          fetchWithTimeout('/pharmacology-icon-512.png', 3000).then((res) =>
-            res.ok ? modCache.put('/pharmacology-icon-512.png', res) : undefined
+          fetchWithTimeout('/pharmacology-icon-832e5b20-512.png', 3000).then((res) =>
+            res.ok ? modCache.put('/pharmacology-icon-832e5b20-512.png', res) : undefined
           ),
-          fetchWithTimeout('/pharmacology-icon-maskable-512.png', 3000).then((res) =>
-            res.ok ? modCache.put('/pharmacology-icon-maskable-512.png', res) : undefined
+          fetchWithTimeout('/pharmacology-maskable-832e5b20-512.png', 3000).then((res) =>
+            res.ok ? modCache.put('/pharmacology-maskable-832e5b20-512.png', res) : undefined
           ),
-          fetchWithTimeout('/pharmacology-apple-touch-icon.png', 3000).then((res) =>
-            res.ok ? modCache.put('/pharmacology-apple-touch-icon.png', res) : undefined
+          fetchWithTimeout('/pharmacology-apple-touch-832e5b20.png', 3000).then((res) =>
+            res.ok ? modCache.put('/pharmacology-apple-touch-832e5b20.png', res) : undefined
           ),
-          fetchWithTimeout('/favicon-32x32.png', 3000).then((res) =>
-            res.ok ? modCache.put('/favicon-32x32.png', res) : undefined
+          fetchWithTimeout('/favicon-832e5b20-32x32.png', 3000).then((res) =>
+            res.ok ? modCache.put('/favicon-832e5b20-32x32.png', res) : undefined
           ),
           fetchWithTimeout('/offline-packs/medical-ar-en-v1.json', 3000).then((res) =>
             res.ok ? modCache.put('/offline-packs/medical-ar-en-v1.json', res) : undefined
@@ -355,25 +357,33 @@ if (IS_DEV_SW) {
                 k === 'pharma-dev-modules-v3' ||
                 k === 'pharma-dev-shell-v4' ||
                 k === 'pharma-dev-modules-v4' ||
+                k === 'pharma-dev-shell-v5' ||
+                k === 'pharma-dev-modules-v5' ||
                 k === 'pharma-app-shell-v1' ||
                 k === 'pharma-app-shell-v2' ||
                 k === 'pharma-app-shell-v3' ||
                 k === 'pharma-app-shell-v4' ||
+                k === 'pharma-app-shell-v5' ||
                 k === 'pharma-app-assets-v1' ||
                 k === 'pharma-app-assets-v2' ||
                 k === 'pharma-app-assets-v3' ||
-                k === 'pharma-app-assets-v4'
+                k === 'pharma-app-assets-v4' ||
+                k === 'pharma-app-assets-v5'
             )
             .map((k) => caches.delete(k))
         );
-        // Remove stale legacy AH icon & manifest entries from the persistent packs cache
+        // Remove stale legacy AH icon, un-fingerprinted icon, & manifest entries from the persistent packs cache
         // while keeping the offline medical translation dictionary intact.
         try {
           const packsCache = await caches.open(PROD_PACKS_CACHE);
           const reqs = await packsCache.keys();
           await Promise.all(
             reqs
-              .filter((r) => /\/ah-.*\.(?:png|ico|svg)$|bb7ffd80|\/manifest\.webmanifest$/i.test(r.url))
+              .filter((r) =>
+                /\/(?:ah-|pharmacology-|favicon).*\.(?:png|ico|svg)$|bb7ffd80|\/manifest\.webmanifest$/i.test(
+                  r.url
+                )
+              )
               .map((r) => packsCache.delete(r))
           );
         } catch {
@@ -473,14 +483,53 @@ if (IS_DEV_SW) {
     }
   );
 
-  // Offline medical translation dictionary packs & static icons / manifest
+  // Web App Manifest: ALWAYS NetworkFirst so Android Chrome detects icon/manifest updates promptly
   registerRoute(
     ({ request, url }) =>
       request.method === 'GET' &&
       url.origin === sw.location.origin &&
-      (/^\/offline-packs\/.*\.json$/i.test(url.pathname) ||
-        /^\/(?:pharmacology-.*|favicon.*)\.(?:png|ico|svg)$/i.test(url.pathname) ||
-        url.pathname === '/manifest.webmanifest'),
+      url.pathname === '/manifest.webmanifest',
+    new NetworkFirst({
+      cacheName: PROD_MANIFEST_CACHE,
+      networkTimeoutSeconds: 3,
+      plugins: [
+        new ExpirationPlugin({
+          maxEntries: 2,
+          maxAgeSeconds: 24 * 60 * 60,
+        }),
+        new CacheableResponsePlugin({
+          statuses: [200],
+        }),
+      ],
+    })
+  );
+
+  // Versioned brand icons & favicons (stored separately from offline medical dictionary packs)
+  registerRoute(
+    ({ request, url }) =>
+      request.method === 'GET' &&
+      url.origin === sw.location.origin &&
+      /^\/(?:pharmacology-.*|favicon.*)\.(?:png|ico|svg)$/i.test(url.pathname),
+    new CacheFirst({
+      cacheName: PROD_ICONS_CACHE,
+      plugins: [
+        new ExpirationPlugin({
+          maxEntries: 16,
+          maxAgeSeconds: 365 * 24 * 60 * 60,
+        }),
+        new CacheableResponsePlugin({
+          statuses: [0, 200],
+        }),
+      ],
+    })
+  );
+
+  // Offline medical translation dictionary packs
+  registerRoute(
+    ({ request, url }) =>
+      request.method === 'GET' &&
+      url.origin === sw.location.origin &&
+      /^\/offline-packs\/.*\.json$/i.test(url.pathname),
     new CacheFirst({
       cacheName: PROD_PACKS_CACHE,
       plugins: [
