@@ -18,6 +18,7 @@ import { BlobImage } from '../components/BlobImage';
 import { RichTextEditor } from '../components/RichTextEditor';
 import { FormattedText } from '../components/FormattedText';
 import { hasRichTextContent, stripRichTextFormatting } from '../utils/richText';
+import { openInlineImagesLightbox } from '../utils/drugLightboxBridge';
 
 interface NotesViewProps {
   notes: PharmacistNote[];
@@ -468,9 +469,28 @@ export const NotesView: React.FC<NotesViewProps> = ({
                                 className="flex items-center gap-2 p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-xs max-w-xs"
                               >
                                 {isImg ? (
-                                  <div className="w-12 h-12 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openInlineImagesLightbox(
+                                        noteAtts
+                                          .filter((a) => a.mimeType.startsWith('image/'))
+                                          .map((a) => ({
+                                            id: a.id,
+                                            blob: a.blob,
+                                            title: a.fileName,
+                                          })),
+                                        noteAtts
+                                          .filter((a) => a.mimeType.startsWith('image/'))
+                                          .findIndex((a) => a.id === att.id)
+                                      )
+                                    }
+                                    className="w-12 h-12 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 cursor-zoom-in"
+                                    title="تكبير الصورة"
+                                    aria-label={`تكبير ${att.fileName}`}
+                                  >
                                     <BlobImage blob={att.blob} alt={att.fileName} />
-                                  </div>
+                                  </button>
                                 ) : (
                                   <FileText className="w-5 h-5 text-sky-600 shrink-0" />
                                 )}

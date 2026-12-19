@@ -557,9 +557,9 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                               </div>
                             )}
                             {hasRichTextContent(selectedCategory.description) && (
-                              <p className="text-sm text-slate-600 dark:text-slate-300 pt-1">
+                              <div className="text-sm text-slate-600 dark:text-slate-300 pt-1">
                                 <FormattedText text={selectedCategory.description} />
-                              </p>
+                              </div>
                             )}
                           </div>
                         );

@@ -886,9 +886,9 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                       <h3 className="text-xs font-bold text-teal-800 dark:text-teal-300 mb-1">
                         التركيب الكامل (Full Composition)
                       </h3>
-                      <p className="text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                      <div className="text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
                         <FormattedText text={drug.fullComposition} />
-                      </p>
+                      </div>
                     </div>
                   )}
                   {hasRichTextContent(drug.excipients) && (
@@ -896,9 +896,9 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                       <h3 className="text-xs font-bold text-teal-800 dark:text-teal-300 mb-1">
                         السواغات والمواد غير الفعالة (Excipients)
                       </h3>
-                      <p className="text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                      <div className="text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
                         <FormattedText text={drug.excipients} />
-                      </p>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -972,9 +972,9 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                       <h3 className={`text-xs sm:text-sm font-bold mb-1.5 ${item.titleColor}`}>
                         {item.title}
                       </h3>
-                      <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                      <div className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
                         <FormattedText text={item.val} />
-                      </p>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1016,9 +1016,9 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                       >
                         {item.title}
                       </h3>
-                      <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                      <div className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
                         <FormattedText text={item.val} />
-                      </p>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1075,9 +1075,9 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                           </span>
                         </div>
                         {hasRichTextContent(inter.description) && (
-                          <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+                          <div className="text-slate-700 dark:text-slate-200 leading-relaxed">
                             <FormattedText text={inter.description} />
-                          </p>
+                          </div>
                         )}
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs text-slate-600 dark:text-slate-300">
                           {hasRichTextContent(inter.mechanism) && (
@@ -1175,12 +1175,12 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                 <h3 className="text-xs font-bold text-cyan-800 dark:text-cyan-300 mb-1.5">
                   ملاحظات الصيدلي المعتمدة في البطاقة (Pharmacist Notes)
                 </h3>
-                <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                <div className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
                   <FormattedText
                     text={drug.pharmacistNotes}
                     fallback="لا توجد ملاحظات صيدلانية مسجلة في البطاقة."
                   />
-                </p>
+                </div>
               </div>
             </div>
           </section>
@@ -1443,9 +1443,9 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                             </span>
                           </div>
                           {hasRichTextContent(n.content) && (
-                            <p className="text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                            <div className="text-slate-600 dark:text-slate-300 whitespace-pre-line">
                               <FormattedText text={n.content} />
-                            </p>
+                            </div>
                           )}
                         </div>
                       ))}

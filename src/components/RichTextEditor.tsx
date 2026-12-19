@@ -20,6 +20,7 @@ import {
   List,
   ListOrdered,
   Loader2,
+  Maximize2,
   MoreHorizontal,
   Outdent,
   Palette,
@@ -88,6 +89,10 @@ import {
   InlineImageValidationError,
   processInlineEditorImage,
 } from '../utils/richImageUtils';
+import {
+  openInlineImagesLightbox,
+  type LightboxImageItem,
+} from '../utils/drugLightboxBridge';
 import { CameraCaptureModal } from './CameraCaptureModal';
 
 interface RichTextEditorProps {
@@ -540,6 +545,36 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     emitChangeFromDom(true);
     setHintText('تم حذف الصورة');
   }, [clearSelectedFigure, emitChangeFromDom]);
+
+  const openEditorFigureInLightbox = useCallback((targetFigure: HTMLElement | null) => {
+    const el = editorRef.current;
+    if (!el || !targetFigure || !el.contains(targetFigure)) return;
+    const targetImg = targetFigure.querySelector('img');
+    if (!targetImg) return;
+    const allImgs = Array.from(el.querySelectorAll<HTMLImageElement>('figure[data-rt-img="1"] img'));
+    const items: LightboxImageItem[] = [];
+    let clickedIndex = 0;
+
+    allImgs.forEach((imgEl) => {
+      const src = imgEl.getAttribute('src') || '';
+      if (!src) return;
+      if (imgEl === targetImg) {
+        clickedIndex = items.length;
+      }
+      const fig = imgEl.closest('figure');
+      const captionText = fig?.querySelector('figcaption')?.textContent?.trim() || undefined;
+      const altText = imgEl.getAttribute('alt')?.trim() || undefined;
+      items.push({
+        id: `editor-img-${items.length}`,
+        src,
+        caption: captionText || altText,
+      });
+    });
+
+    if (items.length > 0) {
+      openInlineImagesLightbox(items, clickedIndex);
+    }
+  }, []);
 
   const handleToolbarSelectAll = useCallback(() => {
     const el = editorRef.current;
@@ -1795,6 +1830,17 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                   + سطر بعد
                 </button>
 
+                {/* Zoom / Lightbox Preview */}
+                <button
+                  type="button"
+                  onClick={() => openEditorFigureInLightbox(selectedFigureRef.current)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-[11px] font-semibold text-sky-700 dark:text-sky-300"
+                  title="تكبير الصورة وعرضها بكامل الشاشة"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span>تكبير</span>
+                </button>
+
                 {/* Replace Image */}
                 <button
                   type="button"
@@ -1943,6 +1989,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             }
             if (selectedImageMeta) {
               clearSelectedFigure();
+            }
+          }}
+          onDoubleClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            const fig = target?.closest('figure[data-rt-img="1"]') as HTMLElement | null;
+            if (fig && editorRef.current?.contains(fig)) {
+              e.preventDefault();
+              openEditorFigureInLightbox(fig);
             }
           }}
           onTouchEnd={() => {

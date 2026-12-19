@@ -1910,9 +1910,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
               {hasRichTextContent(drug.mechanismOfAction) &&
                 renderTranslator('mechanismOfAction', 'آلية العمل', drug.mechanismOfAction)}
             </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+            <div className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
               <FormattedText text={drug.mechanismOfAction} fallback="لم يتم إدخال آلية العمل." />
-            </p>
+            </div>
           </div>
 
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2">
@@ -1923,9 +1923,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
               {hasRichTextContent(drug.indications) &&
                 renderTranslator('indications', 'الاستخدامات', drug.indications)}
             </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+            <div className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
               <FormattedText text={drug.indications} fallback="لم يتم إدخال الاستخدامات." />
-            </p>
+            </div>
           </div>
 
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2">
@@ -1936,9 +1936,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
               {hasRichTextContent(drug.contraindications) &&
                 renderTranslator('contraindications', 'موانع الاستخدام', drug.contraindications)}
             </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+            <div className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
               <FormattedText text={drug.contraindications} fallback="لم يتم إدخال موانع الاستخدام." />
-            </p>
+            </div>
           </div>
 
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2">
@@ -1949,9 +1949,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
               {hasRichTextContent(drug.sideEffects) &&
                 renderTranslator('sideEffects', 'الآثار الجانبية', drug.sideEffects)}
             </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+            <div className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
               <FormattedText text={drug.sideEffects} fallback="لم يتم إدخال الآثار الجانبية." />
-            </p>
+            </div>
           </div>
 
           {[
@@ -1980,9 +1980,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                   </h2>
                   {renderTranslator(item.key, item.title, item.val || '')}
                 </div>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                <div className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
                   <FormattedText text={item.val} />
-                </p>
+                </div>
               </div>
             ))}
         </section>
@@ -2063,24 +2063,24 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                         </div>
                       </div>
                       {hasRichTextContent(inter.description) && (
-                        <p className="opacity-90 leading-relaxed">
+                        <div className="opacity-90 leading-relaxed">
                           <FormattedText text={inter.description} />
-                        </p>
+                        </div>
                       )}
                       {hasRichTextContent(inter.mechanism) && (
-                        <p className="opacity-90">
+                        <div className="opacity-90">
                           <strong>الآلية:</strong> <FormattedText text={inter.mechanism} />
-                        </p>
+                        </div>
                       )}
                       {hasRichTextContent(inter.effect) && (
-                        <p className="opacity-90">
+                        <div className="opacity-90">
                           <strong>الأثر السريري:</strong> <FormattedText text={inter.effect} />
-                        </p>
+                        </div>
                       )}
                       {hasRichTextContent(inter.recommendation) && (
-                        <p className="opacity-90">
+                        <div className="opacity-90">
                           <strong>التوصية:</strong> <FormattedText text={inter.recommendation} />
-                        </p>
+                        </div>
                       )}
                       {(inter.sourceName || inter.sourceUrl) && (
                         <div className="text-[11px] opacity-80 flex flex-wrap items-center gap-2 pt-0.5">
@@ -2113,12 +2113,12 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
               {hasRichTextContent(drug.pharmacistNotes) &&
                 renderTranslator('pharmacistNotes', 'ملاحظات الصيدلي', drug.pharmacistNotes)}
             </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+            <div className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
               <FormattedText
                 text={drug.pharmacistNotes}
                 fallback="لا توجد ملاحظات صيدلانية مسجلة في بطاقة الدواء."
               />
-            </p>
+            </div>
           </div>
         </section>
 
@@ -2486,9 +2486,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                       <div className="text-xs font-semibold text-slate-900 dark:text-white">
                         {n.title}
                       </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                      <div className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line">
                         <FormattedText text={n.content} />
-                      </p>
+                      </div>
                       <div className="text-[11px] text-slate-400 font-mono">
                         {new Date(n.updatedAt).toLocaleString('ar-EG')}
                       </div>
@@ -2650,33 +2650,33 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
           {hasRichTextContent(drug.mechanismOfAction) && (
             <div className="print-break-inside-avoid">
               <h3 className="font-bold text-slate-900">آلية العمل (Mechanism of Action):</h3>
-              <p className="mt-0.5 whitespace-pre-line">
+              <div className="mt-0.5 whitespace-pre-line">
                 <FormattedText text={drug.mechanismOfAction} />
-              </p>
+              </div>
             </div>
           )}
           {hasRichTextContent(drug.indications) && (
             <div className="print-break-inside-avoid">
               <h3 className="font-bold text-slate-900">الاستخدامات (Indications):</h3>
-              <p className="mt-0.5 whitespace-pre-line">
+              <div className="mt-0.5 whitespace-pre-line">
                 <FormattedText text={drug.indications} />
-              </p>
+              </div>
             </div>
           )}
           {hasRichTextContent(drug.contraindications) && (
             <div className="print-break-inside-avoid">
               <h3 className="font-bold text-rose-800">موانع الاستخدام (Contraindications):</h3>
-              <p className="mt-0.5 whitespace-pre-line">
+              <div className="mt-0.5 whitespace-pre-line">
                 <FormattedText text={drug.contraindications} />
-              </p>
+              </div>
             </div>
           )}
           {hasRichTextContent(drug.sideEffects) && (
             <div className="print-break-inside-avoid">
               <h3 className="font-bold text-slate-900">الآثار الجانبية (Side Effects):</h3>
-              <p className="mt-0.5 whitespace-pre-line">
+              <div className="mt-0.5 whitespace-pre-line">
                 <FormattedText text={drug.sideEffects} />
-              </p>
+              </div>
             </div>
           )}
           {drug.interactions.length > 0 && (
@@ -2710,9 +2710,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
           {hasRichTextContent(drug.pharmacistNotes) && (
             <div className="print-break-inside-avoid">
               <h3 className="font-bold text-slate-900">ملاحظات الصيدلي:</h3>
-              <p className="mt-0.5 whitespace-pre-line">
+              <div className="mt-0.5 whitespace-pre-line">
                 <FormattedText text={drug.pharmacistNotes} />
-              </p>
+              </div>
             </div>
           )}
         </div>

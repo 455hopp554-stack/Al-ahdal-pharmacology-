@@ -24,15 +24,13 @@ import {
   Pencil,
   Plus,
   Printer,
-  RotateCcw,
   Search,
   Sparkles,
   Stethoscope,
   Trash2,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
+import { openInlineImagesLightbox } from '../utils/drugLightboxBridge';
 import type {
   GpAttachment,
   GpSection,
@@ -156,11 +154,6 @@ export const GeneralPharmacologyView: React.FC<GeneralPharmacologyViewProps> = (
   const [moveDestinationSectionId, setMoveDestinationSectionId] = useState('');
 
   // Attachment preview state
-  const [lightboxAttachment, setLightboxAttachment] = useState<{
-    att: GpAttachment;
-    url: string;
-  } | null>(null);
-  const [lightboxZoom, setLightboxZoom] = useState(1);
   const [pdfPreview, setPdfPreview] = useState<{ att: GpAttachment; url: string } | null>(null);
 
   // Keep selected topic & expanded sections valid automatically
@@ -992,8 +985,26 @@ export const GeneralPharmacologyView: React.FC<GeneralPharmacologyViewProps> = (
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setLightboxAttachment({ att, url });
-                                      setLightboxZoom(1);
+                                      const imageAtts = activeAttachments.filter(
+                                        (a) =>
+                                          (a.kind === 'image' ||
+                                            a.kind === 'diagram' ||
+                                            a.mimeType.startsWith('image/')) &&
+                                          Boolean(a.blob)
+                                      );
+                                      const idx = Math.max(
+                                        0,
+                                        imageAtts.findIndex((a) => a.id === att.id)
+                                      );
+                                      openInlineImagesLightbox(
+                                        imageAtts.map((a) => ({
+                                          id: a.id,
+                                          blob: a.blob,
+                                          caption: a.caption || undefined,
+                                          title: a.fileName || 'مرفق صورة',
+                                        })),
+                                        idx
+                                      );
                                     }}
                                     className="w-full text-right group relative block"
                                   >
@@ -1413,58 +1424,6 @@ export const GeneralPharmacologyView: React.FC<GeneralPharmacologyViewProps> = (
                 نقل الموضوع
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Zoomable Image Lightbox */}
-      {lightboxAttachment && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 flex flex-col">
-          <div className="px-4 py-3 flex items-center justify-between text-white border-b border-white/10">
-            <span className="text-sm font-bold truncate">
-              {lightboxAttachment.att.caption || lightboxAttachment.att.fileName}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setLightboxZoom((z) => Math.max(0.5, z - 0.25))}
-                className="p-2 rounded-lg bg-white/10 hover:bg-white/20"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-              <span className="text-xs font-bold min-w-[44px] text-center">
-                {Math.round(lightboxZoom * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => setLightboxZoom((z) => Math.min(3, z + 0.25))}
-                className="p-2 rounded-lg bg-white/10 hover:bg-white/20"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setLightboxZoom(1)}
-                className="p-2 rounded-lg bg-white/10 hover:bg-white/20"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setLightboxAttachment(null)}
-                className="p-2 rounded-lg bg-rose-600 hover:bg-rose-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-          <div className="flex-1 overflow-auto flex items-center justify-center p-6">
-            <img
-              src={lightboxAttachment.url}
-              alt={lightboxAttachment.att.caption || lightboxAttachment.att.fileName}
-              style={{ transform: `scale(${lightboxZoom})` }}
-              className="max-w-full max-h-full object-contain transition-transform"
-            />
           </div>
         </div>
       )}

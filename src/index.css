@@ -474,3 +474,7 @@
   border-color: #0284c7;
   box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.35);
 }
+
+.rt-rich-content figure[data-rt-img="1"] img {
+  cursor: zoom-in;
+}

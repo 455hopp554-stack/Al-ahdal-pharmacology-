@@ -1,6 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { parseRichText } from '../utils/richText';
 import { isRichHtmlContent, sanitizeRichHtml } from '../utils/richHtmlSanitizer';
+import { openInlineImagesLightbox, type LightboxImageItem } from '../utils/drugLightboxBridge';
 
 interface FormattedTextProps {
   text?: string | null;
@@ -13,7 +14,8 @@ interface FormattedTextProps {
  * - Legacy `[b]`, `[c=...]`, `[h=...]` markup renders with pure React JSX nodes.
  * - Word-style HTML markup is sanitized strictly via DOMPurify + CSS/URL allowlists
  *   and displayed inside `.rt-rich-content` preserving dark mode, headings, lists,
- *   alignment, links, colors, highlights, and tables.
+ *   alignment, links, colors, highlights, tables, and inline images.
+ * - Clicking any inline image opens it in the full-screen Lightbox with zoom/pinch/pan.
  */
 export const FormattedText: React.FC<FormattedTextProps> = ({
   text,
@@ -24,6 +26,35 @@ export const FormattedText: React.FC<FormattedTextProps> = ({
   const isHtml = useMemo(() => isRichHtmlContent(raw), [raw]);
   const sanitizedHtml = useMemo(() => (isHtml ? sanitizeRichHtml(raw) : ''), [isHtml, raw]);
 
+  const handleContainerClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    // Never intercept interactive links or surrounding action buttons
+    if (target.closest('button, a')) return;
+    if (target.tagName !== 'IMG') return;
+
+    const clickedImg = target as HTMLImageElement;
+    const container = e.currentTarget;
+    const allImgs = Array.from(container.querySelectorAll('img'));
+    if (allImgs.length === 0) return;
+
+    const items: LightboxImageItem[] = allImgs.map((imgEl, idx) => {
+      const fig = imgEl.closest('figure');
+      const figcaptionText = fig?.querySelector('figcaption')?.textContent?.trim() || '';
+      const altText = imgEl.getAttribute('alt')?.trim() || '';
+      return {
+        id: `inline-img-${idx}`,
+        src: imgEl.getAttribute('src') || '',
+        title: figcaptionText || altText || 'صورة داخل المحتوى',
+        caption: figcaptionText,
+      };
+    });
+
+    const clickedIndex = Math.max(0, allImgs.indexOf(clickedImg));
+    e.stopPropagation();
+    openInlineImagesLightbox(items, clickedIndex);
+  }, []);
+
   if (!raw.trim()) {
     return fallback ? <span className={className}>{fallback}</span> : null;
   }
@@ -31,6 +62,7 @@ export const FormattedText: React.FC<FormattedTextProps> = ({
   if (isHtml) {
     return (
       <div
+        onClick={handleContainerClick}
         className={`rt-rich-content break-words ${className}`.trim()}
         dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
       />
