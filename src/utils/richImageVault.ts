@@ -3,6 +3,7 @@ import {
   BASE_RICH_IMAGE_VAULT_DB_NAME,
   getActiveStorageScope,
   getScopedDbName,
+  getScopedLocalStorageKey,
   subscribeStorageScopeChange,
 } from './storageScope';
 
@@ -238,5 +239,71 @@ export async function readLegacyRichImageOriginals(): Promise<RichImageOriginalR
     return all.filter((r) => Boolean(r?.blob) && isValidRichImageOrigId(r.id));
   } catch {
     return [];
+  }
+}
+
+const DELETED_RICH_IMAGE_IDS_BASE_KEY = 'pharmacology_rich_image_deleted_ids_v1';
+
+export function recordPendingRichImageDeletion(rawId: string, explicitScope?: string): void {
+  if (!isValidRichImageOrigId(rawId) || typeof window === 'undefined') return;
+  try {
+    const key = getScopedLocalStorageKey(DELETED_RICH_IMAGE_IDS_BASE_KEY, explicitScope);
+    const prevRaw = window.localStorage.getItem(key);
+    const prev: string[] = prevRaw ? JSON.parse(prevRaw) : [];
+    const next = Array.from(new Set([...(Array.isArray(prev) ? prev : []), rawId.trim()]));
+    window.localStorage.setItem(key, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getPendingRichImageDeletions(explicitScope?: string): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const key = getScopedLocalStorageKey(DELETED_RICH_IMAGE_IDS_BASE_KEY, explicitScope);
+    const raw = window.localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && isValidRichImageOrigId(id))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function clearPendingRichImageDeletion(rawId: string, explicitScope?: string): void {
+  if (!isValidRichImageOrigId(rawId) || typeof window === 'undefined') return;
+  try {
+    const key = getScopedLocalStorageKey(DELETED_RICH_IMAGE_IDS_BASE_KEY, explicitScope);
+    const next = getPendingRichImageDeletions(explicitScope).filter((id) => id !== rawId.trim());
+    window.localStorage.setItem(key, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Deletes a single original image from the active/explicit user's vault and records
+ * a soft-delete tombstone ID so cloud sync marks only that specific image `deleted: true`
+ * (never performs bulk deletion and never touches exported backups).
+ */
+export async function deleteRichImageOriginal(
+  rawId?: string | null,
+  explicitScope?: string
+): Promise<boolean> {
+  if (!isValidRichImageOrigId(rawId)) return false;
+  const id = rawId!.trim();
+  const dbP = getVaultDb(explicitScope);
+  if (!dbP) return false;
+  try {
+    const db = await dbP;
+    await db.delete(ORIGINALS_STORE, id);
+    if (explicitScope !== undefined && explicitScope !== getActiveStorageScope()) {
+      db.close();
+    }
+    recordPendingRichImageDeletion(id, explicitScope);
+    return true;
+  } catch {
+    return false;
   }
 }

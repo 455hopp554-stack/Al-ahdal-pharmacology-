@@ -122,7 +122,6 @@ import {
 } from './utils/appSessionPersistence';
 import {
   getInitialOrLiveSyncState,
-  PHARMACY_CLOUD_SYNC_ENABLED,
   subscribeLazyCloudSync,
 } from './services/cloudSyncLazy';
 import { BrandLogo } from './components/BrandLogo';
@@ -1044,6 +1043,7 @@ export default function App() {
         setEditingDrugId(null);
         setSheetDrugId(null);
         setSelectedCategoryId(null);
+        setCompareIds([]);
         setCountryMarketUserScope(nextScope === 'guest' ? 'local_device' : nextScope);
         void refreshData();
       },
@@ -2403,32 +2403,50 @@ export default function App() {
                 </button>
               )}
 
-              {/* Dedicated Local Workspace / Account Button (Mobile + Desktop) */}
+              {/* Dedicated Local Workspace / Optional Sync Button (Mobile + Desktop) */}
               <button
                 type="button"
                 onClick={() => setSyncModalOpen(true)}
                 className={`relative flex items-center justify-center gap-1.5 w-8 h-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                  !PHARMACY_CLOUD_SYNC_ENABLED
-                    ? 'border-slate-300 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/80'
-                    : syncStats.state === 'synced'
-                      ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
-                      : syncStats.state === 'syncing'
-                        ? 'border-sky-300 dark:border-sky-700 bg-sky-50/80 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
-                        : syncStats.state === 'error'
-                          ? 'border-rose-300 dark:border-rose-700 bg-rose-50/80 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50'
-                          : 'border-amber-300 dark:border-amber-700 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                  syncStats.accountMismatch
+                    ? 'border-rose-300 dark:border-rose-700 bg-rose-50/80 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50'
+                    : !syncStats.syncEnabled
+                      ? 'border-slate-300 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/80'
+                      : syncStats.syncPaused
+                        ? 'border-amber-300 dark:border-amber-700 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                        : syncStats.state === 'synced'
+                          ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+                          : syncStats.state === 'syncing'
+                            ? 'border-sky-300 dark:border-sky-700 bg-sky-50/80 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                            : syncStats.state === 'error'
+                              ? 'border-rose-300 dark:border-rose-700 bg-rose-50/80 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50'
+                              : 'border-amber-300 dark:border-amber-700 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
                 }`}
                 title={
-                  PHARMACY_CLOUD_SYNC_ENABLED
-                    ? 'حالة المزامنة السحابية بين الجوال والكمبيوتر'
-                    : 'قاعدة بيانات محلية مستقلة — المزامنة السحابية متوقفة'
+                  syncStats.accountMismatch
+                    ? 'تم تسجيل الدخول بحساب مختلف عن حساب المزامنة المرتبط بهذا الجهاز'
+                    : !syncStats.syncEnabled
+                      ? 'وضع التخزين المحلي المستقل — اضغط لتسجيل الدخول أو تفعيل المزامنة الاختيارية'
+                      : syncStats.syncPaused
+                        ? 'المزامنة متوقفة مؤقتاً'
+                        : 'حالة المزامنة السحابية الاختيارية'
                 }
-                aria-label={PHARMACY_CLOUD_SYNC_ENABLED ? 'حالة المزامنة السحابية' : 'التخزين المحلي وحساب المستخدم'}
+                aria-label="التخزين المحلي والمزامنة"
               >
-                {!PHARMACY_CLOUD_SYNC_ENABLED ? (
+                {syncStats.accountMismatch ? (
+                  <>
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">حساب مختلف</span>
+                  </>
+                ) : !syncStats.syncEnabled ? (
                   <>
                     <CloudOff className="w-4 h-4 shrink-0" />
                     <span className="hidden sm:inline">محلي</span>
+                  </>
+                ) : syncStats.syncPaused ? (
+                  <>
+                    <CloudOff className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">متوقفة</span>
                   </>
                 ) : (
                   <>

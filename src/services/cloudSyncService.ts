@@ -1,6 +1,8 @@
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -8,17 +10,23 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import type {
@@ -92,6 +100,8 @@ import {
 } from '../utils/storageScope';
 import { setCountryMarketUserScope } from '../utils/countryMarketSettings';
 import {
+  clearPendingRichImageDeletion,
+  getPendingRichImageDeletions,
   getRichImageOriginal,
   isValidRichImageOrigId,
   listAllRichImageOriginals,
@@ -115,11 +125,23 @@ import {
   OperationType,
   reloadAndRefreshAuthUser,
   resendVerificationEmailForCurrentUser,
+  shouldPreferRedirectAuth,
   TARGET_SYNC_EMAIL,
   testFirestoreConnection,
   VALID_UID_REGEX,
 } from '../firebase/firebaseApp';
-import { PHARMACY_CLOUD_SYNC_ENABLED } from './syncPolicy';
+import {
+  activateSyncPolicyForUid,
+  disconnectSyncDevice,
+  getSyncPolicy,
+  isPharmacySyncActiveForUid,
+  isPharmacySyncEnabled,
+  pauseSyncPolicy,
+  PHARMACY_CLOUD_SYNC_ENABLED,
+  resumeSyncPolicyForUid,
+  subscribeSyncPolicy,
+} from './syncPolicy';
+import type { SyncOnboardingChoice } from '../types/pharmacology';
 
 export { PHARMACY_CLOUD_SYNC_ENABLED };
 
@@ -541,6 +563,8 @@ function isQuotaExceededError(err: unknown): boolean {
 
 let currentUser: User | null = auth.currentUser;
 let initialized = false;
+let redirectResultChecked = false;
+let syncEpoch = 0;
 let syncingInFlight: Promise<void> | null = null;
 let queuedDebouncedTimer: number | null = null;
 let dataNotifyTimer: number | null = null;
@@ -551,6 +575,32 @@ let listenersAttachedForUid: string | null = null;
 let unsubListeners: Unsubscribe[] = [];
 let quotaBackoffUntil = readPersistedQuotaBackoff();
 let lastFullCycleAt = 0;
+let authErrorState: { message: string | null; code: string | null } = {
+  message: null,
+  code: null,
+};
+let richImageSyncErrorState: string | null = null;
+let redirectInProgressState = false;
+
+function bumpSyncEpoch(): number {
+  syncEpoch += 1;
+  return syncEpoch;
+}
+
+function isSyncRunStillValid(epoch: number, uid: string): boolean {
+  return (
+    epoch === syncEpoch &&
+    Boolean(auth.currentUser && auth.currentUser.uid === uid) &&
+    isPharmacySyncActiveForUid(uid)
+  );
+}
+
+function cancelPendingSyncTimers(): void {
+  if (queuedDebouncedTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(queuedDebouncedTimer);
+    queuedDebouncedTimer = null;
+  }
+}
 
 function isInQuotaBackoff(): boolean {
   if (quotaBackoffUntil > Date.now()) return true;
@@ -665,18 +715,27 @@ async function refreshCountersAndState(overrideState?: SyncVisualState): Promise
     ),
   ]);
 
+  const policy = getSyncPolicy();
   const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const userUid = currentUser?.uid || null;
   const authed = Boolean(currentUser && currentUser.emailVerified);
-  // When cloud sync is disabled, leave any pre-existing syncQueue rows untouched in IndexedDB
-  // (zero deletion) while presenting 0 active pending uploads.
-  const pendingCount = PHARMACY_CLOUD_SYNC_ENABLED ? queue.length : 0;
+  const accountMismatch = Boolean(
+    policy.enabled && policy.linkedUid && userUid && policy.linkedUid !== userUid
+  );
+  const activeForCurrentUser = Boolean(userUid && isPharmacySyncActiveForUid(userUid));
+  const needsOnboarding = Boolean(
+    currentUser && (!policy.onboardingCompleted || !policy.linkedUid || policy.linkedUid !== userUid)
+  );
+  // Leave any pre-existing syncQueue rows untouched in IndexedDB (zero deletion)
+  // while showing 0 active pending uploads when sync is off or paused.
+  const pendingCount = activeForCurrentUser ? queue.length : 0;
   const conflictsCount = conflicts.length;
 
   let computedState: SyncVisualState = overrideState || 'pending';
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
-    computedState = 'pending';
+  if (!activeForCurrentUser) {
+    computedState = overrideState === 'syncing' ? 'syncing' : 'pending';
   } else if (!overrideState) {
-    if (stats.lastError && Boolean(currentUser) && online) {
+    if ((stats.lastError || richImageSyncErrorState) && Boolean(currentUser) && online) {
       computedState = 'error';
     } else if (!authed || !online || pendingCount > 0 || conflictsCount > 0) {
       computedState = 'pending';
@@ -693,7 +752,7 @@ async function refreshCountersAndState(overrideState?: SyncVisualState): Promise
     isOnline: online,
     isAuthenticated: Boolean(currentUser),
     userEmail: currentUser?.email || null,
-    userUid: currentUser?.uid || null,
+    userUid,
     emailVerified: Boolean(currentUser?.emailVerified),
     matchesApprovedEmail: computeMatchesApprovedEmail(currentUser?.email),
     lastSyncAt: persistedLastSync || stats.lastSyncAt,
@@ -702,6 +761,19 @@ async function refreshCountersAndState(overrideState?: SyncVisualState): Promise
     syncedImagesCount: persistedStats?.syncedImagesCount ?? stats.syncedImagesCount,
     pendingCount,
     conflictsCount,
+    syncEnabled: policy.enabled,
+    syncPaused: policy.paused,
+    onboardingCompleted: policy.onboardingCompleted,
+    linkedUid: policy.linkedUid,
+    linkedEmail: policy.linkedEmail,
+    deviceId: policy.deviceId,
+    deviceLabel: policy.deviceLabel,
+    accountMismatch,
+    needsOnboarding,
+    authError: authErrorState.message,
+    authErrorCode: authErrorState.code,
+    richImageSyncError: richImageSyncErrorState,
+    redirectInProgress: redirectInProgressState,
   };
   emitStats();
 }
@@ -1660,7 +1732,7 @@ async function uploadCategoryDescriptionChunks(
   fullDescription: string,
   now: string
 ): Promise<number> {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) return 0;
+  if (!isPharmacySyncActiveForUid(uid)) return 0;
   const chunks = splitTextIntoSyncChunks(fullDescription);
   for (let i = 0; i < chunks.length; i++) {
     const chunkId = `${categoryId}_desc__chunk_${i}`;
@@ -1708,7 +1780,7 @@ async function downloadCategoryDescriptionChunks(
   categoryId: string,
   chunkCount: number
 ): Promise<string | null> {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) return null;
+  if (!isPharmacySyncActiveForUid(uid)) return null;
   if (!Number.isFinite(chunkCount) || chunkCount <= 0) return null;
   const parts: string[] = [];
   for (let i = 0; i < chunkCount; i++) {
@@ -2910,7 +2982,7 @@ function detachRealtimeListeners(): void {
 }
 
 function attachRealtimeListeners(user: User): void {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+  if (!isPharmacySyncActiveForUid(user.uid)) {
     detachRealtimeListeners();
     return;
   }
@@ -3048,17 +3120,18 @@ export async function runPreSyncChecks(options?: {
   testReadWriteDelete?: boolean;
 }): Promise<SyncPrecheckReport> {
   const checkedAt = new Date().toISOString();
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+  const activeUid = auth.currentUser?.uid || null;
+  if (!isPharmacySyncActiveForUid(activeUid) && !options?.testReadWriteDelete) {
     const report: SyncPrecheckReport = {
       checkedAt,
       canSync: false,
       items: [
         {
           id: 'auth',
-          label: 'المزامنة السحابية متوقفة',
+          label: 'المزامنة السحابية غير مفعلة لهذا الجهاز',
           status: 'warn',
           detail:
-            'يعمل التطبيق حالياً في وضع قاعدة البيانات المحلية المستقلة لكل جهاز. لن يتم رفع أو تنزيل أي بيانات صيدلية تلقائياً.',
+            'يعمل التطبيق حالياً في وضع قاعدة البيانات المحلية المستقلة لكل جهاز. لن يتم رفع أو تنزيل أي بيانات صيدلية إلا بعد تفعيل المزامنة يدوياً.',
         },
       ],
     };
@@ -3300,19 +3373,17 @@ export async function runFullSyncCycle(options?: {
   forcePull?: boolean;
   bypassQuotaBackoff?: boolean;
 }): Promise<void> {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+  const user = auth.currentUser;
+  if (!user || !isPharmacySyncActiveForUid(user.uid)) {
     detachRealtimeListeners();
-    if (queuedDebouncedTimer !== null && typeof window !== 'undefined') {
-      window.clearTimeout(queuedDebouncedTimer);
-      queuedDebouncedTimer = null;
-    }
+    cancelPendingSyncTimers();
     await refreshCountersAndState('pending');
     return;
   }
   if (syncingInFlight) return syncingInFlight;
 
   if (!options?.bypassQuotaBackoff && isInQuotaBackoff()) {
-    applyQuotaPausedStats(auth.currentUser?.uid || null);
+    applyQuotaPausedStats(user.uid);
     await refreshCountersAndState('error');
     return;
   }
@@ -3320,12 +3391,12 @@ export async function runFullSyncCycle(options?: {
     clearQuotaBackoff();
   }
 
+  const myEpoch = syncEpoch;
+  const myUid = user.uid;
+
   syncingInFlight = (async () => {
     const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
-    const user = auth.currentUser;
-
-    if (!user) {
-      clearLastError();
+    if (!isSyncRunStillValid(myEpoch, myUid)) {
       await refreshCountersAndState('pending');
       return;
     }
@@ -3336,13 +3407,19 @@ export async function runFullSyncCycle(options?: {
     }
 
     stats.state = 'syncing';
+    richImageSyncErrorState = null;
     clearLastError();
     emitStats();
 
     try {
-      // Run comprehensive Pre-Sync Checks once per session (or if not yet passed) to avoid extra probe reads on every save
-      if (precheckPassedForUid !== user.uid) {
+      // Run comprehensive Pre-Sync Checks once per session (or if not yet passed)
+      if (precheckPassedForUid !== myUid) {
         const precheck = await runPreSyncChecks({ testReadWriteDelete: false });
+        if (!isSyncRunStillValid(myEpoch, myUid)) {
+          detachRealtimeListeners();
+          await refreshCountersAndState('pending');
+          return;
+        }
         if (!precheck.canSync) {
           detachRealtimeListeners();
           const failing = precheck.items.find((i) => i.status === 'fail');
@@ -3350,7 +3427,7 @@ export async function runFullSyncCycle(options?: {
             failing?.detail || 'فشل فحص الصلاحيات المسبق للمزامنة السحابية.';
           if (failing?.id === 'email_verified') {
             stats.lastErrorCode = 'email-not-verified';
-            stats.lastErrorPath = `users/${user.uid}`;
+            stats.lastErrorPath = `users/${myUid}`;
             stats.lastErrorOperation = 'auth.checkEmailVerified';
           } else if (failing?.id === 'uid') {
             stats.lastErrorCode = 'invalid-uid';
@@ -3362,7 +3439,7 @@ export async function runFullSyncCycle(options?: {
             stats.lastError.includes('الحد اليومي')
           ) {
             stats.lastErrorCode = 'resource-exhausted';
-            stats.lastErrorPath = `users/${user.uid}`;
+            stats.lastErrorPath = `users/${myUid}`;
             stats.lastErrorOperation = OperationType.GET;
             enterQuotaBackoff({ code: 'resource-exhausted', message: 'Free daily' });
           } else {
@@ -3371,10 +3448,15 @@ export async function runFullSyncCycle(options?: {
           await refreshCountersAndState('error');
           return;
         }
-        precheckPassedForUid = user.uid;
+        precheckPassedForUid = myUid;
       }
 
-      const activeUser = auth.currentUser!;
+      const activeUser = auth.currentUser;
+      if (!activeUser || !isSyncRunStillValid(myEpoch, myUid)) {
+        detachRealtimeListeners();
+        await refreshCountersAndState('pending');
+        return;
+      }
       if (!activeUser.emailVerified || !VALID_UID_REGEX.test(activeUser.uid)) {
         precheckPassedForUid = null;
         await refreshCountersAndState('error');
@@ -3383,6 +3465,11 @@ export async function runFullSyncCycle(options?: {
 
       // Hard ownership verification before ANY upload/pull operation
       const ownership = await verifyActiveDbOwnership(activeUser.uid);
+      if (!isSyncRunStillValid(myEpoch, myUid)) {
+        detachRealtimeListeners();
+        await refreshCountersAndState('pending');
+        return;
+      }
       if (!ownership.ok) {
         detachRealtimeListeners();
         stats.lastError =
@@ -3397,16 +3484,18 @@ export async function runFullSyncCycle(options?: {
         await setDbOwnerUid(activeUser.uid);
       }
 
+      if (!isSyncRunStillValid(myEpoch, myUid)) {
+        detachRealtimeListeners();
+        await refreshCountersAndState('pending');
+        return;
+      }
+
       // Attach filtered listeners ONLY after workspace + permissions pass!
-      // Note: onSnapshot immediately delivers initial snapshot docs for all 15 collections without needing duplicate getDocs reads.
       const hadListeners = listenersAttachedForUid === activeUser.uid;
       attachRealtimeListeners(activeUser);
       if (!hadListeners && initialPullCompletedForUid !== activeUser.uid) {
         initialPullCompletedForUid = activeUser.uid;
       }
-
-      // Seed existing local entities ONLY once per UID (persisted in syncMeta) — never re-queue entire DB on every cycle
-      await markAllExistingForSync({ onlyIfNotSeededForUid: activeUser.uid });
 
       // 1. Upload pending local queue in strict dependency order (never drop failed items!)
       const queue = await getSyncQueueItems();
@@ -3422,8 +3511,18 @@ export async function runFullSyncCycle(options?: {
       let hadQueueFailure = false;
 
       for (const item of sortedQueue) {
+        if (!isSyncRunStillValid(myEpoch, myUid)) {
+          detachRealtimeListeners();
+          await refreshCountersAndState('pending');
+          return;
+        }
         try {
           const result = await processSingleQueueItem(activeUser, item, false);
+          if (!isSyncRunStillValid(myEpoch, myUid)) {
+            detachRealtimeListeners();
+            await refreshCountersAndState('pending');
+            return;
+          }
           if (result === 'uploaded' || result === 'skipped' || result === 'conflict') {
             await removeSyncQueueItem(item.id);
           }
@@ -3455,7 +3554,7 @@ export async function runFullSyncCycle(options?: {
         });
       }
 
-      // 2. Explicit forcePull (e.g. user clicked "مزامنة الآن" or signed in): bounded getDocs pull across subcollections
+      // 2. Explicit forcePull: bounded getDocs pull across subcollections
       const shouldRunCollectionPull = Boolean(options?.forcePull) && !isInQuotaBackoff();
 
       if (shouldRunCollectionPull) {
@@ -3470,6 +3569,11 @@ export async function runFullSyncCycle(options?: {
         let appliedRemoteChanges = false;
 
         for (const entityType of SYNCED_SUBCOLLECTIONS) {
+          if (!isSyncRunStillValid(myEpoch, myUid)) {
+            detachRealtimeListeners();
+            await refreshCountersAndState('pending');
+            return;
+          }
           const colPath = `users/${activeUser.uid}/${entityType}`;
           const colQuery = query(
             collection(db, 'users', activeUser.uid, entityType),
@@ -3492,6 +3596,11 @@ export async function runFullSyncCycle(options?: {
             throw err;
           }
           for (const docSnap of colSnap.docs) {
+            if (!isSyncRunStillValid(myEpoch, myUid)) {
+              detachRealtimeListeners();
+              await refreshCountersAndState('pending');
+              return;
+            }
             const res = await applyIncomingRemoteDoc(
               activeUser,
               entityType,
@@ -3525,18 +3634,39 @@ export async function runFullSyncCycle(options?: {
         initialPullCompletedForUid = activeUser.uid;
       }
 
-      // 3. Sync full-resolution richImageVault originals strictly within users/{uid}/richImages (no extra compression)
-      if (!isInQuotaBackoff()) {
+      // 3. Paginated sync of full-resolution richImageVault originals with visible error reporting
+      if (!isInQuotaBackoff() && isSyncRunStillValid(myEpoch, myUid)) {
         try {
-          const richSyncRes = await syncRichImageVaultForUser(activeUser);
+          const richSyncRes = await syncRichImageVaultForUser(activeUser, myEpoch);
           if (richSyncRes.uploaded > 0 || richSyncRes.downloaded > 0) {
             await bumpPersistedCounter({
               syncedImagesCount: richSyncRes.uploaded + richSyncRes.downloaded,
             });
           }
-        } catch {
-          // Non-fatal if richImages Firestore rules are pending remote deployment or offline
+          if (richSyncRes.errors > 0) {
+            richImageSyncErrorState = `تعذرت مزامنة ${richSyncRes.errors} صورة أصلية عالية الدقة. تأكد من الاتصال وحجم الصورة (الحد الأقصى 10 ميجابايت) ثم أعد المحاولة.`;
+            hadQueueFailure = true;
+          } else {
+            richImageSyncErrorState = null;
+          }
+        } catch (richErr) {
+          hadQueueFailure = true;
+          const details = extractSyncErrorDetails(richErr, {
+            operationType: OperationType.WRITE,
+            path: `users/${activeUser.uid}/richImages`,
+          });
+          richImageSyncErrorState = `فشلت مزامنة الصور الأصلية: ${details.arabicMessage}`;
+          setLastErrorFromUnknown(richErr, {
+            operationType: OperationType.WRITE,
+            path: `users/${activeUser.uid}/richImages`,
+          });
         }
+      }
+
+      if (!isSyncRunStillValid(myEpoch, myUid)) {
+        detachRealtimeListeners();
+        await refreshCountersAndState('pending');
+        return;
       }
 
       lastFullCycleAt = Date.now();
@@ -3561,7 +3691,7 @@ export async function runFullSyncCycle(options?: {
 }
 
 function scheduleDebouncedSync(delayMs = 2000): void {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) return;
+  if (!isPharmacySyncEnabled()) return;
   if (typeof window === 'undefined') return;
   if (isInQuotaBackoff()) return;
   if (queuedDebouncedTimer !== null) {
@@ -3569,7 +3699,9 @@ function scheduleDebouncedSync(delayMs = 2000): void {
   }
   queuedDebouncedTimer = window.setTimeout(() => {
     queuedDebouncedTimer = null;
-    void runFullSyncCycle();
+    if (isPharmacySyncEnabled()) {
+      void runFullSyncCycle();
+    }
   }, delayMs);
 }
 
@@ -3580,46 +3712,54 @@ export function initCloudSync(): void {
   const initiallyOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
   stats.isOnline = initiallyOnline;
 
-  if (PHARMACY_CLOUD_SYNC_ENABLED && initiallyOnline && !isInQuotaBackoff()) {
+  if (isPharmacySyncEnabled() && initiallyOnline && !isInQuotaBackoff()) {
     void testFirestoreConnection();
   }
   void refreshCountersAndState(initiallyOnline ? undefined : 'pending');
 
-  if (PHARMACY_CLOUD_SYNC_ENABLED) {
-    subscribeLocalMutations(() => {
-      void refreshCountersAndState().then(() => {
-        if (typeof navigator === 'undefined' || navigator.onLine) {
-          scheduleDebouncedSync(2000);
-        }
-      });
+  // React to policy changes immediately (pause/resume/disconnect/enable)
+  subscribeSyncPolicy(() => {
+    if (!isPharmacySyncEnabled()) {
+      bumpSyncEpoch();
+      cancelPendingSyncTimers();
+      detachRealtimeListeners();
+    }
+    void refreshCountersAndState();
+  });
+
+  // Always subscribe to local mutations; only schedule cloud sync if actively enabled for current UID
+  subscribeLocalMutations(() => {
+    if (!isPharmacySyncActiveForUid(currentUser?.uid)) return;
+    void refreshCountersAndState().then(() => {
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        scheduleDebouncedSync(2000);
+      }
     });
-  }
+  });
 
   if (typeof window !== 'undefined') {
     window.addEventListener('online', () => {
       stats.isOnline = true;
       void refreshCountersAndState().then(() => {
-        if (PHARMACY_CLOUD_SYNC_ENABLED && !isInQuotaBackoff()) {
+        if (isPharmacySyncActiveForUid(currentUser?.uid) && !isInQuotaBackoff()) {
           void runFullSyncCycle();
         }
       });
     });
     window.addEventListener('offline', () => {
       stats.isOnline = false;
-      if (queuedDebouncedTimer !== null) {
-        window.clearTimeout(queuedDebouncedTimer);
-        queuedDebouncedTimer = null;
-      }
+      cancelPendingSyncTimers();
       clearLastError();
       void refreshCountersAndState('pending');
     });
   }
 
-  if (PHARMACY_CLOUD_SYNC_ENABLED && typeof document !== 'undefined') {
+  if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (isInQuotaBackoff()) return;
+      if (!isPharmacySyncActiveForUid(currentUser?.uid)) return;
       void getSyncQueueItems().then((pending) => {
         const stale = Date.now() - lastFullCycleAt >= VISIBILITY_PULL_COOLDOWN_MS;
         if (pending.length > 0 || (stale && listenersAttachedForUid !== currentUser?.uid)) {
@@ -3629,16 +3769,42 @@ export function initCloudSync(): void {
     });
   }
 
+  // Handle Google Auth redirect return cleanly on mobile / PWA / WebView (NEVER auto-enables sync!)
+  if (!redirectResultChecked && typeof window !== 'undefined') {
+    redirectResultChecked = true;
+    void getRedirectResult(auth)
+      .then((res) => {
+        redirectInProgressState = false;
+        if (res?.user) {
+          authErrorState = { message: null, code: null };
+          currentUser = res.user;
+          setActiveStorageScope(res.user.uid);
+          setCountryMarketUserScope(res.user.uid);
+        }
+        void refreshCountersAndState('pending');
+      })
+      .catch((err) => {
+        redirectInProgressState = false;
+        const details = extractSyncErrorDetails(err, {
+          operationType: 'auth.getRedirectResult',
+        });
+        authErrorState = { message: details.arabicMessage, code: details.code };
+        void refreshCountersAndState('pending');
+      });
+  }
+
   onAuthStateChanged(auth, (user) => {
-    if (queuedDebouncedTimer !== null) {
-      window.clearTimeout(queuedDebouncedTimer);
-      queuedDebouncedTimer = null;
-    }
+    bumpSyncEpoch();
+    cancelPendingSyncTimers();
     detachRealtimeListeners();
     currentUser = user;
     workspaceEnsuredForUid = null;
     precheckPassedForUid = null;
     initialPullCompletedForUid = null;
+
+    if (user) {
+      authErrorState = { message: null, code: null };
+    }
 
     // Strictly isolate local IndexedDB, richImageVault, drafts, and localStorage BEFORE any operation
     const nextScope = user ? user.uid : 'guest';
@@ -3653,105 +3819,169 @@ export function initCloudSync(): void {
     stats.precheck = null;
     clearLastError();
 
-    if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+    // CRITICAL: Signing into Google NEVER enables sync!
+    // Sync runs ONLY if user previously opted in & completed onboarding for THIS exact UID.
+    if (!user || !isPharmacySyncActiveForUid(user.uid)) {
       void refreshCountersAndState('pending');
       return;
     }
 
-    if (user) {
-      if (isInQuotaBackoff()) {
-        applyQuotaPausedStats(user.uid);
-        void refreshCountersAndState('error');
-      } else if (typeof navigator === 'undefined' || navigator.onLine) {
-        // runFullSyncCycle enforces verifyActiveDbOwnership BEFORE seeding or uploading anything
-        void runFullSyncCycle({ forcePull: true });
-      } else {
-        void refreshCountersAndState('pending');
-      }
+    if (isInQuotaBackoff()) {
+      applyQuotaPausedStats(user.uid);
+      void refreshCountersAndState('error');
+    } else if (typeof navigator === 'undefined' || navigator.onLine) {
+      void runFullSyncCycle({ forcePull: true });
     } else {
       void refreshCountersAndState('pending');
     }
   });
 }
 
-async function syncRichImageVaultForUser(user: User): Promise<{
+async function syncRichImageVaultForUser(
+  user: User,
+  epoch: number
+): Promise<{
   uploaded: number;
   downloaded: number;
+  deleted: number;
+  errors: number;
 }> {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
-    return { uploaded: 0, downloaded: 0 };
-  }
   const uid = user.uid;
+  if (!isSyncRunStillValid(epoch, uid)) {
+    return { uploaded: 0, downloaded: 0, deleted: 0, errors: 0 };
+  }
   const ownership = await verifyActiveDbOwnership(uid);
-  if (!ownership.ok) return { uploaded: 0, downloaded: 0 };
+  if (!ownership.ok) return { uploaded: 0, downloaded: 0, deleted: 0, errors: 0 };
 
   const localOriginals = await listAllRichImageOriginals(uid);
   const localById = new Map(localOriginals.map((r) => [r.id, r]));
   let uploaded = 0;
   let downloaded = 0;
+  let deleted = 0;
+  let errors = 0;
 
+  // Paginated fetch across ALL remote richImages (no silent 200-item truncation!)
   const remoteCol = collection(db, 'users', uid, 'richImages');
-  const remoteSnap = await getDocs(query(remoteCol, where('ownerId', '==', uid), limit(200)));
   const remoteById = new Map<string, Record<string, unknown>>();
   const remoteShas = new Set<string>();
+  const PAGE_SIZE = 200;
+  const MAX_PAGES = 20; // up to 4,000 originals safely
+  let cursorDoc: QueryDocumentSnapshot | null = null;
 
-  for (const d of remoteSnap.docs) {
-    const data = d.data() as Record<string, unknown>;
-    remoteById.set(d.id, data);
-    if (data.deleted !== true && typeof data.sha256 === 'string' && data.sha256) {
-      remoteShas.add(data.sha256);
+  for (let page = 0; page < MAX_PAGES; page++) {
+    if (!isSyncRunStillValid(epoch, uid)) {
+      return { uploaded, downloaded, deleted, errors };
+    }
+    const q: Query = cursorDoc
+      ? query(
+          remoteCol,
+          where('ownerId', '==', uid),
+          orderBy(documentId()),
+          startAfter(cursorDoc),
+          limit(PAGE_SIZE)
+        )
+      : query(
+          remoteCol,
+          where('ownerId', '==', uid),
+          orderBy(documentId()),
+          limit(PAGE_SIZE)
+        );
+    const snap: QuerySnapshot = await getDocs(q);
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      remoteById.set(d.id, data);
+      if (data.deleted !== true && typeof data.sha256 === 'string' && data.sha256) {
+        remoteShas.add(data.sha256);
+      }
+    }
+    if (snap.docs.length < PAGE_SIZE) break;
+    cursorDoc = snap.docs[snap.docs.length - 1];
+  }
+
+  // Propagate explicit single-item soft-deletions recorded locally (never bulk delete!)
+  const pendingDeletedIds = getPendingRichImageDeletions(uid);
+  for (const deletedId of pendingDeletedIds) {
+    if (!isSyncRunStillValid(epoch, uid)) {
+      return { uploaded, downloaded, deleted, errors };
+    }
+    const existingRemote = remoteById.get(deletedId);
+    if (!existingRemote || existingRemote.deleted === true) {
+      clearPendingRichImageDeletion(deletedId, uid);
+      continue;
+    }
+    try {
+      await updateDoc(doc(db, 'users', uid, 'richImages', deletedId), {
+        deleted: true,
+        updatedAt: new Date().toISOString(),
+        serverUpdatedAt: serverTimestamp(),
+      });
+      existingRemote.deleted = true;
+      clearPendingRichImageDeletion(deletedId, uid);
+      deleted++;
+    } catch {
+      errors++;
     }
   }
 
   // Upload local originals missing remotely (deduplicated by ID & SHA-256, zero extra compression)
   for (const rec of localOriginals) {
+    if (!isSyncRunStillValid(epoch, uid)) {
+      return { uploaded, downloaded, deleted, errors };
+    }
     if (!isValidRichImageOrigId(rec.id) || !rec.blob || rec.blob.size === 0) continue;
     const existingRemote = remoteById.get(rec.id);
     if (existingRemote && existingRemote.deleted !== true) continue;
 
-    const buf = await rec.blob.arrayBuffer();
-    const sha256 = await computeSha256Hex(buf);
-    if (remoteShas.has(sha256) && existingRemote) continue;
+    try {
+      const buf = await rec.blob.arrayBuffer();
+      const sha256 = await computeSha256Hex(buf);
+      if (remoteShas.has(sha256) && existingRemote) continue;
 
-    const now = new Date().toISOString();
-    const mediaMeta = await uploadMediaChunks(uid, rec.id, 'rich_image', rec.blob, now, {
-      buf,
-      sha256,
-    });
-    const ref = doc(db, 'users', uid, 'richImages', rec.id);
-    const payload = {
-      id: rec.id,
-      ownerId: uid,
-      mimeType: rec.mimeType,
-      width: Number(rec.width) || 0,
-      height: Number(rec.height) || 0,
-      sizeBytes: rec.blob.size,
-      fileName: rec.fileName ? clampStr(rec.fileName, 300) : null,
-      sha256: mediaMeta.sha256,
-      chunkCount: mediaMeta.chunkCount,
-      deleted: false,
-      createdAt: new Date(rec.createdAt || Date.now()).toISOString(),
-      updatedAt: now,
-    };
-    if (!existingRemote) {
-      await setDoc(ref, {
-        ...payload,
-        serverCreatedAt: serverTimestamp(),
-        serverUpdatedAt: serverTimestamp(),
+      const now = new Date().toISOString();
+      const mediaMeta = await uploadMediaChunks(uid, rec.id, 'rich_image', rec.blob, now, {
+        buf,
+        sha256,
       });
-    } else {
-      const { id: _i, ownerId: _o, createdAt: _c, ...updateFields } = payload;
-      await updateDoc(ref, {
-        ...updateFields,
-        serverUpdatedAt: serverTimestamp(),
-      });
+      const ref = doc(db, 'users', uid, 'richImages', rec.id);
+      const payload = {
+        id: rec.id,
+        ownerId: uid,
+        mimeType: rec.mimeType,
+        width: Number(rec.width) || 0,
+        height: Number(rec.height) || 0,
+        sizeBytes: rec.blob.size,
+        fileName: rec.fileName ? clampStr(rec.fileName, 300) : null,
+        sha256: mediaMeta.sha256,
+        chunkCount: mediaMeta.chunkCount,
+        deleted: false,
+        createdAt: new Date(rec.createdAt || Date.now()).toISOString(),
+        updatedAt: now,
+      };
+      if (!existingRemote) {
+        await setDoc(ref, {
+          ...payload,
+          serverCreatedAt: serverTimestamp(),
+          serverUpdatedAt: serverTimestamp(),
+        });
+      } else {
+        const { id: _i, ownerId: _o, createdAt: _c, ...updateFields } = payload;
+        await updateDoc(ref, {
+          ...updateFields,
+          serverUpdatedAt: serverTimestamp(),
+        });
+      }
+      remoteShas.add(sha256);
+      uploaded++;
+    } catch {
+      errors++;
     }
-    remoteShas.add(sha256);
-    uploaded++;
   }
 
   // Download remote originals missing locally into THIS user's scoped vault only
   for (const [id, data] of remoteById.entries()) {
+    if (!isSyncRunStillValid(epoch, uid)) {
+      return { uploaded, downloaded, deleted, errors };
+    }
     if (data.deleted === true || !isValidRichImageOrigId(id)) continue;
     if (localById.has(id)) continue;
     const existingLocalCheck = await getRichImageOriginal(id, uid);
@@ -3764,25 +3994,29 @@ async function syncRichImageVaultForUser(user: User): Promise<{
       mimeRaw === 'image/jpeg' || mimeRaw === 'image/webp' ? mimeRaw : 'image/png';
     if (chunkCount <= 0) continue;
 
-    const blob = await downloadMediaBlob(uid, id, chunkCount, sha256, mime);
-    const saved = await saveRichImageOriginal(
-      {
-        id,
-        blob,
-        mimeType: mime,
-        width: Number(data.width) || 0,
-        height: Number(data.height) || 0,
-        sizeBytes: blob.size,
-        fileName: typeof data.fileName === 'string' ? data.fileName : undefined,
-        ownerUid: uid,
-        createdAt: Date.parse(String(data.createdAt || '')) || Date.now(),
-      },
-      uid
-    );
-    if (saved) downloaded++;
+    try {
+      const blob = await downloadMediaBlob(uid, id, chunkCount, sha256, mime);
+      const saved = await saveRichImageOriginal(
+        {
+          id,
+          blob,
+          mimeType: mime,
+          width: Number(data.width) || 0,
+          height: Number(data.height) || 0,
+          sizeBytes: blob.size,
+          fileName: typeof data.fileName === 'string' ? data.fileName : undefined,
+          ownerUid: uid,
+          createdAt: Date.parse(String(data.createdAt || '')) || Date.now(),
+        },
+        uid
+      );
+      if (saved) downloaded++;
+    } catch {
+      errors++;
+    }
   }
 
-  return { uploaded, downloaded };
+  return { uploaded, downloaded, deleted, errors };
 }
 
 export function subscribeSyncScopeChanged(
@@ -3791,41 +4025,68 @@ export function subscribeSyncScopeChanged(
   return subscribeStorageScopeChange(listener);
 }
 
-export async function signInWithGoogleForSync(): Promise<void> {
-  try {
-    if (queuedDebouncedTimer !== null) {
-      window.clearTimeout(queuedDebouncedTimer);
-      queuedDebouncedTimer = null;
+/**
+ * Signs in with Google using `signInWithPopup` on desktop browsers and safe
+ * `signInWithRedirect` fallback on mobile/PWA/WebView or popup-blocked errors.
+ * CRITICAL: Signing in NEVER enables automatic pharmacy cloud sync by itself.
+ */
+export async function signInWithGoogleForSync(options?: {
+  preferRedirect?: boolean;
+}): Promise<{ ok: boolean; redirected?: boolean; error?: string; code?: string | null }> {
+  cancelPendingSyncTimers();
+  detachRealtimeListeners();
+  authErrorState = { message: null, code: null };
+  clearLastError();
+  clearQuotaBackoff();
+
+  const useRedirect = Boolean(options?.preferRedirect || shouldPreferRedirectAuth());
+  if (useRedirect) {
+    try {
+      redirectInProgressState = true;
+      await refreshCountersAndState('pending');
+      await signInWithRedirect(auth, googleProvider);
+      return { ok: true, redirected: true };
+    } catch (err) {
+      redirectInProgressState = false;
+      const details = extractSyncErrorDetails(err, { operationType: 'auth.signInWithRedirect' });
+      authErrorState = { message: details.arabicMessage, code: details.code };
+      setLastErrorFromUnknown(err, { operationType: 'auth.signInWithRedirect' });
+      await refreshCountersAndState('pending');
+      return { ok: false, error: details.arabicMessage, code: details.code };
     }
-    detachRealtimeListeners();
-    stats.state = 'syncing';
-    clearLastError();
-    clearQuotaBackoff();
-    emitStats();
+  }
+
+  try {
+    await refreshCountersAndState('pending');
     const cred = await signInWithPopup(auth, googleProvider);
+    authErrorState = { message: null, code: null };
     currentUser = cred.user;
     setActiveStorageScope(cred.user.uid);
     setCountryMarketUserScope(cred.user.uid);
-    if (PHARMACY_CLOUD_SYNC_ENABLED) {
+    if (isPharmacySyncActiveForUid(cred.user.uid)) {
       await runFullSyncCycle({ forcePull: true, bypassQuotaBackoff: true });
     } else {
       await refreshCountersAndState('pending');
     }
+    return { ok: true };
   } catch (err) {
+    const details = extractSyncErrorDetails(err, { operationType: 'auth.signInWithPopup' });
+    authErrorState = { message: details.arabicMessage, code: details.code };
     setLastErrorFromUnknown(err, { operationType: 'auth.signInWithPopup' });
-    await refreshCountersAndState(PHARMACY_CLOUD_SYNC_ENABLED ? 'error' : 'pending');
+    await refreshCountersAndState('pending');
+    return { ok: false, error: details.arabicMessage, code: details.code };
   }
 }
 
 export async function signOutCloudSync(): Promise<void> {
-  if (queuedDebouncedTimer !== null) {
-    window.clearTimeout(queuedDebouncedTimer);
-    queuedDebouncedTimer = null;
-  }
+  bumpSyncEpoch();
+  cancelPendingSyncTimers();
   detachRealtimeListeners();
   workspaceEnsuredForUid = null;
   precheckPassedForUid = null;
   initialPullCompletedForUid = null;
+  authErrorState = { message: null, code: null };
+  richImageSyncErrorState = null;
   clearQuotaBackoff();
   await signOut(auth);
   currentUser = null;
@@ -3834,6 +4095,121 @@ export async function signOutCloudSync(): Promise<void> {
   stats.precheck = null;
   clearLastError();
   await refreshCountersAndState('pending');
+}
+
+export async function pauseCloudSync(): Promise<void> {
+  bumpSyncEpoch();
+  cancelPendingSyncTimers();
+  detachRealtimeListeners();
+  pauseSyncPolicy();
+  await refreshCountersAndState('pending');
+}
+
+export async function resumeCloudSync(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('يرجى تسجيل الدخول بحساب Google أولاً لاستئناف المزامنة.');
+  }
+  resumeSyncPolicyForUid(user.uid);
+  await runFullSyncCycle({ forcePull: true, bypassQuotaBackoff: true });
+}
+
+export async function disconnectCloudSyncDevice(): Promise<void> {
+  bumpSyncEpoch();
+  cancelPendingSyncTimers();
+  detachRealtimeListeners();
+  workspaceEnsuredForUid = null;
+  precheckPassedForUid = null;
+  initialPullCompletedForUid = null;
+  richImageSyncErrorState = null;
+  disconnectSyncDevice();
+  clearLastError();
+  await refreshCountersAndState('pending');
+}
+
+/**
+ * Explicit 4-option onboarding executed ONLY after user signs in and explicitly
+ * confirms how to handle local vs cloud data. Creates a safety JSON backup snapshot
+ * before upload_local / download_cloud / merge_both.
+ */
+export async function completeSyncOnboarding(
+  choice: SyncOnboardingChoice,
+  options?: { replaceLocalOnDownload?: boolean }
+): Promise<{ ok: boolean; error?: string; backupSaved?: boolean }> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { ok: false, error: 'يرجى تسجيل الدخول بحساب Google أولاً.' };
+  }
+  if (!user.emailVerified) {
+    return {
+      ok: false,
+      error: 'يرجى توثيق بريدك الإلكتروني أولاً قبل تفعيل المزامنة السحابية.',
+    };
+  }
+  if (!VALID_UID_REGEX.test(user.uid)) {
+    return { ok: false, error: 'معرّف الحساب (UID) غير صالح.' };
+  }
+
+  const ownership = await verifyActiveDbOwnership(user.uid);
+  if (!ownership.ok) {
+    return {
+      ok: false,
+      error:
+        'تم إيقاف الربط لحماية البيانات: قاعدة البيانات المحلية النشطة مرتبطة بحساب آخر. لا يمكن دمجها أو رفعها إلى هذا الحساب تلقائياً.',
+    };
+  }
+
+  let backupSaved = false;
+  if (choice !== 'start_empty') {
+    try {
+      const { exportDatabaseBackup } = await import('../db/backup');
+      const snapshot = await exportDatabaseBackup({ uid: user.uid, email: user.email });
+      await setSyncMeta(`pre_sync_onboarding_backup_${user.uid}_${Date.now()}`, {
+        createdAt: new Date().toISOString(),
+        uid: user.uid,
+        choice,
+        counts: snapshot.counts,
+      });
+      backupSaved = true;
+    } catch {
+      // Non-blocking if local metadata quota is tight; local data remains untouched
+    }
+  }
+
+  if (!ownership.recordedOwnerUid) {
+    await setDbOwnerUid(user.uid);
+  }
+
+  activateSyncPolicyForUid(user.uid, user.email, choice);
+  precheckPassedForUid = null;
+  clearQuotaBackoff();
+  clearLastError();
+
+  if (choice === 'start_empty') {
+    await refreshCountersAndState('pending');
+    return { ok: true, backupSaved };
+  }
+
+  if (choice === 'upload_local' || choice === 'merge_both') {
+    await markAllExistingForSync({
+      forceReseed: true,
+      expectedOwnerUid: user.uid,
+      forceExplicitOnboarding: true,
+    });
+  }
+
+  if (choice === 'download_cloud' && options?.replaceLocalOnDownload) {
+    const { clearAllDatabase } = await import('../db/database');
+    await clearAllDatabase();
+    await setDbOwnerUid(user.uid);
+  }
+
+  await runFullSyncCycle({
+    forcePull: choice === 'download_cloud' || choice === 'merge_both',
+    bypassQuotaBackoff: true,
+  });
+
+  return { ok: true, backupSaved };
 }
 
 export async function runPreSyncDiagnostics(testReadWriteDelete = true): Promise<SyncPrecheckReport> {
@@ -3853,16 +4229,16 @@ export async function resendVerificationEmail(): Promise<{
   error?: string;
 }> {
   const res = await resendVerificationEmailForCurrentUser();
-  if (res.alreadyVerified) {
+  if (res.alreadyVerified && isPharmacySyncActiveForUid(auth.currentUser?.uid)) {
     await runFullSyncCycle({ bypassQuotaBackoff: true });
   }
   return res;
 }
 
 export async function verifyEmailAndRetrySync(): Promise<void> {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
-    await reloadAndRefreshAuthUser(auth.currentUser);
-    currentUser = auth.currentUser;
+  await reloadAndRefreshAuthUser(auth.currentUser);
+  currentUser = auth.currentUser;
+  if (!isPharmacySyncActiveForUid(currentUser?.uid)) {
     await refreshCountersAndState('pending');
     return;
   }
@@ -3871,12 +4247,8 @@ export async function verifyEmailAndRetrySync(): Promise<void> {
 }
 
 export async function triggerManualSync(): Promise<void> {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+  if (!auth.currentUser || !isPharmacySyncActiveForUid(auth.currentUser.uid)) {
     await refreshCountersAndState('pending');
-    return;
-  }
-  if (!auth.currentUser) {
-    await signInWithGoogleForSync();
     return;
   }
   await runFullSyncCycle({ forcePull: true, bypassQuotaBackoff: true });
@@ -3920,7 +4292,7 @@ export async function resolveSyncConflict(
     }
   }
 
-  if (PHARMACY_CLOUD_SYNC_ENABLED && user && user.emailVerified) {
+  if (user && user.emailVerified && isPharmacySyncActiveForUid(user.uid)) {
     await ensureWorkspaceDocument(user);
     await processSingleQueueItem(
       user,

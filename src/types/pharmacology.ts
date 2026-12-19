@@ -470,6 +470,12 @@ export interface SyncPrecheckReport {
   items: SyncPrecheckItem[];
 }
 
+export type SyncOnboardingChoice =
+  | 'upload_local'
+  | 'download_cloud'
+  | 'merge_both'
+  | 'start_empty';
+
 export interface SyncSummaryStats {
   state: SyncVisualState;
   isOnline: boolean;
@@ -489,6 +495,20 @@ export interface SyncSummaryStats {
   lastErrorPath: string | null;
   lastErrorOperation: string | null;
   precheck: SyncPrecheckReport | null;
+  // Dual-mode optional sync & Google Auth status fields
+  syncEnabled?: boolean;
+  syncPaused?: boolean;
+  onboardingCompleted?: boolean;
+  linkedUid?: string | null;
+  linkedEmail?: string | null;
+  deviceId?: string | null;
+  deviceLabel?: string | null;
+  accountMismatch?: boolean;
+  authError?: string | null;
+  authErrorCode?: string | null;
+  richImageSyncError?: string | null;
+  needsOnboarding?: boolean;
+  redirectInProgress?: boolean;
 }
 
 export type EmergencyCatalogStatus = 'in_database' | 'temporary_unknown';

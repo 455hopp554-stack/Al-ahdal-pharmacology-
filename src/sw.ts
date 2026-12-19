@@ -374,6 +374,7 @@ if (IS_DEV_SW) {
       request.mode === 'navigate' &&
       url.origin === sw.location.origin &&
       !url.pathname.startsWith('/api/') &&
+      !url.pathname.startsWith('/__/') &&
       !/\/[^/?]+\.[^/]+$/.test(url.pathname),
     async ({ request, url }) => {
       const shellCache = await caches.open(PROD_SHELL_CACHE);

@@ -76,7 +76,7 @@ import {
   isAuthenticatedStorageScope,
   subscribeStorageScopeChange,
 } from '../utils/storageScope';
-import { PHARMACY_CLOUD_SYNC_ENABLED } from '../services/syncPolicy';
+import { isPharmacySyncEnabled } from '../services/syncPolicy';
 
 export const DB_NAME = BASE_MAIN_DB_NAME;
 export const DB_VERSION = 11;
@@ -659,7 +659,7 @@ async function queueSyncEntries(
   notify = true
 ): Promise<void> {
   if (entries.length === 0) return;
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+  if (!isPharmacySyncEnabled()) {
     // Keep existing syncQueue/syncTombstones rows untouched (no deletion),
     // stop enqueueing new background cloud sync operations, and preserve local listeners.
     if (notify) {
@@ -5379,8 +5379,9 @@ export async function markAllExistingForSync(options?: {
   onlyIfNotSeededForUid?: string;
   forceReseed?: boolean;
   expectedOwnerUid?: string;
+  forceExplicitOnboarding?: boolean;
 }): Promise<number> {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+  if (!isPharmacySyncEnabled() && !options?.forceExplicitOnboarding) {
     return 0;
   }
   const uid = options?.onlyIfNotSeededForUid || options?.expectedOwnerUid;

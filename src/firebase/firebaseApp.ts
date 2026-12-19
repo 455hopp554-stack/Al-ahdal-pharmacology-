@@ -9,7 +9,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { PHARMACY_CLOUD_SYNC_ENABLED } from '../services/syncPolicy';
+import { isPharmacySyncEnabled } from '../services/syncPolicy';
 
 export const TARGET_SYNC_EMAIL = '455hopp554@gmail.com';
 export const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -31,8 +31,23 @@ if (typeof window !== 'undefined') {
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
   prompt: 'select_account',
-  login_hint: TARGET_SYNC_EMAIL,
 });
+
+/**
+ * Heuristic check for environments where popup OAuth frequently fails or gets blocked
+ * (standalone installed PWA, iOS/Android in-app WebViews).
+ */
+export function shouldPreferRedirectAuth(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isInAppWebView =
+    /\b(FBAN|FBAV|Instagram|Line|Twitter|WhatsApp|Snapchat|wv)\b/i.test(ua);
+  const isStandalone = Boolean(
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      (navigator as unknown as { standalone?: boolean }).standalone
+  );
+  return isInAppWebView || isStandalone;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -219,17 +234,32 @@ export function extractSyncErrorDetails(
   } else if (normalizedCode.includes('unavailable') || lowerMsg.includes('client is offline') || lowerMsg.includes('network')) {
     arabicMessage = `تعذر الوصول إلى الخادم السحابي حالياً ${codeBadge} بسبب ضعف أو انقطاع الإنترنت. ستتم المزامنة تلقائياً عند استقرار الاتصال.`;
   } else if (normalizedCode.includes('popup-blocked')) {
-    arabicMessage = `قام المتصفح بحظر نافذة تسجيل الدخول المنبثقة ${codeBadge}. اسمح بالنوافذ المنبثقة لهذا الموقع ثم أعد المحاولة.`;
+    arabicMessage = `قام المتصفح بحظر نافذة تسجيل الدخول المنبثقة ${codeBadge}. اسمح بالنوافذ المنبثقة لهذا الموقع أو استخدم خيار «تسجيل الدخول عبر إعادة التوجيه» أدناه.`;
   } else if (normalizedCode.includes('popup-closed-by-user') || normalizedCode.includes('cancelled-popup-request')) {
-    arabicMessage = `تم إغلاق نافذة تسجيل الدخول قبل إتمام المصادقة ${codeBadge}.`;
+    arabicMessage = `تم إغلاق نافذة تسجيل الدخول قبل إتمام المصادقة ${codeBadge}. يمكنك الضغط مرة أخرى لإكمال الدخول.`;
   } else if (normalizedCode.includes('unauthorized-domain')) {
-    arabicMessage = `نطاق المتصفح الحالي غير مصرح به بعد في إعدادات Firebase Auth (Authorized Domains) ${codeBadge}.`;
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    arabicMessage = `نطاق الموقع الحالي${host ? ` (${host})` : ''} غير مضاف بعد ضمن النطاقات المصرح بها (Authorized Domains) في Firebase Console ${codeBadge}. يجب إضافته يدوياً في إعدادات Authentication > Settings > Authorized domains.`;
+  } else if (normalizedCode.includes('operation-not-allowed')) {
+    arabicMessage = `تسجيل الدخول عبر Google غير مفعّل بعد في Firebase Authentication ${codeBadge}. يرجى تفعيله من Firebase Console > Authentication > Sign-in method > Google.`;
+  } else if (normalizedCode.includes('network-request-failed')) {
+    arabicMessage = `فشل الاتصال بالشبكة أثناء تسجيل الدخول بحساب Google ${codeBadge}. تأكد من اتصال الإنترنت ثم أعد المحاولة.`;
+  } else if (normalizedCode.includes('operation-not-supported-in-this-environment')) {
+    arabicMessage = `المتصفح الحالي أو وضع التخزين المقيد لا يدعم نوافذ تسجيل الدخول المنبثقة ${codeBadge}. سيتم التحويل إلى طريقة إعادة التوجيه أو جرّب فتح التطبيق في متصفح حديث.`;
+  } else if (
+    normalizedCode.includes('invalid-api-key') ||
+    normalizedCode.includes('app-not-authorized') ||
+    normalizedCode.includes('configuration-not-found') ||
+    normalizedCode.includes('invalid-oauth-client-id') ||
+    normalizedCode.includes('internal-error')
+  ) {
+    arabicMessage = `تعذر إتمام مصادقة Google بسبب إعدادات Firebase OAuth ${codeBadge}. تأكد من صحة إعدادات المشروع وتفعيل Google Provider والنطاقات المصرح بها.`;
   } else if (normalizedCode.includes('too-many-requests')) {
     arabicMessage = `تم إرسال عدة طلبات خلال وقت قصير ${codeBadge}. انتظر دقيقة واحدة ثم أعد المحاولة.`;
   } else {
     arabicMessage = rawMessage
-      ? `تعذر إتمام المزامنة السحابية ${codeBadge}: ${rawMessage}${pathSuffix}`
-      : `حدث خطأ غير متوقع أثناء المزامنة السحابية ${codeBadge}.`;
+      ? `تعذر إتمام العملية ${codeBadge}: ${rawMessage}${pathSuffix}`
+      : `حدث خطأ غير متوقع أثناء المصادقة أو المزامنة ${codeBadge}.`;
   }
 
   return {
@@ -320,7 +350,7 @@ export async function resendVerificationEmailForCurrentUser(): Promise<{
 let connectionCheckRan = false;
 
 export async function testFirestoreConnection(): Promise<boolean> {
-  if (!PHARMACY_CLOUD_SYNC_ENABLED) {
+  if (!isPharmacySyncEnabled()) {
     return false;
   }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
