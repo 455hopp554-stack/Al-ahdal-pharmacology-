@@ -260,6 +260,7 @@ if (IS_DEV_SW) {
 
     if (
       url.pathname.startsWith('/api/') ||
+      url.pathname.startsWith('/__/') ||
       url.pathname.startsWith('/__pharma') ||
       url.pathname === '/@vite/hmr'
     ) {

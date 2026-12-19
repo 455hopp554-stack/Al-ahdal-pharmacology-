@@ -31,14 +31,18 @@ import type {
   SyncPrecheckItem,
   SyncSummaryStats,
 } from '../types/pharmacology';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
+  auth,
   FIRESTORE_PRICING_URL,
   FIRESTORE_QUOTA_UPGRADE_URL,
+  resolveAuthUserEmail,
 } from '../firebase/firebaseApp';
 import {
   completeSyncOnboarding,
   disconnectCloudSyncDevice,
   getSyncConflictsList,
+  initCloudSync,
   pauseCloudSync,
   resendVerificationEmail,
   resolveSyncConflict,
@@ -119,6 +123,16 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
   const [checkingPermissions, setCheckingPermissions] = useState(false);
   const [verificationFeedback, setVerificationFeedback] = useState<string | null>(null);
   const [localAuthFeedback, setLocalAuthFeedback] = useState<string | null>(null);
+  const [localAuthFeedbackCode, setLocalAuthFeedbackCode] = useState<string | null>(null);
+  const [liveAuthUser, setLiveAuthUser] = useState<{
+    uid: string;
+    email: string | null;
+    emailVerified: boolean;
+  } | null>(() => {
+    const u = auth.currentUser;
+    return u ? { uid: u.uid, email: resolveAuthUserEmail(u), emailVerified: Boolean(u.emailVerified) } : null;
+  });
+  const [authChecked, setAuthChecked] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
@@ -131,10 +145,46 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
   const [exportingSafetyBackup, setExportingSafetyBackup] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
 
+  const effectiveIsAuthenticated = authChecked
+    ? Boolean(liveAuthUser)
+    : Boolean(liveAuthUser || stats.isAuthenticated);
+  const effectiveUserUid = authChecked
+    ? liveAuthUser?.uid || null
+    : liveAuthUser?.uid || stats.userUid || null;
+  const effectiveUserEmail = authChecked
+    ? liveAuthUser?.email || null
+    : liveAuthUser?.email || stats.userEmail || null;
+  const effectiveEmailVerified = authChecked
+    ? Boolean(liveAuthUser?.emailVerified)
+    : Boolean(liveAuthUser ? liveAuthUser.emailVerified : stats.emailVerified);
+
   const syncEnabled = Boolean(stats.syncEnabled);
   const syncPaused = Boolean(stats.syncPaused);
-  const accountMismatch = Boolean(stats.accountMismatch);
-  const syncActiveForUser = syncEnabled && !syncPaused && !accountMismatch && stats.isAuthenticated;
+  const accountMismatch = Boolean(
+    stats.accountMismatch ||
+      (syncEnabled && stats.linkedUid && effectiveUserUid && stats.linkedUid !== effectiveUserUid)
+  );
+  const syncActiveForUser = syncEnabled && !syncPaused && !accountMismatch && effectiveIsAuthenticated;
+
+  useEffect(() => {
+    if (!open) return;
+    initCloudSync();
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setAuthChecked(true);
+      setLiveAuthUser(
+        user
+          ? {
+              uid: user.uid,
+              email: resolveAuthUserEmail(user),
+              emailVerified: Boolean(user.emailVerified),
+            }
+          : null
+      );
+    });
+    return () => {
+      unsubAuth();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -235,23 +285,23 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
         return {
           classes:
             'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200',
-          icon: stats.isAuthenticated ? (
+          icon: effectiveIsAuthenticated ? (
             <CloudUpload className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
           ) : (
             <CloudOff className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
           ),
-          title: !stats.isAuthenticated
+          title: !effectiveIsAuthenticated
             ? 'المزامنة بانتظار تسجيل الدخول'
-            : !stats.emailVerified
+            : !effectiveEmailVerified
               ? 'البريد الإلكتروني بانتظار التوثيق'
               : stats.conflictsCount > 0
                 ? `يوجد ${stats.conflictsCount} تعارض يتطلب قرارك`
                 : !stats.isOnline
                   ? 'تعديلات محفوظة محلياً بانتظار الإنترنت'
                   : 'المزامنة مفعّلة وجاهزة',
-          subtitle: !stats.isAuthenticated
+          subtitle: !effectiveIsAuthenticated
             ? 'سجّل الدخول بحساب Google المرتبط بهذا الجهاز لاستئناف المزامنة.'
-            : !stats.emailVerified
+            : !effectiveEmailVerified
               ? 'يرجى توثيق البريد الإلكتروني عبر الرابط المرسل إليه لتفعيل قواعد الحماية السحابية.'
               : stats.conflictsCount > 0
                 ? 'اختر النسخة المعتمدة أدناه لإتمام المزامنة بأمان دون فقدان أي بيانات.'
@@ -264,6 +314,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
     if (busyAction) return;
     setBusyAction(true);
     setLocalAuthFeedback(null);
+    setLocalAuthFeedbackCode(null);
     setActionError(null);
     setActionSuccess(null);
     setVerificationFeedback(null);
@@ -275,8 +326,21 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
       }
       if (!res.ok) {
         setLocalAuthFeedback(res.error || 'تعذر تسجيل الدخول بحساب Google.');
+        setLocalAuthFeedbackCode(res.code || null);
+      } else if (!res.uid || !auth.currentUser || auth.currentUser.uid !== res.uid) {
+        setLocalAuthFeedback(
+          'لم يتم تأكيد جلسة مستخدم فعّالة في Firebase Authentication. يرجى إعادة المحاولة أو استخدام طريقة تسجيل الدخول عبر المتصفح مباشرة.'
+        );
+        setLocalAuthFeedbackCode('auth/session-unconfirmed');
       } else {
-        setActionSuccess('تم تسجيل الدخول بنجاح. لم يتم تفعيل المزامنة تلقائياً — اختر الإجراء المناسب أدناه.');
+        setLiveAuthUser({
+          uid: res.uid,
+          email: res.email || resolveAuthUserEmail(auth.currentUser),
+          emailVerified: Boolean(auth.currentUser.emailVerified),
+        });
+        setActionSuccess(
+          'تم تسجيل الدخول بنجاح وتأكيد الحساب في Firebase Authentication. لم يتم تفعيل المزامنة تلقائياً — اختر الإجراء المناسب أدناه.'
+        );
       }
     } finally {
       setBusyAction(false);
@@ -289,9 +353,11 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
     setActionError(null);
     setActionSuccess(null);
     setLocalAuthFeedback(null);
+    setLocalAuthFeedbackCode(null);
     setShowOnboarding(false);
     try {
       await signOutCloudSync();
+      setLiveAuthUser(null);
       setActionSuccess('تم تسجيل الخروج مع الاحتفاظ بجميع البيانات المحلية على هذا الجهاز.');
     } finally {
       setBusyAction(false);
@@ -460,7 +526,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
   };
 
   const showOnboardingCard =
-    stats.isAuthenticated &&
+    effectiveIsAuthenticated &&
     !accountMismatch &&
     (showOnboarding || (stats.needsOnboarding && syncEnabled));
 
@@ -567,8 +633,8 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
             <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-500 dark:text-slate-400 font-medium">حساب Google</span>
-                {stats.isAuthenticated ? (
-                  stats.emailVerified ? (
+                {effectiveIsAuthenticated ? (
+                  effectiveEmailVerified ? (
                     <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
                       <ShieldCheck className="w-3.5 h-3.5" />
                       <span>مسجّل وموثّق</span>
@@ -584,24 +650,24 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
                 )}
               </div>
 
-              {stats.isAuthenticated ? (
+              {effectiveIsAuthenticated ? (
                 <div className="space-y-2">
                   <div
                     className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-200 truncate"
                     dir="ltr"
                   >
-                    {stats.userEmail}
+                    {effectiveUserEmail || 'حساب مسجّل (لم يُعد Google البريد الإلكتروني)'}
                   </div>
-                  {stats.userUid && (
+                  {effectiveUserUid && (
                     <div
                       className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate"
                       dir="ltr"
-                      title={stats.userUid}
+                      title={effectiveUserUid}
                     >
-                      UID: {stats.userUid}
+                      UID: {effectiveUserUid}
                     </div>
                   )}
-                  {!stats.emailVerified && (
+                  {!effectiveEmailVerified && (
                     <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-2">
                       <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-relaxed">
                         البريد الإلكتروني غير موثق في Firebase Auth. يلزم التوثيق قبل تفعيل المزامنة السحابية.
@@ -676,9 +742,9 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
                   {displayedAuthError && (
                     <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-800 dark:text-rose-200 leading-relaxed space-y-1">
                       <div>{displayedAuthError}</div>
-                      {stats.authErrorCode && (
+                      {(localAuthFeedbackCode || stats.authErrorCode) && (
                         <div className="font-mono text-[10px] opacity-80" dir="ltr">
-                          {stats.authErrorCode}
+                          {localAuthFeedbackCode || stats.authErrorCode}
                         </div>
                       )}
                     </div>
@@ -724,7 +790,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
           </div>
 
           {/* Sync Control Bar */}
-          {!syncEnabled && stats.isAuthenticated && !accountMismatch && (
+          {!syncEnabled && effectiveIsAuthenticated && !accountMismatch && (
             <div className="p-3.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-sky-900 dark:text-sky-100 leading-relaxed">
                 <strong className="block mb-0.5">أنت مسجّل الدخول، لكن المزامنة غير مفعّلة.</strong>
@@ -761,7 +827,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
                   <button
                     type="button"
                     onClick={handleResumeSync}
-                    disabled={busyAction || !stats.isAuthenticated}
+                    disabled={busyAction || !effectiveIsAuthenticated}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
                   >
                     <Play className="w-3.5 h-3.5" />
@@ -888,7 +954,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
                   className="mt-0.5 accent-sky-600"
                 />
                 <span>
-                  أوافق صراحةً على تنفيذ هذا الخيار وربط هذا الجهاز بمساحة حساب ({stats.userEmail}) السحابية فقط.
+                  أوافق صراحةً على تنفيذ هذا الخيار وربط هذا الجهاز بمساحة حساب ({effectiveUserEmail || effectiveUserUid}) السحابية فقط.
                 </span>
               </label>
 
@@ -924,7 +990,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, stats, o
                   <button
                     type="button"
                     onClick={handleRunDiagnostics}
-                    disabled={isBusy || !stats.isAuthenticated}
+                    disabled={isBusy || !effectiveIsAuthenticated}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold hover:bg-sky-100/80 dark:hover:bg-sky-900/50 disabled:opacity-50"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" />

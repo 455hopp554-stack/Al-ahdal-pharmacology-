@@ -116,16 +116,21 @@ import {
 } from './syncChunkUtils';
 import {
   auth,
+  browserPopupRedirectResolver,
+  clearGoogleRedirectPending,
+  consumeGoogleRedirectPendingAgeMs,
   db,
+  ensureAuthPersistenceReady,
   extractSyncErrorDetails,
   getNextPacificMidnightMs,
   googleProvider,
   handleFirestoreError,
   isQuotaError,
+  markGoogleRedirectPending,
   OperationType,
   reloadAndRefreshAuthUser,
   resendVerificationEmailForCurrentUser,
-  shouldPreferRedirectAuth,
+  resolveAuthUserEmail,
   TARGET_SYNC_EMAIL,
   testFirestoreConnection,
   VALID_UID_REGEX,
@@ -636,10 +641,10 @@ let stats: SyncSummaryStats = {
   state: 'pending',
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
   isAuthenticated: Boolean(auth.currentUser),
-  userEmail: auth.currentUser?.email || null,
+  userEmail: resolveAuthUserEmail(auth.currentUser),
   userUid: auth.currentUser?.uid || null,
   emailVerified: Boolean(auth.currentUser?.emailVerified),
-  matchesApprovedEmail: computeMatchesApprovedEmail(auth.currentUser?.email),
+  matchesApprovedEmail: computeMatchesApprovedEmail(resolveAuthUserEmail(auth.currentUser)),
   lastSyncAt: null,
   uploadedCount: 0,
   downloadedCount: 0,
@@ -746,15 +751,16 @@ async function refreshCountersAndState(overrideState?: SyncVisualState): Promise
     }
   }
 
+  const resolvedEmail = resolveAuthUserEmail(currentUser);
   stats = {
     ...stats,
     state: computedState,
     isOnline: online,
     isAuthenticated: Boolean(currentUser),
-    userEmail: currentUser?.email || null,
+    userEmail: resolvedEmail,
     userUid,
     emailVerified: Boolean(currentUser?.emailVerified),
-    matchesApprovedEmail: computeMatchesApprovedEmail(currentUser?.email),
+    matchesApprovedEmail: computeMatchesApprovedEmail(resolvedEmail),
     lastSyncAt: persistedLastSync || stats.lastSyncAt,
     uploadedCount: persistedStats?.uploadedCount ?? stats.uploadedCount,
     downloadedCount: persistedStats?.downloadedCount ?? stats.downloadedCount,
@@ -3769,26 +3775,60 @@ export function initCloudSync(): void {
     });
   }
 
-  // Handle Google Auth redirect return cleanly on mobile / PWA / WebView (NEVER auto-enables sync!)
+  // Handle Google Auth redirect return immediately (NEVER auto-enables sync!)
   if (!redirectResultChecked && typeof window !== 'undefined') {
     redirectResultChecked = true;
-    void getRedirectResult(auth)
+    void ensureAuthPersistenceReady()
+      .then(() => getRedirectResult(auth, browserPopupRedirectResolver))
       .then((res) => {
         redirectInProgressState = false;
-        if (res?.user) {
+        const verifiedUser = res?.user && auth.currentUser?.uid === res.user.uid
+          ? auth.currentUser
+          : res?.user || auth.currentUser || null;
+        if (verifiedUser) {
+          clearGoogleRedirectPending();
           authErrorState = { message: null, code: null };
-          currentUser = res.user;
-          setActiveStorageScope(res.user.uid);
-          setCountryMarketUserScope(res.user.uid);
+          currentUser = verifiedUser;
+          const resolvedEmail = resolveAuthUserEmail(verifiedUser);
+          stats.isAuthenticated = true;
+          stats.userEmail = resolvedEmail;
+          stats.userUid = verifiedUser.uid;
+          stats.emailVerified = Boolean(verifiedUser.emailVerified);
+          stats.matchesApprovedEmail = computeMatchesApprovedEmail(resolvedEmail);
+          stats.authError = null;
+          stats.authErrorCode = null;
+          stats.redirectInProgress = false;
+          setActiveStorageScope(verifiedUser.uid);
+          setCountryMarketUserScope(verifiedUser.uid);
+          emitStats();
+          void refreshCountersAndState('pending');
+          return;
+        }
+        const pendingAgeMs = consumeGoogleRedirectPendingAgeMs();
+        if (pendingAgeMs !== null) {
+          authErrorState = {
+            message:
+              'اكتملت إعادة التوجيه من Google ولكن المتصفح لم يُعد جلسة Firebase Authentication صالحة (غالباً بسبب حظر أو عزل التخزين بين نطاق firebaseapp.com ونطاق التطبيق في الجوال/PWA). استخدم زر «تسجيل الدخول بحساب Google» الأساسي (النافذة المنبثقة) أو افتح التطبيق في متصفح Chrome/Safari مباشرة.',
+            code: 'auth/redirect-session-lost',
+          };
+          stats.authError = authErrorState.message;
+          stats.authErrorCode = authErrorState.code;
+          stats.redirectInProgress = false;
+          emitStats();
         }
         void refreshCountersAndState('pending');
       })
       .catch((err) => {
+        clearGoogleRedirectPending();
         redirectInProgressState = false;
         const details = extractSyncErrorDetails(err, {
           operationType: 'auth.getRedirectResult',
         });
         authErrorState = { message: details.arabicMessage, code: details.code };
+        stats.authError = details.arabicMessage;
+        stats.authErrorCode = details.code;
+        stats.redirectInProgress = false;
+        emitStats();
         void refreshCountersAndState('pending');
       });
   }
@@ -3803,6 +3843,8 @@ export function initCloudSync(): void {
     initialPullCompletedForUid = null;
 
     if (user) {
+      clearGoogleRedirectPending();
+      redirectInProgressState = false;
       authErrorState = { message: null, code: null };
     }
 
@@ -3811,13 +3853,20 @@ export function initCloudSync(): void {
     setActiveStorageScope(nextScope);
     setCountryMarketUserScope(user ? user.uid : 'local_device');
 
+    const resolvedEmail = resolveAuthUserEmail(user);
     stats.isAuthenticated = Boolean(user);
-    stats.userEmail = user?.email || null;
+    stats.userEmail = resolvedEmail;
     stats.userUid = user?.uid || null;
     stats.emailVerified = Boolean(user?.emailVerified);
-    stats.matchesApprovedEmail = computeMatchesApprovedEmail(user?.email);
+    stats.matchesApprovedEmail = computeMatchesApprovedEmail(resolvedEmail);
+    stats.authError = authErrorState.message;
+    stats.authErrorCode = authErrorState.code;
+    stats.redirectInProgress = redirectInProgressState;
     stats.precheck = null;
     clearLastError();
+
+    // Emit immediately so SyncStatusModal & header show the real Firebase Auth email with zero IndexedDB delay
+    emitStats();
 
     // CRITICAL: Signing into Google NEVER enables sync!
     // Sync runs ONLY if user previously opted in & completed onboarding for THIS exact UID.
@@ -4026,53 +4075,108 @@ export function subscribeSyncScopeChanged(
 }
 
 /**
- * Signs in with Google using `signInWithPopup` on desktop browsers and safe
- * `signInWithRedirect` fallback on mobile/PWA/WebView or popup-blocked errors.
+ * Signs in with Google using `signInWithPopup` by default (required for reliable
+ * cross-origin authDomain sessions on AI Studio preview/shared URLs, Vercel, and
+ * modern installed PWAs). `signInWithRedirect` is used ONLY when explicitly requested.
  * CRITICAL: Signing in NEVER enables automatic pharmacy cloud sync by itself.
  */
 export async function signInWithGoogleForSync(options?: {
   preferRedirect?: boolean;
-}): Promise<{ ok: boolean; redirected?: boolean; error?: string; code?: string | null }> {
+}): Promise<{
+  ok: boolean;
+  redirected?: boolean;
+  uid?: string | null;
+  email?: string | null;
+  error?: string;
+  code?: string | null;
+}> {
+  // Ensure `onAuthStateChanged` and `getRedirectResult` are attached even if modal opened early
+  initCloudSync();
   cancelPendingSyncTimers();
   detachRealtimeListeners();
   authErrorState = { message: null, code: null };
   clearLastError();
   clearQuotaBackoff();
+  await ensureAuthPersistenceReady();
 
-  const useRedirect = Boolean(options?.preferRedirect || shouldPreferRedirectAuth());
+  const useRedirect = Boolean(options?.preferRedirect);
   if (useRedirect) {
     try {
       redirectInProgressState = true;
-      await refreshCountersAndState('pending');
-      await signInWithRedirect(auth, googleProvider);
+      markGoogleRedirectPending();
+      stats.redirectInProgress = true;
+      emitStats();
+      await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
       return { ok: true, redirected: true };
     } catch (err) {
+      clearGoogleRedirectPending();
       redirectInProgressState = false;
       const details = extractSyncErrorDetails(err, { operationType: 'auth.signInWithRedirect' });
       authErrorState = { message: details.arabicMessage, code: details.code };
+      stats.authError = details.arabicMessage;
+      stats.authErrorCode = details.code;
+      stats.redirectInProgress = false;
       setLastErrorFromUnknown(err, { operationType: 'auth.signInWithRedirect' });
+      emitStats();
       await refreshCountersAndState('pending');
       return { ok: false, error: details.arabicMessage, code: details.code };
     }
   }
 
   try {
-    await refreshCountersAndState('pending');
-    const cred = await signInWithPopup(auth, googleProvider);
+    const cred = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+    const verifiedUser =
+      cred?.user && auth.currentUser?.uid === cred.user.uid
+        ? auth.currentUser
+        : cred?.user || auth.currentUser || null;
+
+    if (!verifiedUser || !verifiedUser.uid || !auth.currentUser || auth.currentUser.uid !== verifiedUser.uid) {
+      const msg =
+        'اكتملت نافذة اختيار حساب Google لكن Firebase Authentication لم يحتفظ بجلسة مستخدم فعّالة. تأكد من السماح بملفات تعريف الارتباط والتخزين المحلي ثم أعد المحاولة.';
+      authErrorState = { message: msg, code: 'auth/session-not-persisted' };
+      stats.isAuthenticated = false;
+      stats.userEmail = null;
+      stats.userUid = null;
+      stats.emailVerified = false;
+      stats.authError = msg;
+      stats.authErrorCode = 'auth/session-not-persisted';
+      emitStats();
+      await refreshCountersAndState('pending');
+      return { ok: false, error: msg, code: 'auth/session-not-persisted' };
+    }
+
+    clearGoogleRedirectPending();
+    redirectInProgressState = false;
     authErrorState = { message: null, code: null };
-    currentUser = cred.user;
-    setActiveStorageScope(cred.user.uid);
-    setCountryMarketUserScope(cred.user.uid);
-    if (isPharmacySyncActiveForUid(cred.user.uid)) {
+    currentUser = verifiedUser;
+    const resolvedEmail = resolveAuthUserEmail(verifiedUser);
+
+    stats.isAuthenticated = true;
+    stats.userEmail = resolvedEmail;
+    stats.userUid = verifiedUser.uid;
+    stats.emailVerified = Boolean(verifiedUser.emailVerified);
+    stats.matchesApprovedEmail = computeMatchesApprovedEmail(resolvedEmail);
+    stats.authError = null;
+    stats.authErrorCode = null;
+    stats.redirectInProgress = false;
+    emitStats();
+
+    setActiveStorageScope(verifiedUser.uid);
+    setCountryMarketUserScope(verifiedUser.uid);
+
+    if (isPharmacySyncActiveForUid(verifiedUser.uid)) {
       await runFullSyncCycle({ forcePull: true, bypassQuotaBackoff: true });
     } else {
       await refreshCountersAndState('pending');
     }
-    return { ok: true };
+    return { ok: true, uid: verifiedUser.uid, email: resolvedEmail };
   } catch (err) {
     const details = extractSyncErrorDetails(err, { operationType: 'auth.signInWithPopup' });
     authErrorState = { message: details.arabicMessage, code: details.code };
+    stats.authError = details.arabicMessage;
+    stats.authErrorCode = details.code;
     setLastErrorFromUnknown(err, { operationType: 'auth.signInWithPopup' });
+    emitStats();
     await refreshCountersAndState('pending');
     return { ok: false, error: details.arabicMessage, code: details.code };
   }

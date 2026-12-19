@@ -5,6 +5,7 @@ import type {
   SyncedAppSettings,
 } from '../types/pharmacology';
 
+import { hasRecentGoogleRedirectPending } from '../firebase/firebaseApp';
 import { PHARMACY_CLOUD_SYNC_ENABLED } from './syncPolicy';
 
 export { PHARMACY_CLOUD_SYNC_ENABLED };
@@ -82,6 +83,15 @@ export function subscribeLazyCloudSync(handlers: {
   };
 
   if (typeof window !== 'undefined') {
+    // If returning from a Google OAuth redirect, attach getRedirectResult & onAuthStateChanged immediately!
+    if (hasRecentGoogleRedirectPending()) {
+      startSyncEngine();
+      return () => {
+        disposed = true;
+        unsubs.forEach((fn) => fn());
+      };
+    }
+
     const scheduleIdle = () => {
       if (disposed) return;
       if (typeof window.requestIdleCallback === 'function') {

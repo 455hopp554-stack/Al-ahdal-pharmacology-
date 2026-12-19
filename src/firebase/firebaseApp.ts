@@ -1,8 +1,11 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
+  inMemoryPersistence,
   sendEmailVerification,
   setPersistence,
   type User,
@@ -13,40 +16,142 @@ import { isPharmacySyncEnabled } from '../services/syncPolicy';
 
 export const TARGET_SYNC_EMAIL = '455hopp554@gmail.com';
 export const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+export const GOOGLE_REDIRECT_PENDING_KEY = 'pharmacology_google_redirect_pending_v1';
+const REDIRECT_PENDING_TTL_MS = 5 * 60 * 1000;
 
 export const FIRESTORE_QUOTA_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
 export const FIRESTORE_PRICING_URL = 'https://firebase.google.com/pricing#cloud-firestore';
 
+// Single canonical Firebase App initialization across the entire app
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export { browserPopupRedirectResolver };
+
+let authPersistencePromise: Promise<void> | null = null;
+
+/**
+ * Ensures Firebase Auth persistence is initialized before invoking sign-in or
+ * reading redirect results. Falls back cleanly from local -> session -> memory
+ * if browser storage is restricted (e.g. private browsing or strict WebView).
+ */
+export function ensureAuthPersistenceReady(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (!authPersistencePromise) {
+    authPersistencePromise = setPersistence(auth, browserLocalPersistence)
+      .catch(() => setPersistence(auth, browserSessionPersistence))
+      .catch(() => setPersistence(auth, inMemoryPersistence))
+      .catch(() => {
+        // Keep Firebase Auth operational even if all explicit persistence setters fail
+      });
+  }
+  return authPersistencePromise;
+}
 
 if (typeof window !== 'undefined') {
-  void setPersistence(auth, browserLocalPersistence).catch(() => {
-    // Fallback to default memory/session persistence if browser blocks IndexedDB storage for auth
-  });
+  void ensureAuthPersistenceReady();
 }
 
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
 googleProvider.setCustomParameters({
   prompt: 'select_account',
 });
 
 /**
- * Heuristic check for environments where popup OAuth frequently fails or gets blocked
- * (standalone installed PWA, iOS/Android in-app WebViews).
+ * Resolves a signed-in Firebase user's email robustly (checks top-level
+ * `user.email` first, then `providerData` fallback).
  */
-export function shouldPreferRedirectAuth(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+export function resolveAuthUserEmail(user: User | null | undefined): string | null {
+  if (!user) return null;
+  if (typeof user.email === 'string' && user.email.trim()) {
+    return user.email.trim();
+  }
+  const providerEmail = user.providerData?.find(
+    (p) => typeof p?.email === 'string' && p.email.trim()
+  )?.email;
+  return providerEmail ? providerEmail.trim() : null;
+}
+
+export function markGoogleRedirectPending(): void {
+  if (typeof window === 'undefined') return;
+  const payload = String(Date.now());
+  try {
+    window.sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, payload);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    window.localStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, payload);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearGoogleRedirectPending(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    window.localStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasRecentGoogleRedirectPending(): boolean {
+  if (typeof window === 'undefined') return false;
+  let raw: string | null = null;
+  try {
+    raw =
+      window.sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) ||
+      window.localStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
+  } catch {
+    return false;
+  }
+  if (!raw) return false;
+  const ts = Number(raw);
+  if (!Number.isFinite(ts) || ts <= 0) return false;
+  return Date.now() - ts <= REDIRECT_PENDING_TTL_MS;
+}
+
+export function consumeGoogleRedirectPendingAgeMs(): number | null {
+  if (typeof window === 'undefined') return null;
+  let raw: string | null = null;
+  try {
+    raw =
+      window.sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) ||
+      window.localStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
+  } catch {
+    return null;
+  }
+  clearGoogleRedirectPending();
+  if (!raw) return null;
+  const ts = Number(raw);
+  if (!Number.isFinite(ts) || ts <= 0) return null;
+  const age = Date.now() - ts;
+  return age >= 0 && age <= REDIRECT_PENDING_TTL_MS ? age : null;
+}
+
+/**
+ * Informational check for environments where popups are frequently blocked
+ * (in-app social WebViews). NOTE: We intentionally do NOT auto-override the
+ * primary popup button on installed PWAs because cross-origin authDomain
+ * (`*.firebaseapp.com`) redirects can be dropped by third-party storage partitioning.
+ */
+export function isInAppWebViewBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
-  const isInAppWebView =
-    /\b(FBAN|FBAV|Instagram|Line|Twitter|WhatsApp|Snapchat|wv)\b/i.test(ua);
-  const isStandalone = Boolean(
-    window.matchMedia?.('(display-mode: standalone)')?.matches ||
-      (navigator as unknown as { standalone?: boolean }).standalone
-  );
-  return isInAppWebView || isStandalone;
+  return /\b(FBAN|FBAV|Instagram|Line|Twitter|WhatsApp|Snapchat|wv)\b/i.test(ua);
+}
+
+export function shouldPreferRedirectAuth(): boolean {
+  return isInAppWebViewBrowser();
 }
 
 export enum OperationType {
