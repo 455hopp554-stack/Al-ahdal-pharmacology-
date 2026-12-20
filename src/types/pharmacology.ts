@@ -289,13 +289,46 @@ export interface DrugFull extends Drug {
   isMarketAvailable: boolean;
 }
 
+export type AlternativeClinicalStatus =
+  | 'exact_equivalent'
+  | 'same_ingredient_form_diff'
+  | 'same_ingredient_strength_diff'
+  | 'route_diff'
+  | 'release_diff'
+  | 'combination_diff'
+  | 'needs_pharmacist_review'
+  | 'not_equivalent';
+
 export interface AlternativeCandidate {
   drug: DrugFull;
   sharedIngredients: string[];
   strengthMatch: 'same' | 'different' | 'unknown';
   formMatch: 'same' | 'different' | 'unknown';
   routeMatch: 'same' | 'different' | 'unknown';
+  releaseMatch?: 'same' | 'different' | 'unknown';
+  saltMatch?: 'same' | 'different' | 'unspecified';
+  combinationMatch?: 'same' | 'different';
   matchType: AlternativeMatchType;
+  clinicalStatus?: AlternativeClinicalStatus;
+  clinicalStatusLabelAr?: string;
+  reasonsAr?: string[];
+  differencesAr?: string[];
+  missingDataAr?: string[];
+  saltNotesAr?: string[];
+  sourceSummary?: {
+    resolvedFormLabelAr: string;
+    resolvedRouteLabelAr: string;
+    releaseLabelAr: string;
+    strengthLabel: string;
+  };
+  candidateSummary?: {
+    resolvedFormLabelAr: string;
+    resolvedRouteLabelAr: string;
+    releaseLabelAr: string;
+    strengthLabel: string;
+  };
+  requiresPharmacistReview?: boolean;
+  isAutoApproveBlocked?: boolean;
   score: number;
   isLinked: boolean;
 }
