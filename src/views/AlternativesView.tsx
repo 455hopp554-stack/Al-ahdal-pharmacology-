@@ -19,18 +19,12 @@ import { linkAlternatives, normalizeText, unlinkAlternatives } from '../db/datab
 import { getScopedLocalStorageKey } from '../utils/storageScope';
 import { barcodesMatch, parseGS1Barcode } from '../utils/gs1Parser';
 import {
-  areDosageFormsEquivalent,
-  compareDrugsByCheapestPrice,
-  evaluateAlternativePair,
-  findAlternativeCandidates,
-  getClinicalStatusBadgeClasses,
   getDrugIngredientSignature,
   getDrugStrengthDisplay,
   getLinkedAlternativesForDrug,
   groupDrugsByIngredientAndStrength,
   normalizeStrengthKey,
   parseDrugNumericPrice,
-  type AlternativeEvaluationResult,
   type PricedAlternativeGroup,
 } from '../utils/alternativesEngine';
 import { getCategoryPath } from '../utils/categoriesTree';
@@ -186,22 +180,17 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   }, [drugs]);
 
-  // Clinical evaluation map when a reference drug is selected (uses exact same engine as Section 6)
-  const referenceEvalMap = useMemo(() => {
-    const map = new Map<string, AlternativeEvaluationResult>();
-    if (!referenceDrug) return map;
-    const evaluated = findAlternativeCandidates(referenceDrug, drugs, referenceLinkedSet);
-    for (const item of evaluated) {
-      map.set(item.drug.id, evaluateAlternativePair(referenceDrug, item.drug));
-    }
-    return map;
-  }, [referenceDrug, drugs, referenceLinkedSet]);
-
-  // Matched drugs strictly by active ingredient / generic name + scientific synonyms (plus optional brand/barcode lookup)
+  // Matched drugs strictly by active ingredient / generic name (plus optional brand lookup hint)
   const { ingredientMatchedDrugs, brandMatchedSource } = useMemo(() => {
     if (referenceDrug) {
-      const evaluated = findAlternativeCandidates(referenceDrug, drugs, referenceLinkedSet);
-      const matched = [referenceDrug, ...evaluated.map((c) => c.drug)];
+      const refSig = getDrugIngredientSignature(referenceDrug);
+      if (!refSig.key) {
+        return { ingredientMatchedDrugs: [referenceDrug], brandMatchedSource: null as DrugFull | null };
+      }
+      const matched = drugs.filter((d) => {
+        const sig = getDrugIngredientSignature(d);
+        return sig.key === refSig.key;
+      });
       return { ingredientMatchedDrugs: matched, brandMatchedSource: null as DrugFull | null };
     }
 
@@ -216,19 +205,8 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
     const alphaParts = qParts.filter((p) => /[a-z\u0600-\u06FF]/i.test(p) && !/^\d+(mg|mcg|g|ml|iu|%)?$/i.test(p));
     const ingredientQuery = alphaParts.length > 0 ? alphaParts.join(' ') : normQ;
 
-    // Normalize user query through the same synonym/salt engine so "Acetaminophen" finds "Paracetamol"
-    const querySig = getDrugIngredientSignature({
-      genericName: ingredientQuery,
-      ingredients: [],
-    } as unknown as DrugFull);
-    const queryTokenSet = new Set(querySig.tokens);
-
     const directMatches = drugs.filter((d) => {
       const sig = getDrugIngredientSignature(d);
-      // Direct canonical synonym match
-      if (queryTokenSet.size > 0 && sig.tokens.some((t) => queryTokenSet.has(t))) {
-        return true;
-      }
       const searchableGeneric = [d.genericName, ...sig.tokens].join(' ');
       return matchesBilingualQuery(searchableGeneric, ingredientQuery);
     });
@@ -251,10 +229,12 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
     if (!brandHit) {
       return { ingredientMatchedDrugs: [] as DrugFull[], brandMatchedSource: null as DrugFull | null };
     }
-    const evaluatedFromBrand = findAlternativeCandidates(brandHit, drugs, new Set());
-    const matchesByBrandIngredient = [brandHit, ...evaluatedFromBrand.map((c) => c.drug)];
+    const brandSig = getDrugIngredientSignature(brandHit);
+    const matchesByBrandIngredient = drugs.filter(
+      (d) => getDrugIngredientSignature(d).key === brandSig.key
+    );
     return { ingredientMatchedDrugs: matchesByBrandIngredient, brandMatchedSource: brandHit };
-  }, [drugs, query, referenceDrug, referenceLinkedSet]);
+  }, [drugs, query, referenceDrug]);
 
   // Auto-extract strength filter if user typed a strength token inside query (e.g. "amoxicillin 500")
   const inlineTypedStrengthToken = useMemo(() => {
@@ -297,14 +277,14 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
     return 'all';
   }, [selectedStrengthKey, availableStrengths, inlineTypedStrengthToken]);
 
-  // Filtered drugs obeying BOTH Active Ingredient AND Strength (plus canonical Dosage Form when toggled)
+  // Filtered drugs obeying BOTH Active Ingredient AND Strength (plus optional Dosage Form)
   const filteredMatchedDrugs = useMemo(() => {
     return ingredientMatchedDrugs.filter((d) => {
       if (effectiveStrengthKey !== 'all') {
         if (getDrugStrengthDisplay(d).key !== effectiveStrengthKey) return false;
       }
       if (sameFormOnly && referenceDrug && referenceDrug.dosageForm.trim()) {
-        if (d.id !== referenceDrug.id && !areDosageFormsEquivalent(d.dosageForm, referenceDrug.dosageForm)) {
+        if (normalizeText(d.dosageForm) !== normalizeText(referenceDrug.dosageForm)) {
           return false;
         }
       }
@@ -312,66 +292,16 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
     });
   }, [ingredientMatchedDrugs, effectiveStrengthKey, sameFormOnly, referenceDrug]);
 
-  // Group strictly by (Active Ingredient + converted Strength).
-  // When referenceDrug is selected: sort exact equivalents FIRST, then review/differences, and cheapest -> highest within each tier!
+  // Group strictly by (Active Ingredient + Strength), each group sorted cheapest -> highest
   const resultGroups = useMemo<PricedAlternativeGroup[]>(() => {
     const groups = groupDrugsByIngredientAndStrength(filteredMatchedDrugs);
-    if (referenceDrug) {
-      const getTierScore = (d: DrugFull): number => {
-        if (d.id === referenceDrug.id) return 2000;
-        const ev = referenceEvalMap.get(d.id);
-        if (!ev) return 0;
-        switch (ev.clinicalStatus) {
-          case 'exact_equivalent':
-            return 2000;
-          case 'needs_pharmacist_review':
-            return 1500;
-          case 'same_ingredient_form_diff':
-            return 1200;
-          case 'release_diff':
-            return 1050;
-          case 'route_diff':
-            return 900;
-          case 'same_ingredient_strength_diff':
-            return 800;
-          case 'combination_diff':
-            return 400;
-          default:
-            return 0;
-        }
-      };
-
-      for (const g of groups) {
-        g.drugs.sort((a, b) => {
-          const ta = getTierScore(a);
-          const tb = getTierScore(b);
-          if (tb !== ta) return tb - ta;
-          return compareDrugsByCheapestPrice(a, b);
-        });
-        // Recompute cheapest price strictly among exact equivalents (plus referenceDrug) if any exist
-        const compatiblePriced = g.drugs
-          .filter((d) => d.id === referenceDrug.id || referenceEvalMap.get(d.id)?.clinicalStatus === 'exact_equivalent')
-          .map((d) => parseDrugNumericPrice(d.price))
-          .filter((p): p is number => p !== null);
-        if (compatiblePriced.length > 0) {
-          g.cheapestPrice = Math.min(...compatiblePriced);
-          g.highestPrice = Math.max(...compatiblePriced);
-        }
-      }
-    }
-
     return groups.sort((a, b) => {
-      if (referenceDrug) {
-        const aExact = a.drugs.some((d) => d.id === referenceDrug.id || referenceEvalMap.get(d.id)?.clinicalStatus === 'exact_equivalent');
-        const bExact = b.drugs.some((d) => d.id === referenceDrug.id || referenceEvalMap.get(d.id)?.clinicalStatus === 'exact_equivalent');
-        if (aExact !== bExact) return aExact ? -1 : 1;
-      }
       if (a.cheapestPrice !== null && b.cheapestPrice !== null && a.drugs.length === b.drugs.length) {
         return a.cheapestPrice - b.cheapestPrice;
       }
       return b.drugs.length - a.drugs.length;
     });
-  }, [filteredMatchedDrugs, referenceDrug, referenceEvalMap]);
+  }, [filteredMatchedDrugs]);
 
   // Catalog groups when search is empty (grouped by active ingredient + strength)
   const catalogGroups = useMemo<PricedAlternativeGroup[]>(() => {
@@ -405,8 +335,12 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
       if (isLinked) {
         await unlinkAlternatives(referenceDrug.id, targetDrug.id);
       } else {
-        const evaluation = evaluateAlternativePair(referenceDrug, targetDrug);
-        await linkAlternatives(referenceDrug.id, targetDrug.id, evaluation.matchType);
+        const sameForm =
+          normalizeText(referenceDrug.dosageForm) === normalizeText(targetDrug.dosageForm);
+        const sameStr =
+          getDrugStrengthDisplay(referenceDrug).key === getDrugStrengthDisplay(targetDrug).key;
+        const matchType = !sameStr ? 'strength_diff' : !sameForm ? 'form_diff' : 'exact';
+        await linkAlternatives(referenceDrug.id, targetDrug.id, matchType);
       }
       await onDataChanged();
     } finally {
@@ -414,16 +348,18 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
     }
   };
 
-  // Safety rule: batch linking only auto-links clinically exact equivalents (never auto-approves items needing pharmacist review)
   const handleLinkAllInGroup = async (group: PricedAlternativeGroup) => {
     if (!referenceDrug || batchLinkingKey) return;
     setBatchLinkingKey(group.groupKey);
     try {
       for (const d of group.drugs) {
         if (d.id === referenceDrug.id || referenceLinkedSet.has(d.id)) continue;
-        const evaluation = evaluateAlternativePair(referenceDrug, d);
-        if (evaluation.clinicalStatus !== 'exact_equivalent') continue;
-        await linkAlternatives(referenceDrug.id, d.id, evaluation.matchType);
+        const sameForm =
+          normalizeText(referenceDrug.dosageForm) === normalizeText(d.dosageForm);
+        const sameStr =
+          getDrugStrengthDisplay(referenceDrug).key === getDrugStrengthDisplay(d).key;
+        const matchType = !sameStr ? 'strength_diff' : !sameForm ? 'form_diff' : 'exact';
+        await linkAlternatives(referenceDrug.id, d.id, matchType);
       }
       await onDataChanged();
     } finally {
@@ -736,12 +672,9 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
           <div className="space-y-6">
             {resultGroups.map((group) => {
               const refPrice = referenceDrug ? parseDrugNumericPrice(referenceDrug.price) : null;
-              const unlinkedExactCountInGroup = referenceDrug
+              const unlinkedCountInGroup = referenceDrug
                 ? group.drugs.filter(
-                    (d) =>
-                      d.id !== referenceDrug.id &&
-                      !referenceLinkedSet.has(d.id) &&
-                      referenceEvalMap.get(d.id)?.clinicalStatus === 'exact_equivalent'
+                    (d) => d.id !== referenceDrug.id && !referenceLinkedSet.has(d.id)
                   ).length
                 : 0;
 
@@ -772,7 +705,7 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
                       </div>
                       {group.cheapestPrice !== null && (
                         <div className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
-                          أقل سعر مسجل{referenceDrug ? ' بين المطابقات الدوائية' : ''}:{' '}
+                          أقل سعر مسجل:{' '}
                           <strong className="font-mono">{group.cheapestPrice}</strong>
                           {group.highestPrice !== null && group.highestPrice > group.cheapestPrice && (
                             <span className="text-slate-500 dark:text-slate-400 mr-2">
@@ -787,7 +720,7 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
                       )}
                     </div>
 
-                    {referenceDrug && unlinkedExactCountInGroup > 0 && (
+                    {referenceDrug && unlinkedCountInGroup > 0 && (
                       <button
                         type="button"
                         disabled={batchLinkingKey === group.groupKey}
@@ -798,25 +731,21 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
                         <span>
                           {batchLinkingKey === group.groupKey
                             ? 'جاري الربط...'
-                            : `ربط المطابقات الدوائية فقط (${unlinkedExactCountInGroup})`}
+                            : `ربط كل البدائل المطابقة (${unlinkedCountInGroup})`}
                         </span>
                       </button>
                     )}
                   </div>
 
-                  {/* Sorted Alternatives List (Exact first, then Cheapest -> Highest) */}
+                  {/* Sorted Alternatives List (Cheapest -> Highest) */}
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
                     {group.drugs.map((drug, idx) => {
                       const numPrice = parseDrugNumericPrice(drug.price);
-                      const isRef = referenceDrug?.id === drug.id;
-                      const clinicalEval = referenceDrug && !isRef ? referenceEvalMap.get(drug.id) || null : null;
-                      const isExactOrRef =
-                        !referenceDrug || isRef || clinicalEval?.clinicalStatus === 'exact_equivalent';
                       const isCheapest =
-                        isExactOrRef &&
                         numPrice !== null &&
                         group.cheapestPrice !== null &&
                         numPrice === group.cheapestPrice;
+                      const isRef = referenceDrug?.id === drug.id;
                       const isLinked = referenceDrug ? referenceLinkedSet.has(drug.id) : false;
                       const isCompared = compareIds.includes(drug.id);
                       const catPath = getCategoryPath(drug.categoryId, categories);
@@ -909,16 +838,6 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
                                     <span>مرتبط كبديل</span>
                                   </span>
                                 )}
-
-                                {clinicalEval && (
-                                  <span
-                                    className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold ${getClinicalStatusBadgeClasses(
-                                      clinicalEval.clinicalStatus
-                                    )}`}
-                                  >
-                                    {clinicalEval.clinicalStatusLabelAr}
-                                  </span>
-                                )}
                               </div>
 
                               <div className="flex flex-wrap items-center gap-2">
@@ -963,43 +882,6 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
                                   </span>
                                 )}
                               </div>
-
-                              {clinicalEval && (
-                                <div className="space-y-1 pt-1 text-[11px]">
-                                  {clinicalEval.candidateSummary && (
-                                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-slate-600 dark:text-slate-400">
-                                      <span>
-                                        الشكل المحلل:{' '}
-                                        <strong className="text-slate-800 dark:text-slate-200">
-                                          {clinicalEval.candidateSummary.resolvedFormLabelAr}
-                                        </strong>
-                                      </span>
-                                      <span>
-                                        طريق الإعطاء:{' '}
-                                        <strong className="text-slate-800 dark:text-slate-200">
-                                          {clinicalEval.candidateSummary.resolvedRouteLabelAr}
-                                        </strong>
-                                      </span>
-                                      <span>
-                                        التحرر:{' '}
-                                        <strong className="text-slate-800 dark:text-slate-200">
-                                          {clinicalEval.candidateSummary.releaseLabelAr}
-                                        </strong>
-                                      </span>
-                                    </div>
-                                  )}
-                                  {clinicalEval.differencesAr.length > 0 && (
-                                    <div className="font-medium text-amber-800 dark:text-amber-300">
-                                      الاختلافات: {clinicalEval.differencesAr.join(' · ')}
-                                    </div>
-                                  )}
-                                  {clinicalEval.missingDataAr.length > 0 && (
-                                    <div className="font-medium text-rose-700 dark:text-rose-300">
-                                      بيانات ناقصة تحتاج مراجعة: {clinicalEval.missingDataAr.join(' · ')}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
                             </div>
                           </div>
 
@@ -1052,29 +934,23 @@ export const AlternativesView: React.FC<AlternativesViewProps> = ({
                                   type="button"
                                   disabled={linkingBusyId === drug.id}
                                   onClick={() => void handleToggleLink(drug)}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                                      isLinked
-                                        ? 'border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                                        : clinicalEval?.requiresPharmacistReview
-                                          ? 'border-amber-500/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
-                                          : 'border-emerald-600/40 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
-                                    }`}
-                                  >
-                                    {isLinked ? (
-                                      <>
-                                        <Unlink className="w-3.5 h-3.5" />
-                                        <span>إلغاء الربط</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Link2 className="w-3.5 h-3.5" />
-                                        <span>
-                                          {clinicalEval?.requiresPharmacistReview
-                                            ? 'مراجعة وربط'
-                                            : 'ربط كبديل'}
-                                        </span>
-                                      </>
-                                    )}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                                    isLinked
+                                      ? 'border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                                      : 'border-emerald-600/40 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
+                                  }`}
+                                >
+                                  {isLinked ? (
+                                    <>
+                                      <Unlink className="w-3.5 h-3.5" />
+                                      <span>إلغاء الربط</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Link2 className="w-3.5 h-3.5" />
+                                      <span>ربط كبديل</span>
+                                    </>
+                                  )}
                                 </button>
                               )}
 

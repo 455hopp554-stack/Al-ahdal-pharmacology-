@@ -113,9 +113,7 @@ import { DrugConflictModal } from '../components/DrugConflictModal';
 import { DrugConflictLogModal } from '../components/DrugConflictLogModal';
 import {
   describeAlternativeDifferences,
-  evaluateAlternativePair,
   findAlternativeCandidates,
-  getClinicalStatusBadgeClasses,
   getLinkedAlternativesForDrug,
 } from '../utils/alternativesEngine';
 import {
@@ -2090,40 +2088,20 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
 
   const linkedSet = useMemo(() => new Set(linkedAltMap.keys()), [linkedAltMap]);
 
-  const sourceAlternativeDraft = useMemo(
-    () => ({
-      id: editingDrug?.id,
-      ingredients,
-      strength,
-      dosageForm,
-      administration,
-      genericName,
-      brandName,
-      dosage,
-      administrationInstructions,
-      indications,
-      pharmacistNotes,
-      fullComposition,
-    }),
-    [
-      editingDrug?.id,
-      ingredients,
-      strength,
-      dosageForm,
-      administration,
-      genericName,
-      brandName,
-      dosage,
-      administrationInstructions,
-      indications,
-      pharmacistNotes,
-      fullComposition,
-    ]
-  );
-
   const smartCandidates = useMemo(() => {
-    return findAlternativeCandidates(sourceAlternativeDraft, allDrugs, linkedSet);
-  }, [sourceAlternativeDraft, allDrugs, linkedSet]);
+    return findAlternativeCandidates(
+      {
+        id: editingDrug?.id,
+        ingredients,
+        strength,
+        dosageForm,
+        administration,
+        genericName,
+      },
+      allDrugs,
+      linkedSet
+    );
+  }, [editingDrug?.id, ingredients, strength, dosageForm, administration, genericName, allDrugs, linkedSet]);
 
   const manualCandidates = useMemo(() => {
     const q = manualAltSearch.trim().toLowerCase();
@@ -5549,7 +5527,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
             </h2>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            يحلل التطبيق تلقائياً المعنى الدوائي (المرادفات العلمية، توحيد الوحدات، الأملاح الكيميائية، الشكل الصيدلاني، طريق الإعطاء المستنتج من السياق، ونوع التحرر) ويوضح سبب التصنيف والاختلافات والبيانات الناقصة. لا يتم اعتماد أي بديل إلا بموافقتك.
+            يبحث التطبيق تلقائياً في الأدوية المسجلة التي تشترك في المادة الفعالة ويعرض المرشحين مع توضيح اختلاف التركيز والشكل الدوائي، ولا يتم اعتماد أي بديل إلا بموافقتك.
           </p>
           {smartDraft?.draft.suggestedAlternativesNote && (
             <div className="mt-2 p-2.5 rounded-lg bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 text-xs text-violet-900 dark:text-violet-200">
@@ -5566,28 +5544,18 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {linkedDrugsList.map(({ drug }) => {
-                const evaluation = evaluateAlternativePair(sourceAlternativeDraft, drug);
-                const diffs =
-                  evaluation.differencesAr.length > 0
-                    ? evaluation.differencesAr
-                    : describeAlternativeDifferences(sourceAlternativeDraft, drug);
+                const diffs = describeAlternativeDifferences(
+                  { strength, dosageForm, administration },
+                  drug
+                );
                 return (
                   <div
                     key={drug.id}
-                    className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20 flex items-start justify-between gap-3"
+                    className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20 flex items-center justify-between gap-3"
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                          {drug.brandName || drug.genericName}
-                        </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${getClinicalStatusBadgeClasses(
-                            evaluation.clinicalStatus
-                          )}`}
-                        >
-                          {evaluation.clinicalStatusLabelAr}
-                        </span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {drug.brandName || drug.genericName}
                       </div>
                       <div className="text-xs text-slate-600 dark:text-slate-300 truncate">
                         {[drug.genericName, drug.strength, drug.dosageForm, drug.manufacturer]
@@ -5595,13 +5563,8 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                           .join(' · ')}
                       </div>
                       {diffs.length > 0 && (
-                        <div className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                        <div className="text-[11px] text-emerald-800 dark:text-emerald-300 mt-1">
                           {diffs.join(' · ')}
-                        </div>
-                      )}
-                      {evaluation.missingDataAr.length > 0 && (
-                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                          بيانات ناقصة: {evaluation.missingDataAr.join(' · ')}
                         </div>
                       )}
                     </div>
@@ -5624,41 +5587,25 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         {/* Smart Auto-Discovered Candidates */}
         <div className="space-y-2.5">
           <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-            مرشحون مقترحون حسب التحليل الدوائي ({smartCandidates.length})
+            مرشحون مقترحون حسب المادة الفعالة ({smartCandidates.length})
           </h3>
           {smartCandidates.length === 0 ? (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              أدخل المادة الفعالة أعلاه لعرض الأدوية المشتركة في المادة الفعالة من قاعدة بياناتك مع تحليل التكافؤ الدوائي.
+              أدخل المادة الفعالة أعلاه لعرض الأدوية المشتركة في المادة الفعالة من قاعدة بياناتك.
             </p>
           ) : (
             <div className="space-y-2.5">
               {smartCandidates.map((cand) => {
-                const statusBadgeCls = getClinicalStatusBadgeClasses(cand.clinicalStatus);
-                const statusLabel =
-                  cand.clinicalStatusLabelAr ||
-                  (cand.matchType === 'exact' ? 'مطابق دوائيًا' : 'بديل محتمل يحتاج مراجعة الصيدلي');
-                const diffs =
-                  cand.differencesAr && cand.differencesAr.length > 0
-                    ? cand.differencesAr
-                    : [];
-                const missing =
-                  cand.missingDataAr && cand.missingDataAr.length > 0
-                    ? cand.missingDataAr
-                    : [];
-                const reasons =
-                  cand.reasonsAr && cand.reasonsAr.length > 0 ? cand.reasonsAr : [];
+                const diffs = describeAlternativeDifferences(
+                  { strength, dosageForm, administration },
+                  cand.drug
+                );
                 return (
                   <div
                     key={cand.drug.id}
-                    className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
-                      cand.clinicalStatus === 'exact_equivalent'
-                        ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/30 dark:bg-emerald-950/15'
-                        : cand.clinicalStatus === 'needs_pharmacist_review'
-                          ? 'border-amber-200 dark:border-amber-800/70 bg-amber-50/30 dark:bg-amber-950/15'
-                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50'
-                    }`}
+                    className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
-                    <div className="min-w-0 space-y-1.5 flex-1">
+                    <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold text-slate-900 dark:text-white">
                           {cand.drug.brandName || cand.drug.genericName}
@@ -5666,13 +5613,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                         <span className="text-xs text-slate-500 dark:text-slate-400">
                           ({cand.drug.genericName})
                         </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-md border text-[11px] font-bold ${statusBadgeCls}`}
-                        >
-                          {statusLabel}
-                        </span>
                       </div>
-
                       <div className="text-xs text-slate-600 dark:text-slate-300">
                         المادة المشتركة: <strong>{cand.sharedIngredients.join('، ')}</strong>
                         {cand.drug.manufacturer ? ` · ${cand.drug.manufacturer}` : ''}
@@ -5680,50 +5621,9 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                           ? ` · ${cand.drug.price} ${cand.drug.currency || ''}`.trim()
                           : ''}
                       </div>
-
-                      {cand.candidateSummary && (
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-400">
-                          <span>
-                            التركيز: <strong className="font-mono text-slate-800 dark:text-slate-200">{cand.candidateSummary.strengthLabel}</strong>
-                          </span>
-                          <span>
-                            الشكل: <strong className="text-slate-800 dark:text-slate-200">{cand.candidateSummary.resolvedFormLabelAr}</strong>
-                          </span>
-                          <span>
-                            طريق الإعطاء: <strong className="text-slate-800 dark:text-slate-200">{cand.candidateSummary.resolvedRouteLabelAr}</strong>
-                          </span>
-                          <span>
-                            التحرر: <strong className="text-slate-800 dark:text-slate-200">{cand.candidateSummary.releaseLabelAr}</strong>
-                          </span>
-                        </div>
-                      )}
-
-                      {reasons.length > 0 && (
-                        <div className="text-xs text-slate-700 dark:text-slate-200">
-                          <span className="font-semibold">السبب: </span>
-                          {reasons.join(' ')}
-                        </div>
-                      )}
-
-                      {diffs.length > 0 && (
-                        <div className="text-xs font-medium text-amber-800 dark:text-amber-300">
-                          <span className="font-semibold">الاختلافات: </span>
-                          {diffs.join(' · ')}
-                        </div>
-                      )}
-
-                      {missing.length > 0 && (
-                        <div className="text-xs font-medium text-rose-700 dark:text-rose-300">
-                          <span className="font-semibold">بيانات ناقصة/غير مؤكدة: </span>
-                          {missing.join(' · ')}
-                        </div>
-                      )}
-
-                      {cand.requiresPharmacistReview && !cand.isLinked && (
-                        <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                          تنبيه: يتطلب مراجعة الصيدلي وقراره الصريح قبل الاعتماد.
-                        </div>
-                      )}
+                      <div className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                        {diffs.join(' · ')}
+                      </div>
                     </div>
 
                     <button
@@ -5732,9 +5632,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                       className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold shrink-0 transition-colors ${
                         cand.isLinked
                           ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          : cand.requiresPharmacistReview
-                            ? 'border border-amber-500 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                            : 'border border-sky-600 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40'
+                          : 'border border-sky-600 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40'
                       }`}
                     >
                       {cand.isLinked ? (
@@ -5745,7 +5643,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                       ) : (
                         <>
                           <Link2 className="w-3.5 h-3.5" />
-                          <span>{cand.requiresPharmacistReview ? 'مراجعة واعتماد كبديل' : 'اعتماد كبديل'}</span>
+                          <span>اعتماد كبديل</span>
                         </>
                       )}
                     </button>
