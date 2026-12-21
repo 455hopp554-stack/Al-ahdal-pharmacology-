@@ -951,6 +951,7 @@ function buildCreateDocPayload(
         monitoringParameters: clampStr(r.monitoringParameters, 10000),
         marketingCompany: clampStr(r.marketingCompany, 500),
         registrationNumber: clampStr(r.registrationNumber, 300),
+        categoryGroupId: optId(r.categoryGroupId),
         deleted: false,
         createdAt: clampStr(typeof r.createdAt === 'string' && r.createdAt.trim() ? r.createdAt : now, 64),
         updatedAt: clampStr(typeof r.updatedAt === 'string' && r.updatedAt.trim() ? r.updatedAt : now, 64),
@@ -1540,7 +1541,7 @@ const ALLOWED_REMOTE_KEYS_BY_ENTITY: Partial<Record<SyncEntityType, Set<string>>
     'administrationInstructions', 'overdoseManagement', 'pharmacodynamics',
     'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
     'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
-    'overdose', 'monitoringParameters', 'marketingCompany', 'registrationNumber',
+    'overdose', 'monitoringParameters', 'marketingCompany', 'registrationNumber', 'categoryGroupId',
     'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt',
   ]),
   drugBarcodes: new Set([
@@ -2601,6 +2602,7 @@ function mapFirestoreDocToLocal(
       ...(d.monitoringParameters ? { monitoringParameters: String(d.monitoringParameters) } : {}),
       ...(d.marketingCompany ? { marketingCompany: String(d.marketingCompany) } : {}),
       ...(d.registrationNumber ? { registrationNumber: String(d.registrationNumber) } : {}),
+      ...(d.categoryGroupId ? { categoryGroupId: String(d.categoryGroupId) } : {}),
       createdAt: String(d.createdAt || d.updatedAt || new Date().toISOString()),
       updatedAt: String(d.updatedAt || new Date().toISOString()),
     };

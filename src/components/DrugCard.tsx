@@ -6,6 +6,7 @@ import {
   GitCompareArrows,
   Heart,
   Image as ImageIcon,
+  Info,
   Square,
   Store,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ interface DrugCardProps {
   bulkSelectMode?: boolean;
   isBulkSelected?: boolean;
   onToggleBulkSelect?: (drugId: string) => void;
+  otherCategoriesCount?: number;
 }
 
 const DrugCardInner: React.FC<DrugCardProps> = ({
@@ -40,6 +42,7 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
   bulkSelectMode = false,
   isBulkSelected = false,
   onToggleBulkSelect,
+  otherCategoriesCount = 0,
 }) => {
   const images = useMemo(() => (Array.isArray(drug.images) ? drug.images : []), [drug.images]);
   const ingredients = useMemo(
@@ -146,8 +149,18 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
       <div className="p-4 flex-1 flex flex-col gap-3">
         {/* Top Row: Category hierarchy + open file / bulk controls */}
         <div className="flex items-start justify-between gap-2 min-w-0">
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 space-y-1">
             <CategoryHierarchyBadges categoryId={drug.categoryId} categories={categories} compact />
+            {otherCategoriesCount > 0 && (
+              <div className="flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 leading-tight">
+                <Info className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {otherCategoriesCount === 1
+                    ? 'مصنف أيضاً في تصنيف آخر'
+                    : `مصنف أيضاً في ${otherCategoriesCount} تصنيفات أخرى`}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">

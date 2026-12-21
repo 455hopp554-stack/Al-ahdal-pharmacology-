@@ -483,14 +483,23 @@ function isDuplicateDrugForRestore(
     ingredients: candidateExtras?.ingredients,
   };
 
-  const existingInputs: Array<Drug & ConflictDrugInput> = existingDrugs.map((d) => {
-    const ext = existingExtrasMap?.get(d.id);
-    return {
-      ...d,
-      barcodes: ext?.barcodes,
-      ingredients: ext?.ingredients,
-    };
-  });
+  const candidateGroupId = (candidate.categoryGroupId || '').trim();
+  const existingInputs: Array<Drug & ConflictDrugInput> = existingDrugs
+    .filter((d) => {
+      // Allow restoring independent cross-category copies that belong to the same drug group
+      if (candidateGroupId && (d.categoryGroupId || '').trim() === candidateGroupId) {
+        return (d.categoryId || null) === (candidate.categoryId || null);
+      }
+      return true;
+    })
+    .map((d) => {
+      const ext = existingExtrasMap?.get(d.id);
+      return {
+        ...d,
+        barcodes: ext?.barcodes,
+        ingredients: ext?.ingredients,
+      };
+    });
 
   const evaluation = evaluateDrugConflict(candInput, existingInputs);
   if (evaluation.status === 'confirmed_duplicate' && evaluation.matchedDrug) {

@@ -214,6 +214,7 @@
         "monitoringParameters": { "type": "string", "maxLength": 10000 },
         "marketingCompany": { "type": "string", "maxLength": 500 },
         "registrationNumber": { "type": "string", "maxLength": 300 },
+        "categoryGroupId": { "type": "string", "maxLength": 128 },
         "deleted": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 },

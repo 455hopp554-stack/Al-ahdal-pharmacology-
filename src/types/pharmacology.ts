@@ -84,6 +84,8 @@ export interface Drug {
   // Section 6: Additional commercial & registration details
   marketingCompany?: string;
   registrationNumber?: string;
+  // Optional internal reference grouping completely independent copies of the same drug across different categories.
+  categoryGroupId?: string;
   createdAt: string;
   updatedAt: string;
 }

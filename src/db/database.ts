@@ -1654,6 +1654,7 @@ export interface DrugSavePayload {
   monitoringParameters?: string;
   marketingCompany?: string;
   registrationNumber?: string;
+  categoryGroupId?: string;
   ingredients: Array<{
     id?: string;
     name: string;
@@ -1698,6 +1699,7 @@ export interface DrugSavePayload {
   linkedAlternativeIds?: Array<{ drugId: string; matchType: AlternativeMatchType }>;
   // Transient pre-save control flags (never persisted to IndexedDB Drug record)
   allowDuplicateOverride?: boolean;
+  allowCrossCategoryDuplicate?: boolean;
   intakeSource?: DrugIntakeSource;
   skipIdentityConflictOnEdit?: boolean;
 }
@@ -1768,6 +1770,7 @@ const DRUG_FIELD_LABELS: Record<keyof Drug, string> = {
   monitoringParameters: 'المراقبة والفحوصات',
   marketingCompany: 'الشركة المسوقة',
   registrationNumber: 'رقم التسجيل الدوائي',
+  categoryGroupId: 'معرّف مجموعة النسخ عبر التصنيفات',
   createdAt: 'تاريخ الإضافة',
   updatedAt: 'تاريخ التحديث',
 };
@@ -1827,11 +1830,19 @@ export interface BarcodeConflictInfo {
 export async function findBarcodeConflict(
   rawCode: string,
   excludeDrugId?: string,
-  excludeBarcodeId?: string
+  excludeBarcodeId?: string,
+  options?: { allowedGroupId?: string; targetCategoryId?: string | null }
 ): Promise<BarcodeConflictInfo | null> {
   const parsed = parseGS1Barcode(rawCode);
   if (!parsed.primaryCode) return null;
   const db = await getDB();
+
+  const isAllowedSiblingCopy = (owner: Drug): boolean => {
+    if (!options?.allowedGroupId) return false;
+    if (!owner.categoryGroupId || owner.categoryGroupId !== options.allowedGroupId) return false;
+    if (options.targetCategoryId === undefined) return false;
+    return (owner.categoryId || null) !== (options.targetCategoryId || null);
+  };
 
   // O(1) indexed fast-path check first
   const [indexedBarcodes, indexedDrugs] = await Promise.all([
@@ -1842,6 +1853,7 @@ export async function findBarcodeConflict(
     if (excludeBarcodeId && bc.id === excludeBarcodeId) continue;
     const owner = await db.get('drugs', bc.drugId);
     if (owner) {
+      if (owner.id !== excludeDrugId && isAllowedSiblingCopy(owner)) continue;
       return {
         type: owner.id === excludeDrugId ? 'same-drug' : 'other-drug',
         drug: owner,
@@ -1851,6 +1863,7 @@ export async function findBarcodeConflict(
   }
   for (const d of indexedDrugs) {
     if (d.id === excludeDrugId && excludeBarcodeId) continue;
+    if (d.id !== excludeDrugId && isAllowedSiblingCopy(d)) continue;
     return {
       type: d.id === excludeDrugId ? 'same-drug' : 'other-drug',
       drug: d,
@@ -1869,6 +1882,7 @@ export async function findBarcodeConflict(
     if (bc.code && barcodesMatch(bc.code, parsed)) {
       const owner = drugMap.get(bc.drugId);
       if (owner) {
+        if (owner.id !== excludeDrugId && isAllowedSiblingCopy(owner)) continue;
         return {
           type: owner.id === excludeDrugId ? 'same-drug' : 'other-drug',
           drug: owner,
@@ -1882,6 +1896,7 @@ export async function findBarcodeConflict(
   for (const d of allDrugs) {
     if (d.barcode && barcodesMatch(d.barcode, parsed)) {
       if (d.id === excludeDrugId && excludeBarcodeId) continue;
+      if (d.id !== excludeDrugId && isAllowedSiblingCopy(d)) continue;
       return {
         type: d.id === excludeDrugId ? 'same-drug' : 'other-drug',
         drug: d,
@@ -2027,7 +2042,10 @@ export async function addDrugBarcode(input: {
     const cleanCode = normalizePreservedBarcodeString(input.code);
     if (!cleanCode) throw new Error('يرجى إدخال رقم الباركود أولاً.');
 
-    const conflict = await findBarcodeConflict(cleanCode, drug.id);
+    const conflict = await findBarcodeConflict(cleanCode, drug.id, undefined, {
+      allowedGroupId: drug.categoryGroupId,
+      targetCategoryId: drug.categoryId,
+    });
     if (conflict) {
       if (conflict.type === 'same-drug') {
         throw new Error(`الباركود "${cleanCode}" مضاف مسبقاً لهذا الدواء.`);
@@ -2184,7 +2202,10 @@ export async function updateDrugBarcode(
     if (!nextCode) throw new Error('لا يمكن ترك رقم الباركود فارغاً.');
 
     if (nextCode !== existing.code) {
-      const conflict = await findBarcodeConflict(nextCode, existing.drugId, existing.id);
+      const conflict = await findBarcodeConflict(nextCode, existing.drugId, existing.id, {
+        allowedGroupId: drug?.categoryGroupId,
+        targetCategoryId: drug?.categoryId,
+      });
       if (conflict) {
         if (conflict.type === 'same-drug') {
           throw new Error(`الباركود "${nextCode}" مسجل مسبقاً لهذا الدواء.`);
@@ -2776,6 +2797,26 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
 
     const trimmedBarcodeInput = normalizePreservedBarcodeString(payload.barcode || '');
 
+    const effectiveGroupId = (payload.categoryGroupId || existing?.categoryGroupId || '').trim() || undefined;
+    const targetCatNorm = payload.categoryId || null;
+
+    // Guard: prevent moving an existing sibling copy into the exact same category as another copy of the same group
+    if (existing && effectiveGroupId && (existing.categoryId || null) !== targetCatNorm) {
+      const allDrugsForGroupCheck = await db.getAll('drugs');
+      const sameCatSibling = allDrugsForGroupCheck.find(
+        (d) =>
+          d.id !== drugId &&
+          (d.categoryGroupId || '').trim() === effectiveGroupId &&
+          (d.categoryId || null) === targetCatNorm
+      );
+      if (sameCatSibling) {
+        const dupName = sameCatSibling.brandName || sameCatSibling.genericName || 'الدواء';
+        throw new Error(
+          `توجد نسخة أخرى من "${dupName}" داخل نفس التصنيف المحدد بالفعل. اختر تصنيفاً مختلفاً أو عدّل النسخة الموجودة فيه.`
+        );
+      }
+    }
+
     // Pre-save authoritative conflict & anti-duplication inspection inside write lock
     if (!payload.skipIdentityConflictOnEdit || !existing) {
       const allSnapshotDrugs = await assembleConflictSnapshotDrugs(db);
@@ -2801,32 +2842,39 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
       );
 
       if (evaluation.status === 'confirmed_duplicate') {
-        const auditId = await writeDrugIntakeConflictRecord(db, {
-          source: payload.intakeSource || 'manual_form',
-          conflictStatus: 'confirmed_duplicate',
-          relation: evaluation.relation,
-          relationLabelAr: evaluation.relationLabelAr,
-          auditStatus: 'blocked',
-          matchScore: evaluation.matchScore,
-          reasonAr: evaluation.reasonAr,
-          candidate: {
-            brandName: payload.brandName,
-            genericName: payload.genericName,
-            strength: payload.strength,
-            dosageForm: payload.dosageForm,
-            administration: payload.administration,
-            barcode: trimmedBarcodeInput,
-          },
-          matchedDrug: evaluation.matchedDrug,
-          differencesAr: evaluation.differencesAr,
-          similaritiesAr: evaluation.similaritiesAr,
-        });
-        throw new DrugConflictError(
-          evaluation.reasonAr,
-          evaluation.relation === 'barcode_conflict' ? 'BARCODE_CONFLICT' : 'CONFIRMED_DUPLICATE',
-          evaluation,
-          auditId
+        const matchedCatNorm = evaluation.matchedDrug?.categoryId || null;
+        const isCrossCategoryMatch = Boolean(
+          evaluation.matchedDrug && matchedCatNorm !== targetCatNorm
         );
+
+        if (!(isCrossCategoryMatch && payload.allowCrossCategoryDuplicate)) {
+          const auditId = await writeDrugIntakeConflictRecord(db, {
+            source: payload.intakeSource || 'manual_form',
+            conflictStatus: 'confirmed_duplicate',
+            relation: evaluation.relation,
+            relationLabelAr: evaluation.relationLabelAr,
+            auditStatus: 'blocked',
+            matchScore: evaluation.matchScore,
+            reasonAr: evaluation.reasonAr,
+            candidate: {
+              brandName: payload.brandName,
+              genericName: payload.genericName,
+              strength: payload.strength,
+              dosageForm: payload.dosageForm,
+              administration: payload.administration,
+              barcode: trimmedBarcodeInput,
+            },
+            matchedDrug: evaluation.matchedDrug,
+            differencesAr: evaluation.differencesAr,
+            similaritiesAr: evaluation.similaritiesAr,
+          });
+          throw new DrugConflictError(
+            evaluation.reasonAr,
+            evaluation.relation === 'barcode_conflict' ? 'BARCODE_CONFLICT' : 'CONFIRMED_DUPLICATE',
+            evaluation,
+            auditId
+          );
+        }
       }
 
       if (evaluation.status === 'needs_review' && !existing) {
@@ -2903,7 +2951,10 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
         throw new Error(`الباركود "${code}" مكرر داخل قائمة باركودات هذا الدواء.`);
       }
       seenCodes.add(code);
-      const conflict = await findBarcodeConflict(code, drugId);
+      const conflict = await findBarcodeConflict(code, drugId, undefined, {
+        allowedGroupId: effectiveGroupId,
+        targetCategoryId: targetCatNorm,
+      });
       const exc = (item.exceptionReason || payload.barcodeExceptionReason || '').trim();
       if (conflict && conflict.type === 'other-drug' && !exc) {
         const dupName = conflict.drug.brandName || conflict.drug.genericName || 'دواء آخر';
@@ -2925,7 +2976,10 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
       });
     }
     if (trimmedBarcodeInput && !seenCodes.has(trimmedBarcodeInput)) {
-      const conflict = await findBarcodeConflict(trimmedBarcodeInput, drugId);
+      const conflict = await findBarcodeConflict(trimmedBarcodeInput, drugId, undefined, {
+        allowedGroupId: effectiveGroupId,
+        targetCategoryId: targetCatNorm,
+      });
       const exc = (payload.barcodeExceptionReason || '').trim();
       if (conflict && conflict.type === 'other-drug' && !exc) {
         const dupName = conflict.drug.brandName || conflict.drug.genericName || 'دواء آخر';
@@ -2949,7 +3003,10 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
     }
   } else {
     if (trimmedBarcodeInput) {
-      const conflict = await findBarcodeConflict(trimmedBarcodeInput, drugId);
+      const conflict = await findBarcodeConflict(trimmedBarcodeInput, drugId, undefined, {
+        allowedGroupId: effectiveGroupId,
+        targetCategoryId: targetCatNorm,
+      });
       const exc = (payload.barcodeExceptionReason || '').trim();
       if (conflict && conflict.type === 'other-drug' && !exc) {
         const dupName = conflict.drug.brandName || conflict.drug.genericName || 'دواء آخر';
@@ -3048,6 +3105,7 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
     monitoringParameters: fmtRichOpt(payload.monitoringParameters),
     marketingCompany: fmtPlainOpt(payload.marketingCompany),
     registrationNumber: cleanOptionalText(payload.registrationNumber),
+    ...(effectiveGroupId ? { categoryGroupId: effectiveGroupId } : {}),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -3351,6 +3409,414 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
     }
 
     return drugId;
+  });
+}
+
+/**
+ * Creates a completely independent, full, lossless copy of an existing drug record inside a
+ * different category. Every sub-record (ingredients, barcodes, raw uncompressed images/blobs,
+ * interactions, alternatives, notes & note attachments, references, translations, and metadata)
+ * receives fresh independent IDs so editing or deleting either copy NEVER affects the other.
+ * Both records share only the immutable internal reference `categoryGroupId` so the blue
+ * cross-category notice always reflects all categories containing copies of this drug.
+ */
+export async function cloneDrugToCategory(
+  sourceDrugId: string,
+  targetCategoryId: string | null
+): Promise<string> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const source = await db.get('drugs', sourceDrugId);
+    if (!source) {
+      throw new Error('لم يتم العثور على الدواء الأصلي المراد نسخه.');
+    }
+
+    const normalizedTargetCat = targetCategoryId || null;
+    if ((source.categoryId || null) === normalizedTargetCat) {
+      throw new Error('لا يمكن نسخ الدواء إلى نفس التصنيف الموجود فيه حالياً.');
+    }
+
+    const groupId = (source.categoryGroupId || '').trim() || `grp-${generateId()}`;
+
+    // Prevent unintended duplicates inside the target category for the same drug group
+    const allDrugs = await db.getAll('drugs');
+    const existingInTarget = allDrugs.find(
+      (d) =>
+        (d.categoryId || null) === normalizedTargetCat &&
+        (d.id === source.id ||
+          ((d.categoryGroupId || '').trim() && (d.categoryGroupId || '').trim() === groupId))
+    );
+    if (existingInTarget) {
+      const catName = normalizedTargetCat ? (await db.get('categories', normalizedTargetCat))?.nameAr : 'غير مصنف';
+      throw new Error(
+        `توجد نسخة من هذا الدواء بالفعل داخل تصنيف "${catName || 'المحدد'}".`
+      );
+    }
+
+    const now = new Date().toISOString();
+    const newDrugId = generateId();
+    const syncBatch: Array<{
+      entityType: SyncEntityType;
+      entityId: string;
+      action: SyncQueueAction;
+      updatedAt: string;
+      baseUpdatedAt?: string | null;
+    }> = [];
+
+    // Ensure the source drug carries the internal immutable group reference ONLY
+    // (zero modification to any clinical text, image, barcode, note, or interaction).
+    if (!(source.categoryGroupId || '').trim()) {
+      const updatedSource: Drug = {
+        ...source,
+        categoryGroupId: groupId,
+        updatedAt: now,
+      };
+      await db.put('drugs', updatedSource);
+      syncBatch.push({
+        entityType: 'drugs',
+        entityId: source.id,
+        action: 'upsert',
+        updatedAt: now,
+        baseUpdatedAt: source.updatedAt || null,
+      });
+    }
+
+    // Read all source sub-records in parallel (raw Blobs are copied losslessly without re-encoding)
+    const [
+      srcIngs,
+      srcImgs,
+      srcBarcodes,
+      srcInts,
+      srcAltA,
+      srcAltB,
+      srcNotes,
+      srcRefs,
+      srcTrans,
+      srcSfdaMeta,
+      srcEnSections,
+      targetCatObj,
+      sourceCatObj,
+    ] = await Promise.all([
+      db.getAllFromIndex('activeIngredients', 'by-drugId', source.id),
+      db.getAllFromIndex('drugImages', 'by-drugId', source.id),
+      db.getAllFromIndex('drugBarcodes', 'by-drugId', source.id),
+      db.getAllFromIndex('drugInteractions', 'by-drugId', source.id),
+      db.getAllFromIndex('alternatives', 'by-drugId', source.id),
+      db.getAllFromIndex('alternatives', 'by-alternativeDrugId', source.id),
+      db.getAllFromIndex('notes', 'by-drugId', source.id),
+      db.getAllFromIndex('medicalReferences', 'by-drugId', source.id),
+      db.getAllFromIndex('drugTranslations', 'by-drugId', source.id),
+      db.get('syncMeta', `drug_sfda_meta_${source.id}`),
+      db.get('syncMeta', `drug_leaflet_en_${source.id}`),
+      normalizedTargetCat ? db.get('categories', normalizedTargetCat) : Promise.resolve(undefined),
+      source.categoryId ? db.get('categories', source.categoryId) : Promise.resolve(undefined),
+    ]);
+
+    // 1. Standalone full Drug record copy
+    const clonedDrug: Drug = {
+      ...source,
+      id: newDrugId,
+      categoryId: normalizedTargetCat,
+      categoryGroupId: groupId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.put('drugs', clonedDrug);
+    syncBatch.push({
+      entityType: 'drugs',
+      entityId: newDrugId,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt: null,
+    });
+
+    // 2. Active ingredients (fresh IDs)
+    if (srcIngs.length > 0) {
+      const tx = db.transaction('activeIngredients', 'readwrite');
+      for (const ing of srcIngs) {
+        const newId = generateId();
+        await tx.store.put({
+          ...ing,
+          id: newId,
+          drugId: newDrugId,
+        });
+        syncBatch.push({
+          entityType: 'activeIngredients',
+          entityId: newId,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        });
+      }
+      await tx.done;
+    }
+
+    // 3. Images (lossless Blob clone, remapped enhancedFromImageId)
+    if (srcImgs.length > 0) {
+      const imageIdMap = new Map<string, string>();
+      for (const img of srcImgs) {
+        imageIdMap.set(img.id, generateId());
+      }
+      const tx = db.transaction('drugImages', 'readwrite');
+      for (const img of srcImgs) {
+        const newImgId = imageIdMap.get(img.id)!;
+        const mime = img.mimeType || img.blob.type || 'image/jpeg';
+        const clonedBlob = img.blob.slice(0, img.blob.size, mime);
+        const mappedEnhancedFrom = img.enhancedFromImageId
+          ? imageIdMap.get(img.enhancedFromImageId) || img.enhancedFromImageId
+          : undefined;
+        await tx.store.put({
+          ...img,
+          id: newImgId,
+          drugId: newDrugId,
+          blob: clonedBlob,
+          mimeType: mime,
+          ...(mappedEnhancedFrom ? { enhancedFromImageId: mappedEnhancedFrom } : {}),
+          createdAt: now,
+        });
+        syncBatch.push({
+          entityType: 'drugImages',
+          entityId: newImgId,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        });
+      }
+      await tx.done;
+    }
+
+    // 4. Barcodes (fresh independent IDs, preserving exact codes & primary flag)
+    if (srcBarcodes.length > 0) {
+      const tx = db.transaction('drugBarcodes', 'readwrite');
+      for (const bc of srcBarcodes) {
+        const newBcId = generateId();
+        await tx.store.put({
+          ...bc,
+          id: newBcId,
+          drugId: newDrugId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        syncBatch.push({
+          entityType: 'drugBarcodes',
+          entityId: newBcId,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        });
+      }
+      await tx.done;
+    }
+
+    // 5. Drug interactions (fresh independent IDs)
+    if (srcInts.length > 0) {
+      const tx = db.transaction('drugInteractions', 'readwrite');
+      for (const inter of srcInts) {
+        const newIntId = generateId();
+        await tx.store.put({
+          ...inter,
+          id: newIntId,
+          drugId: newDrugId,
+        });
+        syncBatch.push({
+          entityType: 'drugInteractions',
+          entityId: newIntId,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        });
+      }
+      await tx.done;
+    }
+
+    // 6. Alternatives (fresh independent AlternativeLink entries to same partners, no self-link)
+    const partnerMap = new Map<string, AlternativeLink>();
+    for (const link of srcAltA) {
+      if (link.alternativeDrugId && link.alternativeDrugId !== source.id && link.alternativeDrugId !== newDrugId) {
+        if (!partnerMap.has(link.alternativeDrugId)) partnerMap.set(link.alternativeDrugId, link);
+      }
+    }
+    for (const link of srcAltB) {
+      if (link.drugId && link.drugId !== source.id && link.drugId !== newDrugId) {
+        if (!partnerMap.has(link.drugId)) partnerMap.set(link.drugId, link);
+      }
+    }
+    if (partnerMap.size > 0) {
+      const tx = db.transaction('alternatives', 'readwrite');
+      for (const [partnerId, srcLink] of partnerMap.entries()) {
+        const newLinkId = generateId();
+        await tx.store.put({
+          id: newLinkId,
+          drugId: newDrugId,
+          alternativeDrugId: partnerId,
+          matchType: srcLink.matchType,
+          notes: srcLink.notes,
+          createdAt: now,
+        });
+        syncBatch.push({
+          entityType: 'alternatives',
+          entityId: newLinkId,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        });
+      }
+      await tx.done;
+    }
+
+    // 7. Pharmacist notes & note attachments (fresh IDs + lossless Blob clone)
+    if (srcNotes.length > 0) {
+      const noteAttGroups = await Promise.all(
+        srcNotes.map(async (n) => ({
+          note: n,
+          attachments: await db.getAllFromIndex('noteAttachments', 'by-noteId', n.id),
+        }))
+      );
+      const noteTx = db.transaction('notes', 'readwrite');
+      const attTx = db.transaction('noteAttachments', 'readwrite');
+      for (const { note, attachments } of noteAttGroups) {
+        const newNoteId = generateId();
+        await noteTx.store.put({
+          ...note,
+          id: newNoteId,
+          drugId: newDrugId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        syncBatch.push({
+          entityType: 'notes',
+          entityId: newNoteId,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        });
+        for (const att of attachments) {
+          const newAttId = generateId();
+          const mime = att.mimeType || att.blob.type || 'application/octet-stream';
+          await attTx.store.put({
+            ...att,
+            id: newAttId,
+            noteId: newNoteId,
+            blob: att.blob.slice(0, att.blob.size, mime),
+            mimeType: mime,
+            createdAt: now,
+          });
+          syncBatch.push({
+            entityType: 'noteAttachments',
+            entityId: newAttId,
+            action: 'upsert',
+            updatedAt: now,
+            baseUpdatedAt: null,
+          });
+        }
+      }
+      await noteTx.done;
+      await attTx.done;
+    }
+
+    // 8. Medical references (fresh independent IDs)
+    if (srcRefs.length > 0) {
+      const tx = db.transaction('medicalReferences', 'readwrite');
+      for (const ref of srcRefs) {
+        const newRefId = generateId();
+        await tx.store.put({
+          ...ref,
+          id: newRefId,
+          drugId: newDrugId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        syncBatch.push({
+          entityType: 'medicalReferences',
+          entityId: newRefId,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        });
+      }
+      await tx.done;
+    }
+
+    // 9. Saved field translations (fresh independent IDs)
+    if (srcTrans.length > 0) {
+      const tx = db.transaction('drugTranslations', 'readwrite');
+      for (const tr of srcTrans) {
+        const safeFieldKey = (tr.fieldKey || 'field').replace(/[^a-zA-Z0-9_-]/g, '_');
+        const newTransId = `${newDrugId}__${safeFieldKey}`;
+        await tx.store.put({
+          ...tr,
+          id: newTransId,
+          drugId: newDrugId,
+          previousVersions: Array.isArray(tr.previousVersions)
+            ? tr.previousVersions.map((v) => ({ ...v }))
+            : undefined,
+          createdAt: now,
+          updatedAt: now,
+        });
+        syncBatch.push({
+          entityType: 'drugTranslations',
+          entityId: newTransId,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        });
+      }
+      await tx.done;
+    }
+
+    // 10. Per-drug local metadata clones (SFDA price history & bilingual leaflet JSON)
+    if (srcSfdaMeta?.value) {
+      await db.put('syncMeta', {
+        key: `drug_sfda_meta_${newDrugId}`,
+        value: JSON.parse(JSON.stringify(srcSfdaMeta.value)),
+        updatedAt: now,
+      });
+    }
+    if (srcEnSections?.value) {
+      await db.put('syncMeta', {
+        key: `drug_leaflet_en_${newDrugId}`,
+        value: JSON.parse(JSON.stringify(srcEnSections.value)),
+        updatedAt: now,
+      });
+    }
+
+    // 11. Change history record
+    const displayName = clonedDrug.brandName || clonedDrug.genericName || 'دواء';
+    const srcCatLabel = sourceCatObj?.nameAr || sourceCatObj?.nameEn || 'غير مصنف';
+    const dstCatLabel = targetCatObj?.nameAr || targetCatObj?.nameEn || 'غير مصنف';
+    const historyEntry: ChangeHistoryEntry = {
+      id: generateId(),
+      entityType: 'drug',
+      entityId: newDrugId,
+      entityName: displayName,
+      action: 'create',
+      summary: `تم إنشاء نسخة كاملة ومستقلة من الدواء "${displayName}" من تصنيف "${srcCatLabel}" إلى "${dstCatLabel}"`,
+      timestamp: now,
+    };
+    await db.put('changeHistory', historyEntry);
+    syncBatch.push({
+      entityType: 'changeHistory',
+      entityId: historyEntry.id,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt: null,
+    });
+
+    await queueSyncEntries(syncBatch);
+
+    if (!isUndoSuspended()) {
+      pushDbUndoEntry({
+        label: `نسخ الدواء "${displayName}" إلى "${dstCatLabel}"`,
+        undo: async () => {
+          await deleteDrug(newDrugId, false);
+        },
+        redo: async () => {
+          await cloneDrugToCategory(source.id, normalizedTargetCat);
+        },
+      });
+    }
+
+    return newDrugId;
   });
 }
 

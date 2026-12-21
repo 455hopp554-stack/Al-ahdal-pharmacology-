@@ -237,6 +237,11 @@ export function findExistingDuplicateDrugGroups(drugs: DrugFull[]): DuplicateDru
       const other = drugs[j];
       if (consumed.has(other.id)) continue;
 
+      // Cross-category copies are allowed and independent; only flag duplicates inside the same category
+      const baseCat = base.categoryId || null;
+      const otherCat = other.categoryId || null;
+      if (baseCat !== otherCat) continue;
+
       const evaluation = evaluateDrugConflict(other, [base]);
       if (evaluation.status === 'confirmed_duplicate') {
         cluster.push(other);

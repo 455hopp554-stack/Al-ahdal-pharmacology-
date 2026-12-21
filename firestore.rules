@@ -187,12 +187,14 @@ service cloud.firestore {
           'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
           'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
           'overdose', 'monitoringParameters', 'marketingCompany', 'registrationNumber',
+          'categoryGroupId',
           'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
         ])
         && data.id == drugId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && (!('categoryId' in data) || isOptionalIdOrNull(data.categoryId))
+        && (!('categoryGroupId' in data) || isOptionalIdOrNull(data.categoryGroupId))
         && isValidDrugCoreFields(data)
         && isValidDrugDosingFields(data)
         && isValidDrugClinicalFields(data)
@@ -867,9 +869,11 @@ service cloud.firestore {
               'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
               'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
               'overdose', 'monitoringParameters', 'marketingCompany', 'registrationNumber',
+              'categoryGroupId',
               'deleted', 'updatedAt', 'serverUpdatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['categoryGroupId', 'updatedAt', 'serverUpdatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
           );
         allow delete: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);

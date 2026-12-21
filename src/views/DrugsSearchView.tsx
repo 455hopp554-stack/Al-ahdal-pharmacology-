@@ -38,6 +38,7 @@ import {
   type PreparedBilingualSearchEntry,
 } from '../utils/bilingualSearch';
 import { compareDrugsMarketAvailabilityFirst } from '../utils/drugSorting';
+import { buildOtherCategoryCopyCountMap } from '../utils/multiCategoryDrug';
 import { stripRichTextFormatting } from '../utils/richText';
 import { DrugCard } from '../components/DrugCard';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
@@ -381,6 +382,7 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
   ]);
 
   const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
+  const otherCopyCountMap = useMemo(() => buildOtherCategoryCopyCountMap(drugs), [drugs]);
   const validDrugIdSet = useMemo(() => new Set(drugs.map((d) => d.id)), [drugs]);
   const activeSelectedIds = useMemo(
     () => Array.from(selectedIds).filter((id) => validDrugIdSet.has(id)),
@@ -1027,6 +1029,7 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
                 bulkSelectMode={bulkMode}
                 isBulkSelected={selectedIds.has(drug.id)}
                 onToggleBulkSelect={handleToggleBulkSelect}
+                otherCategoriesCount={otherCopyCountMap.get(drug.id) || 0}
               />
             ))}
           </div>

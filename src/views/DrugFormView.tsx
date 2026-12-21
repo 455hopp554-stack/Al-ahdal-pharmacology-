@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -17,6 +18,7 @@ import {
   GitCompareArrows,
   History,
   ImagePlus,
+  Info,
   Link2,
   Loader2,
   Plus,
@@ -60,6 +62,7 @@ import {
 } from '../services/cloudSyncLazy';
 import {
   capitalizeFirstLetter,
+  cloneDrugToCategory,
   deleteDrugFieldTranslation,
   DrugConflictError,
   generateId,
@@ -121,6 +124,10 @@ import {
   getOrderedSubtreeUnderParent,
   splitCategoriesByFiveLevels,
 } from '../utils/categoriesTree';
+import {
+  buildCategoryPathLabel,
+  isDifferentCategory,
+} from '../utils/multiCategoryDrug';
 import { BlobImage } from '../components/BlobImage';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { CameraCaptureModal, type CameraCaptureEnhancedPayload } from '../components/CameraCaptureModal';
@@ -525,6 +532,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
   const [conflictPreviewEvaluation, setConflictPreviewEvaluation] =
     useState<DrugConflictEvaluationResult<DrugFull> | null>(null);
   const [conflictLogOpen, setConflictLogOpen] = useState(false);
+  const [cloningCopy, setCloningCopy] = useState(false);
 
   const pastSnapshotsRef = useRef<FormUndoSnapshot[]>([]);
   const futureSnapshotsRef = useRef<FormUndoSnapshot[]>([]);
@@ -2123,16 +2131,27 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     for (const rawCode of candidateCodes) {
       const parsed = parseGS1Barcode(rawCode);
       if (!parsed.primaryCode) continue;
-      const hit = allDrugs.find(
-        (d) =>
-          d.id !== editingDrug?.id &&
-          ((d.barcode && barcodesMatch(d.barcode, parsed)) ||
-            (Array.isArray(d.barcodes) && d.barcodes.some((bc) => bc.code && barcodesMatch(bc.code, parsed))))
-      );
+      const hit = allDrugs.find((d) => {
+        if (d.id === editingDrug?.id) return false;
+        // Sibling copies sharing categoryGroupId in a DIFFERENT category may legitimately share barcodes
+        if (
+          editingDrug?.categoryGroupId &&
+          d.categoryGroupId &&
+          editingDrug.categoryGroupId === d.categoryGroupId &&
+          isDifferentCategory(categoryId, d.categoryId)
+        ) {
+          return false;
+        }
+        return (
+          (d.barcode && barcodesMatch(d.barcode, parsed)) ||
+          (Array.isArray(d.barcodes) &&
+            d.barcodes.some((bc) => bc.code && barcodesMatch(bc.code, parsed)))
+        );
+      });
       if (hit) return hit;
     }
     return null;
-  }, [barcode, barcodesDraft, allDrugs, editingDrug?.id]);
+  }, [barcode, barcodesDraft, allDrugs, editingDrug?.id, editingDrug?.categoryGroupId, categoryId]);
 
   const rawDuplicateCandidate = useMemo(
     () => ({
@@ -2172,6 +2191,20 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
   const duplicateMatchKey = duplicateDrugMatch
     ? `${duplicateDrugMatch.drug.id}:${duplicateDrugMatch.level}`
     : null;
+
+  const isCrossCategoryDuplicateMatch = Boolean(
+    !editingDrug &&
+      duplicateDrugMatch &&
+      isDifferentCategory(categoryId, duplicateDrugMatch.drug.categoryId) &&
+      (duplicateDrugMatch.tier === 'confirmed_duplicate' ||
+        duplicateDrugMatch.evaluation?.relation === 'barcode_conflict')
+  );
+
+  const isCrossCategoryBarcodeMatch = Boolean(
+    !editingDrug &&
+      duplicateBarcodeDrug &&
+      isDifferentCategory(categoryId, duplicateBarcodeDrug.categoryId)
+  );
 
   useEffect(() => {
     setAllowDuplicateSaveOverride(false);
@@ -2792,7 +2825,12 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
           setConflictPreviewEvaluation(null);
           setConflictVerification(lockOnly);
           setConflictModalOpen(true);
-          setError(lockOnly.evaluation.reasonAr);
+          const matchedDrug = lockOnly.evaluation.matchedDrug || lockOnly.evaluation.barcodeConflictDrug;
+          if (matchedDrug && isDifferentCategory(categoryId, matchedDrug.categoryId)) {
+            setError('');
+          } else {
+            setError(lockOnly.evaluation.reasonAr);
+          }
           window.scrollTo({ top: 0, behavior: 'smooth' });
           return;
         }
@@ -2957,6 +2995,37 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     }
   };
 
+  const handleCloneMatchedToCategory = async (
+    sourceDrugId: string,
+    targetCatId: string | null
+  ) => {
+    if (cloningCopy) return;
+    setCloningCopy(true);
+    setError('');
+    const activeVer = conflictVerification;
+    try {
+      const newDrugId = await cloneDrugToCategory(sourceDrugId, targetCatId);
+      if (activeVer) {
+        void releaseServerIntakeLockClient(activeVer.lockToken, true, newDrugId);
+      }
+      setConflictModalOpen(false);
+      setConflictVerification(null);
+      setConflictPreviewEvaluation(null);
+      clearDrugFormDraft();
+      void clearDraftImages('form');
+      onClearSmartDraft?.();
+      await onDataChanged?.();
+      onSaved(newDrugId);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'تعذر نسخ ملف الدواء إلى التصنيف الجديد.'
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } finally {
+      setCloningCopy(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!brandName.trim() && !genericName.trim()) {
@@ -2965,6 +3034,31 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       return;
     }
     if (duplicateBarcodeDrug && !(isSuperAdmin && barcodeExceptionReason.trim())) {
+      if (isCrossCategoryBarcodeMatch) {
+        setError('');
+        setConflictVerification(null);
+        setConflictPreviewEvaluation(
+          duplicateDrugMatch?.evaluation || {
+            status: 'confirmed_duplicate',
+            relation: 'barcode_conflict',
+            relationLabelAr: 'باركود متطابق في تصنيف آخر',
+            matchScore: 100,
+            isHardBlocked: true,
+            canProceedWithConfirmation: false,
+            headlineAr: `الدواء موجود بالفعل في تصنيف آخر`,
+            reasonAr: `رقم الباركود مسجل لنفس الدواء في تصنيف آخر. يمكنك نسخ ملف الدواء كاملاً ومستقلاً إلى التصنيف الجديد.`,
+            matchedDrug: duplicateBarcodeDrug,
+            barcodeConflictDrug: duplicateBarcodeDrug,
+            relatedDistinctDrugs: [],
+            reviewCandidates: [],
+            similaritiesAr: ['تطابق رقم الباركود المسجل'],
+            differencesAr: ['التصنيف الدوائي المستهدف مختلف'],
+            comparisonRows: [],
+          }
+        );
+        setConflictModalOpen(true);
+        return;
+      }
       const existingName = duplicateBarcodeDrug.brandName || duplicateBarcodeDrug.genericName;
       setError(`رقم الباركود مسجل مسبقاً للدواء "${existingName}" ولا يمكن تكراره.`);
       if (duplicateDrugMatch?.evaluation) {
@@ -3049,61 +3143,105 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       {/* Automatic Duplicate Drug Notification Banner */}
       {duplicateDrugMatch && (
         <div
-          role="alert"
+          role={isCrossCategoryDuplicateMatch ? 'note' : 'alert'}
           className={`p-4 rounded-2xl border-2 space-y-2.5 shadow-sm ${
-            duplicateDrugMatch.tier === 'needs_review'
-              ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100'
-              : 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100'
+            isCrossCategoryDuplicateMatch
+              ? 'bg-sky-50 dark:bg-sky-950/35 border-sky-300 dark:border-sky-700 text-sky-950 dark:text-sky-100'
+              : duplicateDrugMatch.tier === 'needs_review'
+                ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100'
+                : 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100'
           }`}
         >
           <div className="flex items-start gap-2.5">
-            <ShieldAlert
-              className={`w-5 h-5 shrink-0 mt-0.5 ${
-                duplicateDrugMatch.tier === 'needs_review'
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-rose-600 dark:text-rose-400'
-              }`}
-            />
+            {isCrossCategoryDuplicateMatch ? (
+              <Info className="w-5 h-5 shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
+            ) : (
+              <ShieldAlert
+                className={`w-5 h-5 shrink-0 mt-0.5 ${
+                  duplicateDrugMatch.tier === 'needs_review'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              />
+            )}
             <div className="min-w-0 flex-1 space-y-1 text-xs">
               <div className="font-bold text-sm">
-                {duplicateDrugMatch.tier === 'confirmed_duplicate'
-                  ? 'هذا الدواء موجود مسبقاً في قاعدة البيانات — الحفظ موقوف لمنع التكرار'
-                  : 'تشابه يحتاج إلى مراجعة قبل الحفظ'}
+                {isCrossCategoryDuplicateMatch
+                  ? 'هذا الدواء موجود مسبقاً في تصنيف آخر — يمكنك إنشاء نسخة مستقلة تماماً'
+                  : duplicateDrugMatch.tier === 'confirmed_duplicate'
+                    ? 'هذا الدواء موجود مسبقاً في قاعدة البيانات — الحفظ موقوف لمنع التكرار'
+                    : 'تشابه يحتاج إلى مراجعة قبل الحفظ'}
               </div>
-              <p className="leading-relaxed opacity-90">
-                {duplicateDrugMatch.reason} —{' '}
-                <strong>
-                  {duplicateDrugMatch.drug.brandName || duplicateDrugMatch.drug.genericName}
-                </strong>
-                {[
-                  duplicateDrugMatch.drug.genericName,
-                  duplicateDrugMatch.drug.strength,
-                  duplicateDrugMatch.drug.dosageForm,
-                  duplicateDrugMatch.drug.manufacturer,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-                  ? ` (${[
-                      duplicateDrugMatch.drug.genericName,
-                      duplicateDrugMatch.drug.strength,
-                      duplicateDrugMatch.drug.dosageForm,
-                      duplicateDrugMatch.drug.manufacturer,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')})`
-                  : ''}
-              </p>
+              {isCrossCategoryDuplicateMatch ? (
+                <div className="space-y-1 leading-relaxed">
+                  <p>
+                    الدواء:{' '}
+                    <strong>
+                      {duplicateDrugMatch.drug.brandName || duplicateDrugMatch.drug.genericName}
+                    </strong>
+                    {duplicateDrugMatch.drug.strength ? ` — ${duplicateDrugMatch.drug.strength}` : ''}
+                  </p>
+                  <p className="text-sky-900 dark:text-sky-200">
+                    التصنيف الحالي:{' '}
+                    <strong>{buildCategoryPathLabel(duplicateDrugMatch.drug.categoryId, categories)}</strong>
+                    {' · '}
+                    التصنيف الجديد:{' '}
+                    <strong>{buildCategoryPathLabel(categoryId, categories)}</strong>
+                  </p>
+                </div>
+              ) : (
+                <p className="leading-relaxed opacity-90">
+                  {duplicateDrugMatch.reason} —{' '}
+                  <strong>
+                    {duplicateDrugMatch.drug.brandName || duplicateDrugMatch.drug.genericName}
+                  </strong>
+                  {[
+                    duplicateDrugMatch.drug.genericName,
+                    duplicateDrugMatch.drug.strength,
+                    duplicateDrugMatch.drug.dosageForm,
+                    duplicateDrugMatch.drug.manufacturer,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                    ? ` (${[
+                        duplicateDrugMatch.drug.genericName,
+                        duplicateDrugMatch.drug.strength,
+                        duplicateDrugMatch.drug.dosageForm,
+                        duplicateDrugMatch.drug.manufacturer,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')})`
+                    : ''}
+                </p>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isCrossCategoryDuplicateMatch && (
+              <button
+                type="button"
+                disabled={cloningCopy}
+                onClick={() => handleCloneMatchedToCategory(duplicateDrugMatch.drug.id, categoryId)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold"
+              >
+                {cloningCopy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{cloningCopy ? 'جاري النسخ...' : 'نسخ كامل للتصنيف الجديد'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenExistingDrug(duplicateDrugMatch.drug.id)}
               className={`px-3.5 py-1.5 rounded-lg text-white text-xs font-semibold ${
-                duplicateDrugMatch.tier === 'needs_review'
-                  ? 'bg-amber-600 hover:bg-amber-700'
-                  : 'bg-rose-600 hover:bg-rose-700'
+                isCrossCategoryDuplicateMatch
+                  ? 'bg-sky-700/85 hover:bg-sky-800'
+                  : duplicateDrugMatch.tier === 'needs_review'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
               }`}
             >
               فتح الدواء الموجود
@@ -4050,21 +4188,54 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
             />
 
             {duplicateBarcodeDrug && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div
+                className={`p-3 rounded-xl border text-xs space-y-2 ${
+                  isCrossCategoryBarcodeMatch
+                    ? 'bg-sky-50 dark:bg-sky-950/35 border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-100'
+                    : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    الباركود مسجل مسبقاً للدواء:{' '}
-                    <strong>{duplicateBarcodeDrug.brandName || duplicateBarcodeDrug.genericName}</strong>
+                    {isCrossCategoryBarcodeMatch ? (
+                      <>
+                        الباركود مسجل لنفس الدواء في تصنيف آخر (
+                        <strong>{buildCategoryPathLabel(duplicateBarcodeDrug.categoryId, categories)}</strong>
+                        ):{' '}
+                        <strong>{duplicateBarcodeDrug.brandName || duplicateBarcodeDrug.genericName}</strong>
+                      </>
+                    ) : (
+                      <>
+                        الباركود مسجل مسبقاً للدواء:{' '}
+                        <strong>{duplicateBarcodeDrug.brandName || duplicateBarcodeDrug.genericName}</strong>
+                      </>
+                    )}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenExistingDrug(duplicateBarcodeDrug.id)}
-                    className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0"
-                  >
-                    فتح الدواء
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {isCrossCategoryBarcodeMatch && (
+                      <button
+                        type="button"
+                        disabled={cloningCopy}
+                        onClick={() => handleCloneMatchedToCategory(duplicateBarcodeDrug.id, categoryId)}
+                        className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white font-semibold"
+                      >
+                        نسخ للتصنيف الجديد
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenExistingDrug(duplicateBarcodeDrug.id)}
+                      className={`px-2.5 py-1 rounded text-white font-semibold ${
+                        isCrossCategoryBarcodeMatch
+                          ? 'bg-sky-700 hover:bg-sky-800'
+                          : 'bg-rose-600 hover:bg-rose-700'
+                      }`}
+                    >
+                      فتح الدواء
+                    </button>
+                  </div>
                 </div>
-                {isSuperAdmin && (
+                {isSuperAdmin && !isCrossCategoryBarcodeMatch && (
                   <div className="pt-1">
                     <label className="block text-[11px] font-semibold mb-1">
                       استثناء المدير العام — اكتب مبرر تكرار الباركود للمتابعة:
@@ -5989,42 +6160,71 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
           role="status"
           aria-live="polite"
           className={`fixed bottom-4 right-4 left-4 sm:left-auto z-40 sm:max-w-md rounded-2xl border-2 bg-white dark:bg-slate-900 shadow-2xl p-3.5 flex items-start gap-2.5 ${
-            duplicateDrugMatch.tier === 'needs_review'
-              ? 'border-amber-300 dark:border-amber-700'
-              : 'border-rose-300 dark:border-rose-700'
+            isCrossCategoryDuplicateMatch
+              ? 'border-sky-300 dark:border-sky-700'
+              : duplicateDrugMatch.tier === 'needs_review'
+                ? 'border-amber-300 dark:border-amber-700'
+                : 'border-rose-300 dark:border-rose-700'
           }`}
         >
-          <BellRing
-            className={`w-5 h-5 shrink-0 mt-0.5 ${
-              duplicateDrugMatch.tier === 'needs_review'
-                ? 'text-amber-600 dark:text-amber-400'
-                : 'text-rose-600 dark:text-rose-400'
-            }`}
-          />
+          {isCrossCategoryDuplicateMatch ? (
+            <Info className="w-5 h-5 shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
+          ) : (
+            <BellRing
+              className={`w-5 h-5 shrink-0 mt-0.5 ${
+                duplicateDrugMatch.tier === 'needs_review'
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            />
+          )}
           <div className="min-w-0 flex-1 text-xs space-y-1.5">
             <div
               className={`font-bold ${
-                duplicateDrugMatch.tier === 'needs_review'
-                  ? 'text-amber-800 dark:text-amber-300'
-                  : 'text-rose-800 dark:text-rose-300'
+                isCrossCategoryDuplicateMatch
+                  ? 'text-sky-800 dark:text-sky-300'
+                  : duplicateDrugMatch.tier === 'needs_review'
+                    ? 'text-amber-800 dark:text-amber-300'
+                    : 'text-rose-800 dark:text-rose-300'
               }`}
             >
-              {duplicateDrugMatch.tier === 'confirmed_duplicate'
-                ? 'تنبيه: هذا الدواء موجود مسبقاً!'
-                : 'تنبيه: تشابه يحتاج إلى مراجعة'}
+              {isCrossCategoryDuplicateMatch
+                ? 'هذا الدواء موجود في تصنيف آخر'
+                : duplicateDrugMatch.tier === 'confirmed_duplicate'
+                  ? 'تنبيه: هذا الدواء موجود مسبقاً!'
+                  : 'تنبيه: تشابه يحتاج إلى مراجعة'}
             </div>
             <div className="text-slate-700 dark:text-slate-200 truncate">
               {duplicateDrugMatch.drug.brandName || duplicateDrugMatch.drug.genericName}
               {duplicateDrugMatch.drug.strength ? ` — ${duplicateDrugMatch.drug.strength}` : ''}
             </div>
+            {isCrossCategoryDuplicateMatch && (
+              <div className="text-[11px] text-sky-800 dark:text-sky-300 leading-snug">
+                الحالي: {buildCategoryPathLabel(duplicateDrugMatch.drug.categoryId, categories)}
+                <br />
+                الجديد: {buildCategoryPathLabel(categoryId, categories)}
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {isCrossCategoryDuplicateMatch && (
+                <button
+                  type="button"
+                  disabled={cloningCopy}
+                  onClick={() => handleCloneMatchedToCategory(duplicateDrugMatch.drug.id, categoryId)}
+                  className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-[11px] font-bold"
+                >
+                  {cloningCopy ? 'جاري النسخ...' : 'نسخ كامل للتصنيف الجديد'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onOpenExistingDrug(duplicateDrugMatch.drug.id)}
                 className={`px-3 py-1 rounded-lg text-white text-[11px] font-semibold ${
-                  duplicateDrugMatch.tier === 'needs_review'
-                    ? 'bg-amber-600 hover:bg-amber-700'
-                    : 'bg-rose-600 hover:bg-rose-700'
+                  isCrossCategoryDuplicateMatch
+                    ? 'bg-sky-700/85 hover:bg-sky-800'
+                    : duplicateDrugMatch.tier === 'needs_review'
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
                 }`}
               >
                 فتح الدواء الموجود
@@ -6066,6 +6266,10 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         isOpen={conflictModalOpen}
         evaluation={conflictVerification?.evaluation || conflictPreviewEvaluation}
         clarityWarningAr={conflictVerification?.clarityWarningAr}
+        categories={categories}
+        targetCategoryId={categoryId}
+        onCloneToCategory={!editingDrug ? handleCloneMatchedToCategory : undefined}
+        cloning={cloningCopy}
         confirmingSave={saving}
         onClose={() => {
           const activeVer = conflictVerification;

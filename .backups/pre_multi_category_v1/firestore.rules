@@ -1,0 +1,1355 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Security Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == '455hopp554@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalIdOrNull(val) {
+      return val == null || (val is string && val.size() <= 128 && (val == '' || val.matches('^[a-zA-Z0-9_\\-]+$')));
+    }
+
+    function isOptString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isReqStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function hasValidServerTimestampsOnCreate(data) {
+      return data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp
+        && data.serverCreatedAt >= request.time - duration.value(2, 'm')
+        && data.serverCreatedAt <= request.time + duration.value(2, 'm')
+        && data.serverUpdatedAt >= request.time - duration.value(2, 'm')
+        && data.serverUpdatedAt <= request.time + duration.value(2, 'm');
+    }
+
+    function hasValidServerTimestampsOnUpdate(data, prev) {
+      return data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp
+        && data.serverCreatedAt == prev.serverCreatedAt
+        && data.serverUpdatedAt >= request.time - duration.value(2, 'm')
+        && data.serverUpdatedAt <= request.time + duration.value(2, 'm');
+    }
+
+    function hasWorkspaceMasterGate(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // ---------- Validation Blueprints (Anti-Update-Gap) ----------
+
+    function isValidUserWorkspace(data, userId) {
+      return data.keys().hasAll(['uid', 'ownerId', 'email', 'syncRevision', 'clientUpdatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['uid', 'ownerId', 'email', 'displayName', 'syncRevision', 'clientUpdatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.uid == userId
+        && data.ownerId == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isOptString(data.get('displayName', null), 200)
+        && data.syncRevision is number && data.syncRevision >= 0
+        && data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidSettings(data, settingId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'clientUpdatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'theme', 'compareIds', 'clientUpdatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == settingId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && (data.get('theme', null) == null || data.theme in ['light', 'dark', 'system'])
+        && (
+          data.get('compareIds', null) == null ||
+          (data.compareIds is list && data.compareIds.size() <= 50 && (data.compareIds.size() == 0 || (data.compareIds[0] is string && data.compareIds[0].size() <= 128)))
+        )
+        && data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidCategory(data, categoryId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == categoryId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.nameAr is string && data.nameAr.size() <= 300
+        && data.nameEn is string && data.nameEn.size() <= 300
+        && data.description is string && data.description.size() <= 2000
+        && (data.get('fullDescChunkCount', null) == null || (data.fullDescChunkCount is number && data.fullDescChunkCount >= 0 && data.fullDescChunkCount <= 40))
+        && isOptString(data.get('icon', null), 64)
+        && isOptionalIdOrNull(data.get('parentId', null))
+        && data.order is number && data.order >= 0
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidDrugCoreFields(data) {
+      return isReqStr(data.genericName, 500)
+        && isReqStr(data.brandName, 500)
+        && isReqStr(data.mechanismOfAction, 20000)
+        && isReqStr(data.indications, 20000)
+        && isReqStr(data.contraindications, 20000)
+        && isReqStr(data.sideEffects, 20000)
+        && isReqStr(data.dosageForm, 500)
+        && isReqStr(data.strength, 500)
+        && isReqStr(data.dosage, 5000)
+        && isReqStr(data.administration, 1000)
+        && isReqStr(data.manufacturer, 500)
+        && isReqStr(data.countryOfOrigin, 300)
+        && isReqStr(data.price, 100)
+        && isReqStr(data.currency, 64)
+        && isReqStr(data.pharmacistNotes, 20000)
+        && isReqStr(data.barcode, 256);
+    }
+
+    function isValidDrugDosingFields(data) {
+      return isReqStr(data.fullComposition, 10000)
+        && isReqStr(data.excipients, 10000)
+        && isReqStr(data.packSize, 500)
+        && isReqStr(data.adultDose, 10000)
+        && isReqStr(data.pediatricDose, 10000)
+        && isReqStr(data.weightBasedDose, 5000)
+        && isReqStr(data.geriatricDose, 5000)
+        && isReqStr(data.renalDose, 10000)
+        && isReqStr(data.hepaticDose, 10000)
+        && isReqStr(data.dosingFrequency, 1000)
+        && isReqStr(data.treatmentDuration, 1000)
+        && isReqStr(data.maxDose, 1000)
+        && isReqStr(data.administrationInstructions, 10000)
+        && isReqStr(data.overdoseManagement, 15000);
+    }
+
+    function isValidDrugClinicalFields(data) {
+      return isReqStr(data.pharmacodynamics, 20000)
+        && isReqStr(data.pharmacokinetics, 20000)
+        && isReqStr(data.warningsAndPrecautions, 20000)
+        && isReqStr(data.adverseReactions, 20000)
+        && isReqStr(data.pregnancy, 10000)
+        && isReqStr(data.lactation, 10000)
+        && isReqStr(data.pediatricUse, 10000)
+        && isReqStr(data.geriatricUse, 10000)
+        && isReqStr(data.renalImpairment, 10000)
+        && isReqStr(data.hepaticImpairment, 10000)
+        && isReqStr(data.overdose, 15000)
+        && isReqStr(data.monitoringParameters, 10000)
+        && isReqStr(data.marketingCompany, 500)
+        && isReqStr(data.registrationNumber, 300);
+    }
+
+    function isValidDrug(data, drugId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'categoryId', 'genericName', 'brandName', 'mechanismOfAction',
+          'indications', 'contraindications', 'sideEffects', 'dosageForm', 'strength', 'dosage',
+          'administration', 'manufacturer', 'countryOfOrigin', 'price', 'currency',
+          'pharmacistNotes', 'barcode', 'fullComposition', 'excipients', 'packSize',
+          'adultDose', 'pediatricDose', 'weightBasedDose', 'geriatricDose', 'renalDose',
+          'hepaticDose', 'dosingFrequency', 'treatmentDuration', 'maxDose',
+          'administrationInstructions', 'overdoseManagement', 'pharmacodynamics',
+          'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
+          'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
+          'overdose', 'monitoringParameters', 'marketingCompany', 'registrationNumber',
+          'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.id == drugId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && (!('categoryId' in data) || isOptionalIdOrNull(data.categoryId))
+        && isValidDrugCoreFields(data)
+        && isValidDrugDosingFields(data)
+        && isValidDrugClinicalFields(data)
+        && data.deleted is bool
+        && isReqStr(data.createdAt, 64)
+        && isReqStr(data.updatedAt, 64)
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidDrugBarcode(data, barcodeId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'drugId', 'code', 'symbology', 'description', 'status', 'isPrimary', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'code', 'symbology', 'description', 'status', 'isPrimary', 'exceptionReason', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == barcodeId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.drugId)
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 256
+        && data.symbology in ['EAN_13', 'EAN_8', 'UPC_A', 'CODE_128']
+        && data.description is string && data.description.size() <= 300
+        && data.status in ['current', 'legacy', 'unused']
+        && data.isPrimary is bool
+        && isOptString(data.get('exceptionReason', null), 500)
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidActiveIngredient(data, ingredientId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'drugId', 'name', 'normalizedName', 'strength', 'deleted', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'name', 'normalizedName', 'strength', 'unit', 'percentage', 'deleted', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == ingredientId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.drugId)
+        && data.name is string && data.name.size() <= 500
+        && data.normalizedName is string && data.normalizedName.size() <= 500
+        && data.strength is string && data.strength.size() <= 200
+        && isOptString(data.get('unit', null), 100)
+        && isOptString(data.get('percentage', null), 100)
+        && data.deleted is bool
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidDrugImageMeta(data, imageId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'drugId', 'category', 'mimeType', 'isPrimary', 'order', 'size', 'sha256', 'chunkCount', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'category', 'caption', 'mimeType', 'isPrimary', 'order', 'size', 'sha256', 'chunkCount', 'enhancedFromImageId', 'studioPreset', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == imageId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.drugId)
+        && data.category is string && data.category.size() <= 64
+        && isOptString(data.get('caption', null), 500)
+        && data.mimeType is string && data.mimeType.size() <= 128
+        && data.isPrimary is bool
+        && data.order is number && data.order >= 0
+        && data.size is number && data.size >= 0
+        && data.sha256 is string && data.sha256.size() <= 128
+        && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 40
+        && isOptString(data.get('enhancedFromImageId', null), 128)
+        && isOptString(data.get('studioPreset', null), 128)
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidRichImageMeta(data, imageId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'mimeType', 'width', 'height', 'sizeBytes', 'sha256', 'chunkCount', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'mimeType', 'width', 'height', 'sizeBytes', 'fileName', 'sha256', 'chunkCount', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == imageId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.width is number && data.width >= 0 && data.width <= 30000
+        && data.height is number && data.height >= 0 && data.height <= 30000
+        && data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 20000000
+        && isOptString(data.get('fileName', null), 300)
+        && data.sha256 is string && data.sha256.size() <= 128
+        && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 40
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidMediaChunk(data, chunkId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'assetId', 'kind', 'chunkIndex', 'data', 'deleted', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'assetId', 'kind', 'chunkIndex', 'data', 'deleted', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == chunkId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.assetId)
+        && data.kind in ['drug_image', 'note_attachment', 'gp_attachment', 'rich_image', 'category_desc']
+        && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex < 40
+        && data.data is string && data.data.size() <= 650000
+        && data.deleted is bool
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidAlternativeLink(data, linkId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'drugId', 'alternativeDrugId', 'matchType', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'alternativeDrugId', 'matchType', 'notes', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == linkId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.drugId)
+        && isValidId(data.alternativeDrugId)
+        && data.matchType in ['exact', 'strength_diff', 'form_diff', 'route_diff', 'manual']
+        && isOptString(data.get('notes', null), 2000)
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidFavorite(data, drugId, userId) {
+      return data.keys().hasAll(['drugId', 'ownerId', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['drugId', 'ownerId', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.drugId == drugId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidMarketAvailability(data, drugId, userId) {
+      return data.keys().hasAll(['drugId', 'ownerId', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['drugId', 'ownerId', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.drugId == drugId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNote(data, noteId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'content', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'title', 'content', 'category', 'pinned', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == noteId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptionalIdOrNull(data.get('drugId', null))
+        && data.title is string && data.title.size() <= 500
+        && data.content is string && data.content.size() <= 50000
+        && isOptString(data.get('category', null), 200)
+        && (data.get('pinned', null) == null || data.pinned is bool)
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNoteAttachmentMeta(data, attachmentId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'noteId', 'fileName', 'mimeType', 'size', 'sha256', 'chunkCount', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'noteId', 'fileName', 'mimeType', 'size', 'sha256', 'chunkCount', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == attachmentId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.noteId)
+        && data.fileName is string && data.fileName.size() <= 500
+        && data.mimeType is string && data.mimeType.size() <= 128
+        && data.size is number && data.size >= 0
+        && data.sha256 is string && data.sha256.size() <= 128
+        && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 40
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidDrugInteraction(data, interactionId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'drugId', 'interactingSubstance', 'severity', 'description', 'deleted', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'interactingSubstance', 'severity', 'description', 'mechanism', 'effect', 'recommendation', 'sourceName', 'sourceUrl', 'deleted', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == interactionId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.drugId)
+        && data.interactingSubstance is string && data.interactingSubstance.size() <= 500
+        && data.severity in ['major', 'moderate', 'minor', 'unknown', 'info']
+        && data.description is string && data.description.size() <= 10000
+        && isOptString(data.get('mechanism', null), 5000)
+        && isOptString(data.get('effect', null), 5000)
+        && isOptString(data.get('recommendation', null), 5000)
+        && isOptString(data.get('sourceName', null), 500)
+        && isOptString(data.get('sourceUrl', null), 2000)
+        && data.deleted is bool
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidDrugBatch(data, batchId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'drugName', 'expiryDate', 'quantity', 'status', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'drugName', 'batchNumber', 'manufacturingDate', 'expiryDate', 'quantity', 'purchasePrice', 'sellingPrice', 'supplier', 'barcode', 'notes', 'status', 'disposedAt', 'disposalReason', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == batchId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptionalIdOrNull(data.get('drugId', null))
+        && data.drugName is string && data.drugName.size() <= 500
+        && isOptString(data.get('batchNumber', null), 200)
+        && isOptString(data.get('manufacturingDate', null), 64)
+        && data.expiryDate is string && data.expiryDate.size() <= 64
+        && data.quantity is number && data.quantity >= 0
+        && isOptString(data.get('purchasePrice', null), 100)
+        && isOptString(data.get('sellingPrice', null), 100)
+        && isOptString(data.get('supplier', null), 300)
+        && isOptString(data.get('barcode', null), 256)
+        && isOptString(data.get('notes', null), 5000)
+        && data.status in ['active', 'disposed']
+        && isOptString(data.get('disposedAt', null), 64)
+        && isOptString(data.get('disposalReason', null), 1000)
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidMedicalReference(data, referenceId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'sourceName', 'sourceType', 'verifiedByPharmacist', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'sourceName', 'sourceType', 'publicationTitle', 'url', 'authorOrPublisher', 'publishedDate', 'lastReviewedDate', 'supportedSection', 'pharmacistNotes', 'verifiedByPharmacist', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == referenceId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptionalIdOrNull(data.get('drugId', null))
+        && data.sourceName is string && data.sourceName.size() <= 500
+        && data.sourceType in ['FDA', 'DailyMed', 'EMA', 'NHS', 'MedlinePlus', 'Book', 'Guideline', 'Other']
+        && isOptString(data.get('publicationTitle', null), 1000)
+        && isOptString(data.get('url', null), 2000)
+        && isOptString(data.get('authorOrPublisher', null), 500)
+        && isOptString(data.get('publishedDate', null), 64)
+        && isOptString(data.get('lastReviewedDate', null), 64)
+        && isOptString(data.get('supportedSection', null), 500)
+        && isOptString(data.get('pharmacistNotes', null), 5000)
+        && data.verifiedByPharmacist is bool
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidInteractionRule(data, ruleId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'substanceA', 'normalizedA', 'substanceB', 'normalizedB', 'severity', 'reviewed', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'substanceA', 'normalizedA', 'substanceB', 'normalizedB', 'severity', 'mechanism', 'potentialEffect', 'recommendation', 'referenceName', 'referenceUrl', 'reviewed', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == ruleId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.substanceA is string && data.substanceA.size() <= 500
+        && data.normalizedA is string && data.normalizedA.size() <= 500
+        && data.substanceB is string && data.substanceB.size() <= 500
+        && data.normalizedB is string && data.normalizedB.size() <= 500
+        && data.severity in ['major', 'moderate', 'minor', 'unknown']
+        && isOptString(data.get('mechanism', null), 5000)
+        && isOptString(data.get('potentialEffect', null), 5000)
+        && isOptString(data.get('recommendation', null), 5000)
+        && isOptString(data.get('referenceName', null), 500)
+        && isOptString(data.get('referenceUrl', null), 2000)
+        && data.reviewed is bool
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidChangeHistory(data, entryId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'entityType', 'entityId', 'entityName', 'action', 'summary', 'timestamp', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'entityType', 'entityId', 'entityName', 'action', 'summary', 'changes', 'timestamp', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == entryId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.entityType in ['drug', 'category', 'alternative', 'note', 'backup', 'batch', 'reference', 'interaction', 'emergency_sale', 'general_pharmacology']
+        && data.entityId is string && data.entityId.size() <= 128
+        && data.entityName is string && data.entityName.size() <= 500
+        && data.action in ['create', 'update', 'delete', 'link', 'unlink', 'restore']
+        && data.summary is string && data.summary.size() <= 2000
+        && (
+          data.get('changes', null) == null ||
+          (data.changes is list && data.changes.size() <= 100 && (data.changes.size() == 0 || data.changes[0] is map))
+        )
+        && data.timestamp is string && data.timestamp.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidRecentlyViewed(data, drugId, userId) {
+      return data.keys().hasAll(['drugId', 'ownerId', 'viewedAt', 'deleted', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['drugId', 'ownerId', 'viewedAt', 'deleted', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.drugId == drugId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.viewedAt is string && data.viewedAt.size() <= 64
+        && data.deleted is bool
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidDrugFieldTranslation(data, translationId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'drugId', 'fieldKey', 'sourceLang', 'targetLang', 'originalText', 'translatedText', 'mode', 'approvedAt', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'drugId', 'fieldKey', 'sourceLang', 'targetLang', 'originalText', 'translatedText', 'mode', 'modelId', 'sourceLabel', 'editedManually', 'version', 'previousVersions', 'approvedAt', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == translationId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.drugId)
+        && data.fieldKey is string && data.fieldKey.size() >= 1 && data.fieldKey.size() <= 128
+        && data.sourceLang in ['en', 'ar']
+        && data.targetLang in ['en', 'ar']
+        && data.originalText is string && data.originalText.size() <= 20000
+        && data.translatedText is string && data.translatedText.size() <= 20000
+        && data.mode in ['free_ai', 'chatgpt_manual', 'chatgpt', 'offline_lexicon']
+        && isOptString(data.get('modelId', null), 120)
+        && isOptString(data.get('sourceLabel', null), 200)
+        && (data.get('editedManually', null) == null || data.editedManually is bool)
+        && (data.get('version', null) == null || (data.version is number && data.version >= 1 && data.version <= 10000))
+        && (
+          data.get('previousVersions', null) == null ||
+          (data.previousVersions is list && data.previousVersions.size() <= 10 && (data.previousVersions.size() == 0 || data.previousVersions[0] is map))
+        )
+        && data.approvedAt is string && data.approvedAt.size() <= 64
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidPublicDrugFieldTranslation(data, translationId) {
+      return data.keys().hasAll(['id', 'drugId', 'fieldKey', 'sourceLang', 'targetLang', 'originalText', 'translatedText', 'mode', 'publishedByUid', 'publishedByRole', 'approvedAt', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'drugId', 'fieldKey', 'sourceLang', 'targetLang', 'originalText', 'translatedText', 'mode', 'modelId', 'sourceLabel', 'editedManually', 'version', 'previousVersions', 'publishedByUid', 'publishedByRole', 'approvedAt', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == translationId
+        && isValidId(data.drugId)
+        && data.fieldKey is string && data.fieldKey.size() >= 1 && data.fieldKey.size() <= 128
+        && data.sourceLang in ['en', 'ar']
+        && data.targetLang in ['en', 'ar']
+        && data.originalText is string && data.originalText.size() <= 20000
+        && data.translatedText is string && data.translatedText.size() <= 20000
+        && data.mode in ['free_ai', 'chatgpt_manual', 'chatgpt', 'offline_lexicon']
+        && isOptString(data.get('modelId', null), 120)
+        && isOptString(data.get('sourceLabel', null), 200)
+        && (data.get('editedManually', null) == null || data.editedManually is bool)
+        && (data.get('version', null) == null || (data.version is number && data.version >= 1 && data.version <= 10000))
+        && (
+          data.get('previousVersions', null) == null ||
+          (data.previousVersions is list && data.previousVersions.size() <= 10 && (data.previousVersions.size() == 0 || data.previousVersions[0] is map))
+        )
+        && data.publishedByUid == request.auth.uid
+        && data.publishedByRole == 'super_admin'
+        && data.approvedAt is string && data.approvedAt.size() <= 64
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidEmergencySale(data, saleId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'receiptNumber', 'saleDateLocal', 'saleDateDisplay', 'saleTimeLocal', 'saleTimestampLocal', 'saleTimezoneOffset', 'itemCount', 'totalUnits', 'grossTotal', 'discountTotal', 'netTotal', 'currency', 'notes', 'status', 'createdByName', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'receiptNumber', 'saleDateLocal', 'saleDateDisplay', 'saleTimeLocal', 'saleTimestampLocal', 'saleTimezoneOffset', 'itemCount', 'totalUnits', 'grossTotal', 'discountTotal', 'netTotal', 'hasIncompletePrices', 'unpricedItemsCount', 'unnamedItemsCount', 'pricedSubtotalGross', 'pricedSubtotalNet', 'currency', 'notes', 'status', 'createdByUid', 'createdByName', 'lastEditedByName', 'lastEditReason', 'deletedAt', 'deletedByName', 'deleteReason', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == saleId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 64
+        && data.saleDateLocal is string && data.saleDateLocal.size() >= 8 && data.saleDateLocal.size() <= 32
+        && data.saleDateDisplay is string && data.saleDateDisplay.size() >= 8 && data.saleDateDisplay.size() <= 32
+        && data.saleTimeLocal is string && data.saleTimeLocal.size() >= 4 && data.saleTimeLocal.size() <= 32
+        && data.saleTimestampLocal is string && data.saleTimestampLocal.size() >= 8 && data.saleTimestampLocal.size() <= 64
+        && data.saleTimezoneOffset is number && data.saleTimezoneOffset >= -900 && data.saleTimezoneOffset <= 900
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 1000
+        && data.totalUnits is number && data.totalUnits >= 1 && data.totalUnits <= 100000
+        && (data.grossTotal == null || (data.grossTotal is number && data.grossTotal >= 0 && data.grossTotal <= 10000000))
+        && data.discountTotal is number && data.discountTotal >= 0 && data.discountTotal <= 10000000
+        && (data.netTotal == null || (data.netTotal is number && data.netTotal >= 0 && data.netTotal <= 10000000))
+        && (data.get('hasIncompletePrices', null) == null || data.hasIncompletePrices is bool)
+        && (data.get('unpricedItemsCount', null) == null || (data.unpricedItemsCount is number && data.unpricedItemsCount >= 0 && data.unpricedItemsCount <= 1000))
+        && (data.get('unnamedItemsCount', null) == null || (data.unnamedItemsCount is number && data.unnamedItemsCount >= 0 && data.unnamedItemsCount <= 1000))
+        && (data.get('pricedSubtotalGross', null) == null || (data.pricedSubtotalGross is number && data.pricedSubtotalGross >= 0 && data.pricedSubtotalGross <= 10000000))
+        && (data.get('pricedSubtotalNet', null) == null || (data.pricedSubtotalNet is number && data.pricedSubtotalNet >= 0 && data.pricedSubtotalNet <= 10000000))
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && data.notes is string && data.notes.size() <= 3000
+        && data.status in ['saved', 'edited', 'deleted']
+        && isOptString(data.get('createdByUid', null), 128)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 200
+        && isOptString(data.get('lastEditedByName', null), 200)
+        && isOptString(data.get('lastEditReason', null), 500)
+        && isOptString(data.get('deletedAt', null), 64)
+        && isOptString(data.get('deletedByName', null), 200)
+        && isOptString(data.get('deleteReason', null), 500)
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidEmergencySaleItem(data, itemId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'saleId', 'receiptNumber', 'brandName', 'genericName', 'strength', 'dosageForm', 'packSize', 'barcode', 'hasBarcode', 'unitPrice', 'quantity', 'grossTotal', 'lineDiscount', 'netTotal', 'catalogStatus', 'priceSource', 'saleDateLocal', 'saleDateDisplay', 'saleTimeLocal', 'saleTimestampLocal', 'saleTimezoneOffset', 'titanStatus', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'saleId', 'receiptNumber', 'drugId', 'emergencyCatalogId', 'brandName', 'hasName', 'genericName', 'strength', 'dosageForm', 'packSize', 'barcode', 'hasBarcode', 'barcodeValid', 'barcodeWarning', 'unitPrice', 'priceDefined', 'priceStatus', 'savedReferencePrice', 'quantity', 'grossTotal', 'lineDiscount', 'netTotal', 'catalogStatus', 'priceSource', 'priceSourceNote', 'priceSourceUrl', 'priceCheckedAt', 'itemNotes', 'saleDateLocal', 'saleDateDisplay', 'saleTimeLocal', 'saleTimestampLocal', 'saleTimezoneOffset', 'titanStatus', 'titanReviewedAt', 'titanEnteredAt', 'titanUpdatedBy', 'linkedDrugAt', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == itemId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.saleId)
+        && data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 64
+        && isOptionalIdOrNull(data.get('drugId', null))
+        && isOptionalIdOrNull(data.get('emergencyCatalogId', null))
+        && data.brandName is string && data.brandName.size() <= 300
+        && (data.get('hasName', null) == null || data.hasName is bool)
+        && data.genericName is string && data.genericName.size() <= 300
+        && data.strength is string && data.strength.size() <= 160
+        && data.dosageForm is string && data.dosageForm.size() <= 160
+        && data.packSize is string && data.packSize.size() <= 160
+        && data.barcode is string && data.barcode.size() <= 256
+        && data.hasBarcode is bool
+        && (data.get('barcodeValid', null) == null || data.barcodeValid is bool)
+        && isOptString(data.get('barcodeWarning', null), 500)
+        && (data.unitPrice == null || (data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 1000000))
+        && (data.get('priceDefined', null) == null || data.priceDefined is bool)
+        && (data.get('priceStatus', null) == null || data.priceStatus in ['defined', 'unspecified'])
+        && isOptString(data.get('savedReferencePrice', null), 100)
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 100000
+        && (data.grossTotal == null || (data.grossTotal is number && data.grossTotal >= 0 && data.grossTotal <= 10000000))
+        && data.lineDiscount is number && data.lineDiscount >= 0 && data.lineDiscount <= 10000000
+        && (data.netTotal == null || (data.netTotal is number && data.netTotal >= 0 && data.netTotal <= 10000000))
+        && data.catalogStatus in ['in_database', 'temporary_unknown']
+        && data.priceSource in ['saved', 'google', 'manual', 'unspecified']
+        && isOptString(data.get('priceSourceNote', null), 500)
+        && isOptString(data.get('priceSourceUrl', null), 1000)
+        && isOptString(data.get('priceCheckedAt', null), 64)
+        && isOptString(data.get('itemNotes', null), 1000)
+        && data.saleDateLocal is string && data.saleDateLocal.size() >= 8 && data.saleDateLocal.size() <= 32
+        && data.saleDateDisplay is string && data.saleDateDisplay.size() >= 8 && data.saleDateDisplay.size() <= 32
+        && data.saleTimeLocal is string && data.saleTimeLocal.size() >= 4 && data.saleTimeLocal.size() <= 32
+        && data.saleTimestampLocal is string && data.saleTimestampLocal.size() >= 8 && data.saleTimestampLocal.size() <= 64
+        && data.saleTimezoneOffset is number && data.saleTimezoneOffset >= -900 && data.saleTimezoneOffset <= 900
+        && data.titanStatus in ['pending', 'reviewed', 'entered_in_titan']
+        && isOptString(data.get('titanReviewedAt', null), 64)
+        && isOptString(data.get('titanEnteredAt', null), 64)
+        && isOptString(data.get('titanUpdatedBy', null), 200)
+        && isOptString(data.get('linkedDrugAt', null), 64)
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidEmergencyCatalogItem(data, itemId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'barcode', 'barcodeValid', 'brandName', 'genericName', 'strength', 'dosageForm', 'packSize', 'unitPrice', 'addedDateLocal', 'addedDateDisplay', 'addedTimeLocal', 'addedTimestampLocal', 'addedTimezoneOffset', 'addedByName', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'barcode', 'barcodeValid', 'barcodeSymbology', 'barcodeWarning', 'brandName', 'genericName', 'strength', 'dosageForm', 'packSize', 'unitPrice', 'priceSource', 'priceSourceNote', 'priceSourceUrl', 'priceCheckedAt', 'notes', 'linkedDrugId', 'addedDateLocal', 'addedDateDisplay', 'addedTimeLocal', 'addedTimestampLocal', 'addedTimezoneOffset', 'addedByUid', 'addedByName', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == itemId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.barcode is string && data.barcode.size() >= 1 && data.barcode.size() <= 256
+        && data.barcodeValid is bool
+        && (data.get('barcodeSymbology', null) == null || data.barcodeSymbology in ['EAN_13', 'EAN_8', 'UPC_A', 'CODE_128'])
+        && isOptString(data.get('barcodeWarning', null), 500)
+        && data.brandName is string && data.brandName.size() <= 300
+        && data.genericName is string && data.genericName.size() <= 300
+        && data.strength is string && data.strength.size() <= 160
+        && data.dosageForm is string && data.dosageForm.size() <= 160
+        && data.packSize is string && data.packSize.size() <= 160
+        && (data.unitPrice == null || (data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 1000000))
+        && (data.get('priceSource', null) == null || data.priceSource in ['saved', 'google', 'manual', 'unspecified'])
+        && isOptString(data.get('priceSourceNote', null), 500)
+        && isOptString(data.get('priceSourceUrl', null), 1000)
+        && isOptString(data.get('priceCheckedAt', null), 64)
+        && isOptString(data.get('notes', null), 1000)
+        && isOptionalIdOrNull(data.get('linkedDrugId', null))
+        && data.addedDateLocal is string && data.addedDateLocal.size() >= 8 && data.addedDateLocal.size() <= 32
+        && data.addedDateDisplay is string && data.addedDateDisplay.size() >= 8 && data.addedDateDisplay.size() <= 32
+        && data.addedTimeLocal is string && data.addedTimeLocal.size() >= 4 && data.addedTimeLocal.size() <= 32
+        && data.addedTimestampLocal is string && data.addedTimestampLocal.size() >= 8 && data.addedTimestampLocal.size() <= 64
+        && data.addedTimezoneOffset is number && data.addedTimezoneOffset >= -900 && data.addedTimezoneOffset <= 900
+        && isOptString(data.get('addedByUid', null), 128)
+        && data.addedByName is string && data.addedByName.size() >= 1 && data.addedByName.size() <= 200
+        && data.deleted is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidEmergencySaleAudit(data, auditId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'saleId', 'receiptNumber', 'action', 'summary', 'actorName', 'timestamp', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'saleId', 'itemId', 'receiptNumber', 'action', 'summary', 'reason', 'actorUid', 'actorName', 'changes', 'timestamp', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == auditId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.saleId)
+        && isOptionalIdOrNull(data.get('itemId', null))
+        && data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 64
+        && data.action in ['create', 'edit', 'delete', 'titan_status', 'link_drug', 'item_note', 'complete_data']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 3000
+        && isOptString(data.get('reason', null), 500)
+        && isOptString(data.get('actorUid', null), 128)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 200
+        && (data.get('changes', null) == null || (data.changes is list && data.changes.size() <= 100 && (data.changes.size() == 0 || data.changes[0] is map)))
+        && data.timestamp is string && data.timestamp.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidGpSection(data, sectionId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'titleAr', 'titleEn', 'description', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'titleAr', 'titleEn', 'description', 'icon', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == sectionId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isReqStr(data.titleAr, 300)
+        && isReqStr(data.titleEn, 300)
+        && isReqStr(data.description, 3000)
+        && isOptString(data.get('icon', null), 64)
+        && data.order is number && data.order >= 0 && data.order <= 10000
+        && data.deleted is bool
+        && isReqStr(data.createdAt, 64)
+        && isReqStr(data.updatedAt, 64)
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidGpTopic(data, topicId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'sectionId', 'titleAr', 'titleEn', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'sectionId', 'titleAr', 'titleEn', 'order', 'definition', 'mechanism', 'detailedContent', 'clinicalExamples', 'keyPointsJson', 'warningsJson', 'englishTermsJson', 'comparisonTablesJson', 'mindMapNodesJson', 'referencesJson', 'linkedTopicIdsJson', 'sourceMetaJson', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == topicId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.sectionId)
+        && isReqStr(data.titleAr, 300)
+        && isReqStr(data.titleEn, 300)
+        && data.order is number && data.order >= 0 && data.order <= 10000
+        && isOptString(data.get('definition', null), 25000)
+        && isOptString(data.get('mechanism', null), 25000)
+        && isOptString(data.get('detailedContent', null), 150000)
+        && isOptString(data.get('clinicalExamples', null), 25000)
+        && isOptString(data.get('keyPointsJson', null), 25000)
+        && isOptString(data.get('warningsJson', null), 25000)
+        && isOptString(data.get('englishTermsJson', null), 20000)
+        && isOptString(data.get('comparisonTablesJson', null), 80000)
+        && isOptString(data.get('mindMapNodesJson', null), 40000)
+        && isOptString(data.get('referencesJson', null), 20000)
+        && isOptString(data.get('linkedTopicIdsJson', null), 10000)
+        && isOptString(data.get('sourceMetaJson', null), 20000)
+        && data.deleted is bool
+        && isReqStr(data.createdAt, 64)
+        && isReqStr(data.updatedAt, 64)
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidGpAttachmentMeta(data, attachmentId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'topicId', 'kind', 'fileName', 'mimeType', 'size', 'sha256', 'chunkCount', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'topicId', 'kind', 'fileName', 'mimeType', 'size', 'sha256', 'chunkCount', 'caption', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.id == attachmentId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.topicId)
+        && data.kind in ['image', 'diagram', 'pdf']
+        && isReqStr(data.fileName, 500)
+        && isReqStr(data.mimeType, 128)
+        && data.size is number && data.size >= 0
+        && isReqStr(data.sha256, 128)
+        && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 40
+        && isOptString(data.get('caption', null), 500)
+        && data.order is number && data.order >= 0 && data.order <= 10000
+        && data.deleted is bool
+        && isReqStr(data.createdAt, 64)
+        && isReqStr(data.updatedAt, 64)
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    // ---------- Connection Check Path ----------
+    match /test/{docId} {
+      allow get: if isVerifiedUser() && isValidId(docId);
+      allow list, write: if false;
+    }
+
+    // ---------- Workspace Root & Subcollections ----------
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false; // Pillar 6: PII Isolation — never list users collection
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserWorkspace(incoming(), userId)
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserWorkspace(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && hasValidServerTimestampsOnUpdate(incoming(), existing())
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'syncRevision', 'clientUpdatedAt', 'serverUpdatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'syncRevision', 'clientUpdatedAt', 'serverUpdatedAt'])
+        );
+      allow delete: if false;
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(settingId)
+          && isValidSettings(incoming(), settingId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(settingId)
+          && isValidSettings(incoming(), settingId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'compareIds', 'clientUpdatedAt', 'serverUpdatedAt']);
+        allow delete: if isOwner(userId) && isValidId(settingId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isOwner(userId) && isValidId(categoryId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(categoryId)
+          && isValidCategory(incoming(), categoryId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(categoryId)
+          && isValidCategory(incoming(), categoryId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(categoryId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /drugs/{drugId} {
+        allow get: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(drugId)
+          && isValidDrug(incoming(), drugId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(drugId)
+          && isValidDrug(incoming(), drugId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'categoryId', 'genericName', 'brandName', 'mechanismOfAction', 'indications',
+              'contraindications', 'sideEffects', 'dosageForm', 'strength', 'dosage',
+              'administration', 'manufacturer', 'countryOfOrigin', 'price', 'currency',
+              'pharmacistNotes', 'barcode', 'fullComposition', 'excipients', 'packSize',
+              'adultDose', 'pediatricDose', 'weightBasedDose', 'geriatricDose', 'renalDose',
+              'hepaticDose', 'dosingFrequency', 'treatmentDuration', 'maxDose',
+              'administrationInstructions', 'overdoseManagement', 'pharmacodynamics',
+              'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
+              'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
+              'overdose', 'monitoringParameters', 'marketingCompany', 'registrationNumber',
+              'deleted', 'updatedAt', 'serverUpdatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /drugBarcodes/{barcodeId} {
+        allow get: if isOwner(userId) && isValidId(barcodeId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(barcodeId)
+          && isValidDrugBarcode(incoming(), barcodeId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(barcodeId)
+          && isValidDrugBarcode(incoming(), barcodeId, userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().drugId == existing().drugId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['code', 'symbology', 'description', 'status', 'isPrimary', 'exceptionReason', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(barcodeId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /activeIngredients/{ingredientId} {
+        allow get: if isOwner(userId) && isValidId(ingredientId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(ingredientId)
+          && isValidActiveIngredient(incoming(), ingredientId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(ingredientId)
+          && isValidActiveIngredient(incoming(), ingredientId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['drugId', 'name', 'normalizedName', 'strength', 'unit', 'percentage', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(ingredientId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /drugImages/{imageId} {
+        allow get: if isOwner(userId) && isValidId(imageId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(imageId)
+          && isValidDrugImageMeta(incoming(), imageId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(imageId)
+          && isValidDrugImageMeta(incoming(), imageId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['category', 'caption', 'mimeType', 'isPrimary', 'order', 'size', 'sha256', 'chunkCount', 'enhancedFromImageId', 'studioPreset', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(imageId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /richImages/{imageId} {
+        allow get: if isOwner(userId) && isValidId(imageId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(imageId)
+          && isValidRichImageMeta(incoming(), imageId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(imageId)
+          && isValidRichImageMeta(incoming(), imageId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['mimeType', 'width', 'height', 'sizeBytes', 'fileName', 'sha256', 'chunkCount', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(imageId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /mediaChunks/{chunkId} {
+        allow get: if isOwner(userId) && isValidId(chunkId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(chunkId)
+          && isValidMediaChunk(incoming(), chunkId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(chunkId)
+          && isValidMediaChunk(incoming(), chunkId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['data', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(chunkId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /alternatives/{linkId} {
+        allow get: if isOwner(userId) && isValidId(linkId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(linkId)
+          && isValidAlternativeLink(incoming(), linkId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(linkId)
+          && isValidAlternativeLink(incoming(), linkId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['matchType', 'notes', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(linkId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /favorites/{drugId} {
+        allow get: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(drugId)
+          && isValidFavorite(incoming(), drugId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(drugId)
+          && isValidFavorite(incoming(), drugId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt']);
+        allow delete: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /marketAvailability/{drugId} {
+        allow get: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(drugId)
+          && isValidMarketAvailability(incoming(), drugId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(drugId)
+          && isValidMarketAvailability(incoming(), drugId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt']);
+        allow delete: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /notes/{noteId} {
+        allow get: if isOwner(userId) && isValidId(noteId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(noteId)
+          && isValidNote(incoming(), noteId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(noteId)
+          && isValidNote(incoming(), noteId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['drugId', 'title', 'content', 'category', 'pinned', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(noteId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /noteAttachments/{attachmentId} {
+        allow get: if isOwner(userId) && isValidId(attachmentId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(attachmentId)
+          && isValidNoteAttachmentMeta(incoming(), attachmentId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(attachmentId)
+          && isValidNoteAttachmentMeta(incoming(), attachmentId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'mimeType', 'size', 'sha256', 'chunkCount', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(attachmentId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /drugInteractions/{interactionId} {
+        allow get: if isOwner(userId) && isValidId(interactionId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(interactionId)
+          && isValidDrugInteraction(incoming(), interactionId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(interactionId)
+          && isValidDrugInteraction(incoming(), interactionId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['drugId', 'interactingSubstance', 'severity', 'description', 'mechanism', 'effect', 'recommendation', 'sourceName', 'sourceUrl', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(interactionId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /drugBatches/{batchId} {
+        allow get: if isOwner(userId) && isValidId(batchId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(batchId)
+          && isValidDrugBatch(incoming(), batchId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(batchId)
+          && isValidDrugBatch(incoming(), batchId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            (existing().status != 'disposed' && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['drugId', 'drugName', 'batchNumber', 'manufacturingDate', 'expiryDate', 'quantity', 'purchasePrice', 'sellingPrice', 'supplier', 'barcode', 'notes', 'status', 'disposedAt', 'disposalReason', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'disposedAt', 'disposalReason', 'updatedAt', 'serverUpdatedAt'])
+            )) ||
+            (incoming().deleted == true && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt']))
+          );
+        allow delete: if isOwner(userId) && isValidId(batchId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /medicalReferences/{referenceId} {
+        allow get: if isOwner(userId) && isValidId(referenceId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(referenceId)
+          && isValidMedicalReference(incoming(), referenceId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(referenceId)
+          && isValidMedicalReference(incoming(), referenceId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['drugId', 'sourceName', 'sourceType', 'publicationTitle', 'url', 'authorOrPublisher', 'publishedDate', 'lastReviewedDate', 'supportedSection', 'pharmacistNotes', 'verifiedByPharmacist', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['verifiedByPharmacist', 'lastReviewedDate', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(referenceId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /interactionRules/{ruleId} {
+        allow get: if isOwner(userId) && isValidId(ruleId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(ruleId)
+          && isValidInteractionRule(incoming(), ruleId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(ruleId)
+          && isValidInteractionRule(incoming(), ruleId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['substanceA', 'normalizedA', 'substanceB', 'normalizedB', 'severity', 'mechanism', 'potentialEffect', 'recommendation', 'referenceName', 'referenceUrl', 'reviewed', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(ruleId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /changeHistory/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(entryId)
+          && isValidChangeHistory(incoming(), entryId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if false; // Audit log entries are immutable
+        allow delete: if isOwner(userId) && isValidId(entryId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /recentlyViewed/{drugId} {
+        allow get: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(drugId)
+          && isValidRecentlyViewed(incoming(), drugId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(drugId)
+          && isValidRecentlyViewed(incoming(), drugId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['viewedAt', 'deleted', 'serverUpdatedAt']);
+        allow delete: if isOwner(userId) && isValidId(drugId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /drugTranslations/{translationId} {
+        allow get: if isOwner(userId) && isValidId(translationId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(translationId)
+          && isValidDrugFieldTranslation(incoming(), translationId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(translationId)
+          && isValidDrugFieldTranslation(incoming(), translationId, userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().drugId == existing().drugId
+          && incoming().fieldKey == existing().fieldKey
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['sourceLang', 'targetLang', 'originalText', 'translatedText', 'mode', 'modelId', 'sourceLabel', 'editedManually', 'version', 'previousVersions', 'approvedAt', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(translationId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /emergencySales/{saleId} {
+        allow get: if isOwner(userId) && isValidId(saleId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(saleId)
+          && isValidEmergencySale(incoming(), saleId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(saleId)
+          && isValidEmergencySale(incoming(), saleId, userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().receiptNumber == existing().receiptNumber
+          && incoming().saleDateLocal == existing().saleDateLocal
+          && incoming().saleTimeLocal == existing().saleTimeLocal
+          && incoming().saleTimestampLocal == existing().saleTimestampLocal
+          && incoming().createdByName == existing().createdByName
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['itemCount', 'totalUnits', 'grossTotal', 'discountTotal', 'netTotal', 'hasIncompletePrices', 'unpricedItemsCount', 'unnamedItemsCount', 'pricedSubtotalGross', 'pricedSubtotalNet', 'currency', 'notes', 'status', 'lastEditedByName', 'lastEditReason', 'deletedAt', 'deletedByName', 'deleteReason', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(saleId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /emergencySaleItems/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(itemId)
+          && isValidEmergencySaleItem(incoming(), itemId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(itemId)
+          && isValidEmergencySaleItem(incoming(), itemId, userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().saleId == existing().saleId
+          && incoming().receiptNumber == existing().receiptNumber
+          && incoming().saleDateLocal == existing().saleDateLocal
+          && incoming().saleTimeLocal == existing().saleTimeLocal
+          && incoming().saleTimestampLocal == existing().saleTimestampLocal
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['drugId', 'emergencyCatalogId', 'brandName', 'hasName', 'genericName', 'strength', 'dosageForm', 'packSize', 'barcode', 'hasBarcode', 'barcodeValid', 'barcodeWarning', 'unitPrice', 'priceDefined', 'priceStatus', 'savedReferencePrice', 'quantity', 'grossTotal', 'lineDiscount', 'netTotal', 'catalogStatus', 'priceSource', 'priceSourceNote', 'priceSourceUrl', 'priceCheckedAt', 'itemNotes', 'titanStatus', 'titanReviewedAt', 'titanEnteredAt', 'titanUpdatedBy', 'linkedDrugAt', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['titanStatus', 'titanReviewedAt', 'titanEnteredAt', 'titanUpdatedBy', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(itemId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /emergencySaleAudits/{auditId} {
+        allow get: if isOwner(userId) && isValidId(auditId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(auditId)
+          && isValidEmergencySaleAudit(incoming(), auditId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if false; // Emergency sale audit entries are strictly immutable
+        allow delete: if isOwner(userId) && isValidId(auditId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /emergencyCatalogItems/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(itemId)
+          && isValidEmergencyCatalogItem(incoming(), itemId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(itemId)
+          && isValidEmergencyCatalogItem(incoming(), itemId, userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().barcode == existing().barcode
+          && incoming().addedDateLocal == existing().addedDateLocal
+          && incoming().addedTimeLocal == existing().addedTimeLocal
+          && incoming().addedTimestampLocal == existing().addedTimestampLocal
+          && incoming().addedByName == existing().addedByName
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['barcodeValid', 'barcodeSymbology', 'barcodeWarning', 'brandName', 'genericName', 'strength', 'dosageForm', 'packSize', 'unitPrice', 'priceSource', 'priceSourceNote', 'priceSourceUrl', 'priceCheckedAt', 'notes', 'linkedDrugId', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(itemId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /gpSections/{sectionId} {
+        allow get: if isOwner(userId) && isValidId(sectionId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(sectionId)
+          && isValidGpSection(incoming(), sectionId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(sectionId)
+          && isValidGpSection(incoming(), sectionId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['titleAr', 'titleEn', 'description', 'icon', 'order', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(sectionId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /gpTopics/{topicId} {
+        allow get: if isOwner(userId) && isValidId(topicId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(topicId)
+          && isValidGpTopic(incoming(), topicId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(topicId)
+          && isValidGpTopic(incoming(), topicId, userId)
+          && incoming().ownerId == existing().ownerId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['sectionId', 'titleAr', 'titleEn', 'order', 'definition', 'mechanism', 'detailedContent', 'clinicalExamples', 'keyPointsJson', 'warningsJson', 'englishTermsJson', 'comparisonTablesJson', 'mindMapNodesJson', 'referencesJson', 'linkedTopicIdsJson', 'sourceMetaJson', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(topicId) && hasWorkspaceMasterGate(userId);
+      }
+
+      match /gpAttachments/{attachmentId} {
+        allow get: if isOwner(userId) && isValidId(attachmentId) && hasWorkspaceMasterGate(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(attachmentId)
+          && isValidGpAttachmentMeta(incoming(), attachmentId, userId)
+          && hasValidServerTimestampsOnCreate(incoming())
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isOwner(userId) && isValidId(attachmentId)
+          && isValidGpAttachmentMeta(incoming(), attachmentId, userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().topicId == existing().topicId
+          && hasValidServerTimestampsOnUpdate(incoming(), existing())
+          && hasWorkspaceMasterGate(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['kind', 'fileName', 'mimeType', 'size', 'sha256', 'chunkCount', 'caption', 'order', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(attachmentId) && hasWorkspaceMasterGate(userId);
+      }
+    }
+
+    // ---------- Shared Public Library Drug Translations (Super Admin Controlled) ----------
+    match /publicDrugTranslations/{translationId} {
+      allow get: if isVerifiedUser() && isValidId(translationId);
+      allow list: if isVerifiedUser();
+      allow create: if isAdmin() && isValidId(translationId)
+        && isValidPublicDrugFieldTranslation(incoming(), translationId)
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isAdmin() && isValidId(translationId)
+        && isValidPublicDrugFieldTranslation(incoming(), translationId)
+        && incoming().drugId == existing().drugId
+        && incoming().fieldKey == existing().fieldKey
+        && incoming().publishedByUid == existing().publishedByUid
+        && hasValidServerTimestampsOnUpdate(incoming(), existing())
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['sourceLang', 'targetLang', 'originalText', 'translatedText', 'mode', 'modelId', 'sourceLabel', 'editedManually', 'version', 'previousVersions', 'approvedAt', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
+        );
+      allow delete: if isAdmin() && isValidId(translationId);
+    }
+  }
+}

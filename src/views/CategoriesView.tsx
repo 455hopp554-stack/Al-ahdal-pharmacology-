@@ -28,6 +28,7 @@ import { CategoryIcon } from '../components/CategoryIcon';
 import { CategoryDirectDrugsList } from '../components/CategoryDirectDrugsList';
 import { FormattedText } from '../components/FormattedText';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
+import { buildOtherCategoryCopyCountMap } from '../utils/multiCategoryDrug';
 import { hasRichTextContent } from '../utils/richText';
 
 function resolveCategoryDisplayNames(cat: Pick<Category, 'nameEn' | 'nameAr'>) {
@@ -117,6 +118,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
     [drugs]
   );
   const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
+  const otherCopyCountMap = useMemo(() => buildOtherCategoryCopyCountMap(drugs), [drugs]);
   const selectedCategory = useMemo(
     () => categories.find((c) => c.id === selectedCategoryId) || null,
     [categories, selectedCategoryId]
@@ -871,6 +873,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                       onToggleFavorite={onToggleFavorite}
                       onToggleCompare={onToggleCompare}
                       onToggleMarketAvailable={onToggleMarketAvailable}
+                      otherCategoriesCount={otherCopyCountMap.get(drug.id) || 0}
                     />
                   ))}
                 </div>

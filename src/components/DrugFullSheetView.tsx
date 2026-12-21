@@ -46,6 +46,7 @@ import { getCategoryPath } from '../utils/categoriesTree';
 import { getDaysUntilExpiry, getExpiryTier, getExpiryTierMeta } from '../utils/batchExpiry';
 import { BlobImage } from './BlobImage';
 import { CategoryHierarchyBadges } from './CategoryHierarchyBadges';
+import { CrossCategoryNotice } from './CrossCategoryNotice';
 import { IMAGE_CATEGORY_LABELS, ImageLightboxModal } from './ImageLightboxModal';
 import { FormattedText } from './FormattedText';
 import { RealBarcodeDisplay } from './RealBarcodeDisplay';
@@ -523,6 +524,15 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                     onOpenCategory(catId);
                   }}
                 />
+                <CrossCategoryNotice
+                  drug={drug}
+                  allDrugs={allDrugs}
+                  categories={categories}
+                  onOpenDrug={(id) => {
+                    onClose();
+                    onOpenDetail(id);
+                  }}
+                />
 
                 <h1
                   id="full-sheet-title"
@@ -742,13 +752,22 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                 </div>
                 <div className="sm:col-span-2">
                   <dt className="text-xs text-slate-500 dark:text-slate-400 mb-1.5">المسار التصنيفي والهوية البصرية</dt>
-                  <dd>
+                  <dd className="space-y-2">
                     <CategoryHierarchyBadges
                       categoryId={drug.categoryId}
                       categories={categories}
                       onSelectCategory={(catId) => {
                         onClose();
                         onOpenCategory(catId);
+                      }}
+                    />
+                    <CrossCategoryNotice
+                      drug={drug}
+                      allDrugs={allDrugs}
+                      categories={categories}
+                      onOpenDrug={(id) => {
+                        onClose();
+                        onOpenDetail(id);
                       }}
                     />
                   </dd>
