@@ -306,6 +306,7 @@ export type AppView =
   | 'dashboard'
   | 'categories'
   | 'drugs'
+  | 'companies'
   | 'alternatives'
   | 'drug-detail'
   | 'drug-form'

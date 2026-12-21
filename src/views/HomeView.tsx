@@ -5,6 +5,7 @@ import {
   BarChart3,
   Barcode,
   BookOpen,
+  Building2,
   CalendarClock,
   ClipboardList,
   Clock,
@@ -44,6 +45,7 @@ interface HomeViewProps {
   onOpenFavorites: () => void;
   onOpenDashboard?: () => void;
   onOpenAlternatives?: () => void;
+  onOpenCompanies?: () => void;
   onOpenInteractions?: () => void;
   onOpenExpiry?: () => void;
   onOpenReferences?: () => void;
@@ -73,6 +75,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
   onOpenFavorites,
   onOpenDashboard,
   onOpenAlternatives,
+  onOpenCompanies,
   onOpenInteractions,
   onOpenExpiry,
   onOpenReferences,
@@ -209,8 +212,25 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
         </div>
 
         {/* Pharmacology 2.0 Quick Modules */}
-        {(onOpenDashboard || onOpenAlternatives || onOpenInteractions || onOpenExpiry || onOpenReferences) && (
-          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        {(onOpenDashboard || onOpenAlternatives || onOpenCompanies || onOpenInteractions || onOpenExpiry || onOpenReferences) && (
+          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+            {onOpenCompanies && (
+              <button
+                type="button"
+                onClick={onOpenCompanies}
+                className="flex items-center gap-2.5 p-3 rounded-xl border border-sky-200 dark:border-sky-800/70 hover:border-sky-500 text-right bg-sky-50/50 dark:bg-sky-950/30 transition-colors"
+              >
+                <Building2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    شركات الأدوية
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    تصفّح حسب المصنّع
+                  </div>
+                </div>
+              </button>
+            )}
             {onOpenAlternatives && (
               <button
                 type="button"

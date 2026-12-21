@@ -1,0 +1,443 @@
+import type { Category, DrugFull } from '../types/pharmacology';
+import { getCategoryPath } from './categoriesTree';
+
+export interface PharmaceuticalCompanySummary {
+  /** Stable exact-normalized key derived solely from drug.manufacturer */
+  key: string;
+  /** Best display name chosen deterministically from actual stored spelling variants */
+  displayName: string;
+  /** Distinct original spellings stored in drugs belonging to this exact company */
+  rawVariants: string[];
+  /** Deduplicated drugs belonging to this company across ALL categories */
+  drugs: DrugFull[];
+  /** Count of unique drugs */
+  drugCount: number;
+  /** Unique non-empty countries of origin across the company's drugs */
+  countries: string[];
+  /** Distinct category IDs spanned (including null for uncategorized) */
+  categoryIds: string[];
+  /** Number of distinct assigned categories */
+  categoryCount: number;
+  /** Number of drugs with at least one saved image */
+  imagesCount: number;
+}
+
+export interface SimilarCompanyPair {
+  id: string;
+  keyA: string;
+  nameA: string;
+  countA: number;
+  keyB: string;
+  nameB: string;
+  countB: number;
+  reason: 'legal_suffix' | 'punctuation_or_spacing' | 'high_similarity';
+  reasonLabelAr: string;
+}
+
+export interface CompaniesIndex {
+  companies: PharmaceuticalCompanySummary[];
+  companyMap: Map<string, PharmaceuticalCompanySummary>;
+  totalLinkedDrugs: number;
+  unassignedManufacturerCount: number;
+  similarPairs: SimilarCompanyPair[];
+}
+
+export type CompanySortMode = 'alpha' | 'count_desc';
+export type CompanyDrugSortMode = 'brand' | 'generic' | 'newest' | 'price_asc' | 'price_desc';
+
+const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u0640]/g;
+const ZERO_WIDTH_RE = /[\u200B-\u200F\uFEFF]/g;
+const TRAILING_PUNCT_RE = /[\s.,;،؛:/\\\-_]+$/g;
+const LEADING_PUNCT_RE = /^[\s.,;،؛:/\\\-_]+/g;
+
+/**
+ * Strict, exact-safe normalization key for grouping ONLY truly identical
+ * company spellings (case, whitespace, trailing punctuation, Arabic tatweel/diacritics).
+ * Does NOT merge distinct companies that merely share a prefix or keyword
+ * (e.g. "Novartis" vs "Novartis Consumer" remain strictly separate).
+ */
+export function normalizeManufacturerExactKey(raw: string): string {
+  if (!raw) return '';
+  let s = raw
+    .replace(ZERO_WIDTH_RE, '')
+    .replace(ARABIC_DIACRITICS_RE, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s*&\s*/g, ' & ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  s = s.replace(LEADING_PUNCT_RE, '').replace(TRAILING_PUNCT_RE, '').trim();
+  if (!s) return '';
+  return s.toLowerCase();
+}
+
+/**
+ * Looser comparison skeleton used ONLY to flag potentially duplicate/similar
+ * company names for manual pharmacist review — NEVER used for auto-merging.
+ */
+function buildReviewSkeleton(raw: string): string {
+  const exact = normalizeManufacturerExactKey(raw);
+  if (!exact) return '';
+
+  // Remove punctuation for comparison only
+  let sk = exact
+    .replace(/[.,;،؛'"`()[\]{}\-_/\\]/g, ' ')
+    .replace(/\b(the|co|company|corp|corporation|inc|incorporated|ltd|limited|llc|plc|sa|s\.a|ag|gmbh|bv|nv|spa|s\.p\.a|pharma|pharmaceutical|pharmaceuticals|laboratories|laboratory|labs|lab|industries|industry|medical|healthcare|health|group|holding|holdings)\b/gi, ' ')
+    .replace(/(شركة|مؤسسة|مصنع|للأدوية|للدواء|لصناعة الأدوية|الدوائية|الأدوية|الصناعات الدوائية|المحدودة|القابضة|العالمية)/g, ' ')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return sk;
+}
+
+/** Compact alnum string for spacing/punctuation-only detection (e.g. "S.P.I.M.A.C.O" vs "SPIMACO"). */
+function buildCompactKey(raw: string): string {
+  return normalizeManufacturerExactKey(raw)
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[\s.,;،؛'"`()[\]{}\-_/\\&]/g, '');
+}
+
+/** Bigram Dice coefficient for careful similarity review warnings. */
+function diceSimilarity(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 3 || b.length < 3) return 0;
+
+  const bigramsA = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    bigramsA.set(bg, (bigramsA.get(bg) || 0) + 1);
+  }
+
+  let matches = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const count = bigramsA.get(bg) || 0;
+    if (count > 0) {
+      matches++;
+      bigramsA.set(bg, count - 1);
+    }
+  }
+
+  return (2 * matches) / (a.length - 1 + (b.length - 1));
+}
+
+function choosePreferredDisplayName(variantCounts: Map<string, number>): string {
+  let best = '';
+  let bestScore = -1;
+
+  for (const [variant, count] of variantCounts.entries()) {
+    const cleaned = variant.replace(/\s+/g, ' ').trim();
+    if (!cleaned) continue;
+    // Prefer most frequent spelling; on ties prefer mixed-case (not all-lower/all-upper) over all-lowercase
+    const hasUpper = /[A-Z]/.test(cleaned);
+    const hasLower = /[a-z]/.test(cleaned);
+    const mixedCaseBonus = hasUpper && hasLower ? 0.5 : hasUpper ? 0.25 : 0;
+    const score = count * 10 + mixedCaseBonus;
+    if (score > bestScore || (score === bestScore && cleaned.localeCompare(best, ['ar', 'en']) < 0)) {
+      bestScore = score;
+      best = cleaned;
+    }
+  }
+
+  return best;
+}
+
+export function formatArabicDrugCount(count: number): string {
+  if (count === 0) return 'لا توجد أدوية';
+  if (count === 1) return 'دواء واحد';
+  if (count === 2) return 'دواءان';
+  if (count >= 3 && count <= 10) return `${count} أدوية`;
+  return `${count} دواء`;
+}
+
+function parseNumericPrice(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[^\d.,]/g, '').replace(/,/g, '.');
+  if (!cleaned) return null;
+  const val = Number(cleaned);
+  return Number.isFinite(val) && val >= 0 ? val : null;
+}
+
+/**
+ * Carefully detects pairs of distinct company keys that might represent
+ * spelling variations of the same manufacturer, strictly for manual review.
+ * Cap results to keep performance fast even on huge drug libraries.
+ */
+export function detectSimilarCompanyPairs(
+  companies: PharmaceuticalCompanySummary[],
+  maxPairs = 30
+): SimilarCompanyPair[] {
+  if (companies.length < 2) return [];
+
+  // Guard against O(n^2) spikes on extremely large lists while keeping normal catalogs instant
+  const candidates = companies.length > 250 ? companies.slice(0, 250) : companies;
+  const meta = candidates.map((c) => ({
+    company: c,
+    skeleton: buildReviewSkeleton(c.displayName),
+    compact: buildCompactKey(c.displayName),
+  }));
+
+  const pairs: SimilarCompanyPair[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < meta.length; i++) {
+    const a = meta[i];
+    for (let j = i + 1; j < meta.length; j++) {
+      const b = meta[j];
+      const pairId = a.company.key < b.company.key
+        ? `${a.company.key}||${b.company.key}`
+        : `${b.company.key}||${a.company.key}`;
+      if (seen.has(pairId)) continue;
+
+      let reason: SimilarCompanyPair['reason'] | null = null;
+      let reasonLabelAr = '';
+
+      if (a.compact && b.compact && a.compact === b.compact) {
+        reason = 'punctuation_or_spacing';
+        reasonLabelAr = 'اختلاف مسافات أو علامات ترقيم';
+      } else if (a.skeleton && b.skeleton && a.skeleton.length >= 3 && a.skeleton === b.skeleton) {
+        reason = 'legal_suffix';
+        reasonLabelAr = 'اختلاف لاحقة قانونية أو كلمة وصفية';
+      } else if (
+        a.skeleton.length >= 5 &&
+        b.skeleton.length >= 5 &&
+        diceSimilarity(a.skeleton, b.skeleton) >= 0.86
+      ) {
+        reason = 'high_similarity';
+        reasonLabelAr = 'تشابه إملائي مرتفع — يُنصح بالمراجعة';
+      }
+
+      if (reason) {
+        seen.add(pairId);
+        pairs.push({
+          id: pairId,
+          keyA: a.company.key,
+          nameA: a.company.displayName,
+          countA: a.company.drugCount,
+          keyB: b.company.key,
+          nameB: b.company.displayName,
+          countB: b.company.drugCount,
+          reason,
+          reasonLabelAr,
+        });
+        if (pairs.length >= maxPairs) return pairs;
+      }
+    }
+  }
+
+  return pairs;
+}
+
+/**
+ * Extracts and aggregates all real pharmaceutical companies strictly from
+ * the existing `drugs` records (`drug.manufacturer`) — zero duplication, zero
+ * synthetic companies, and guaranteed cross-category inclusion.
+ */
+export function buildCompaniesIndex(drugs: DrugFull[]): CompaniesIndex {
+  const buckets = new Map<
+    string,
+    {
+      variantCounts: Map<string, number>;
+      drugsById: Map<string, DrugFull>;
+      countries: Set<string>;
+      categoryIds: Set<string>;
+      imagesCount: number;
+    }
+  >();
+
+  let unassignedManufacturerCount = 0;
+
+  for (let i = 0; i < drugs.length; i++) {
+    const drug = drugs[i];
+    const rawManufacturer = (drug.manufacturer || '').trim();
+    const key = normalizeManufacturerExactKey(rawManufacturer);
+    if (!key) {
+      unassignedManufacturerCount += 1;
+      continue;
+    }
+
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        variantCounts: new Map<string, number>(),
+        drugsById: new Map<string, DrugFull>(),
+        countries: new Set<string>(),
+        categoryIds: new Set<string>(),
+        imagesCount: 0,
+      };
+      buckets.set(key, bucket);
+    }
+
+    // Deduplicate strictly by unique drug.id
+    if (bucket.drugsById.has(drug.id)) continue;
+    bucket.drugsById.set(drug.id, drug);
+
+    const cleanedVariant = rawManufacturer.replace(/\s+/g, ' ').trim();
+    bucket.variantCounts.set(cleanedVariant, (bucket.variantCounts.get(cleanedVariant) || 0) + 1);
+
+    const country = (drug.countryOfOrigin || '').trim();
+    if (country) bucket.countries.add(country);
+
+    if (drug.categoryId) bucket.categoryIds.add(drug.categoryId);
+
+    if (Array.isArray(drug.images) && drug.images.length > 0) {
+      bucket.imagesCount += 1;
+    }
+  }
+
+  const companies: PharmaceuticalCompanySummary[] = [];
+  const companyMap = new Map<string, PharmaceuticalCompanySummary>();
+  let totalLinkedDrugs = 0;
+
+  for (const [key, bucket] of buckets.entries()) {
+    const companyDrugs = Array.from(bucket.drugsById.values());
+    if (companyDrugs.length === 0) continue;
+
+    const summary: PharmaceuticalCompanySummary = {
+      key,
+      displayName: choosePreferredDisplayName(bucket.variantCounts),
+      rawVariants: Array.from(bucket.variantCounts.keys()).sort((a, b) =>
+        a.localeCompare(b, ['ar', 'en'], { sensitivity: 'base' })
+      ),
+      drugs: companyDrugs,
+      drugCount: companyDrugs.length,
+      countries: Array.from(bucket.countries).sort((a, b) =>
+        a.localeCompare(b, ['ar', 'en'], { sensitivity: 'base' })
+      ),
+      categoryIds: Array.from(bucket.categoryIds),
+      categoryCount: bucket.categoryIds.size,
+      imagesCount: bucket.imagesCount,
+    };
+
+    companies.push(summary);
+    companyMap.set(key, summary);
+    totalLinkedDrugs += companyDrugs.length;
+  }
+
+  // Default alphabetical order across Arabic + English
+  companies.sort((a, b) =>
+    a.displayName.localeCompare(b.displayName, ['ar', 'en'], { sensitivity: 'base' })
+  );
+
+  const similarPairs = detectSimilarCompanyPairs(companies);
+
+  return {
+    companies,
+    companyMap,
+    totalLinkedDrugs,
+    unassignedManufacturerCount,
+    similarPairs,
+  };
+}
+
+export function filterAndSortCompanies(
+  companies: PharmaceuticalCompanySummary[],
+  query: string,
+  sortMode: CompanySortMode
+): PharmaceuticalCompanySummary[] {
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? companies.filter((c) => {
+        if (c.displayName.toLowerCase().includes(q)) return true;
+        if (c.key.includes(q)) return true;
+        if (c.rawVariants.some((v) => v.toLowerCase().includes(q))) return true;
+        if (c.countries.some((country) => country.toLowerCase().includes(q))) return true;
+        return false;
+      })
+    : companies.slice();
+
+  if (sortMode === 'count_desc') {
+    filtered.sort((a, b) => {
+      if (b.drugCount !== a.drugCount) return b.drugCount - a.drugCount;
+      return a.displayName.localeCompare(b.displayName, ['ar', 'en'], { sensitivity: 'base' });
+    });
+  } else {
+    filtered.sort((a, b) =>
+      a.displayName.localeCompare(b.displayName, ['ar', 'en'], { sensitivity: 'base' })
+    );
+  }
+
+  return filtered;
+}
+
+export function getCompanyDrugCategoryLabel(
+  categoryId: string | null,
+  categories: Category[]
+): string {
+  if (!categoryId) return '';
+  const path = getCategoryPath(categoryId, categories);
+  if (path.length === 0) return '';
+  const leaf = path[path.length - 1];
+  return leaf.nameAr || leaf.nameEn || '';
+}
+
+export function filterAndSortCompanyDrugs(
+  drugs: DrugFull[],
+  categories: Category[],
+  query: string,
+  sortMode: CompanyDrugSortMode
+): DrugFull[] {
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? drugs.filter((d) => {
+        if ((d.brandName || '').toLowerCase().includes(q)) return true;
+        if ((d.genericName || '').toLowerCase().includes(q)) return true;
+        if ((d.strength || '').toLowerCase().includes(q)) return true;
+        if ((d.dosageForm || '').toLowerCase().includes(q)) return true;
+        if ((d.barcode || '').toLowerCase().includes(q)) return true;
+        if (d.barcodes?.some((bc) => bc.code.toLowerCase().includes(q))) return true;
+        const catLabel = getCompanyDrugCategoryLabel(d.categoryId, categories);
+        if (catLabel && catLabel.toLowerCase().includes(q)) return true;
+        return false;
+      })
+    : drugs.slice();
+
+  filtered.sort((a, b) => {
+    switch (sortMode) {
+      case 'generic': {
+        const ga = (a.genericName || a.brandName || '').trim();
+        const gb = (b.genericName || b.brandName || '').trim();
+        return ga.localeCompare(gb, ['ar', 'en'], { sensitivity: 'base' });
+      }
+      case 'newest': {
+        const ta = a.updatedAt || a.createdAt || '';
+        const tb = b.updatedAt || b.createdAt || '';
+        return tb.localeCompare(ta);
+      }
+      case 'price_asc': {
+        const pa = parseNumericPrice(a.price);
+        const pb = parseNumericPrice(b.price);
+        if (pa === null && pb === null) {
+          return (a.brandName || '').localeCompare(b.brandName || '', ['ar', 'en'], { sensitivity: 'base' });
+        }
+        if (pa === null) return 1;
+        if (pb === null) return -1;
+        return pa - pb;
+      }
+      case 'price_desc': {
+        const pa = parseNumericPrice(a.price);
+        const pb = parseNumericPrice(b.price);
+        if (pa === null && pb === null) {
+          return (a.brandName || '').localeCompare(b.brandName || '', ['ar', 'en'], { sensitivity: 'base' });
+        }
+        if (pa === null) return 1;
+        if (pb === null) return -1;
+        return pb - pa;
+      }
+      case 'brand':
+      default: {
+        const ba = (a.brandName || a.genericName || '').trim();
+        const bb = (b.brandName || b.genericName || '').trim();
+        return ba.localeCompare(bb, ['ar', 'en'], { sensitivity: 'base' });
+      }
+    }
+  });
+
+  return filtered;
+}

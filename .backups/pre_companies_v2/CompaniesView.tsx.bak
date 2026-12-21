@@ -1,0 +1,582 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Building2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Search,
+  X,
+} from 'lucide-react';
+import type { Category, DrugFull } from '../types/pharmacology';
+import {
+  buildCompaniesIndex,
+  filterAndSortCompanies,
+  filterAndSortCompanyDrugs,
+  formatArabicDrugCount,
+  getCompanyDrugCategoryLabel,
+  type CompanyDrugSortMode,
+  type CompanySortMode,
+} from '../utils/companiesEngine';
+import { BlobImage } from '../components/BlobImage';
+
+interface CompaniesViewProps {
+  drugs: DrugFull[];
+  categories: Category[];
+  selectedCompanyKey: string | null;
+  onSelectCompanyKey: (key: string | null) => void;
+  onOpenDrug: (drugId: string) => void;
+}
+
+const COMPANIES_PAGE_STEP = 48;
+const COMPANY_DRUGS_PAGE_STEP = 36;
+
+interface CompanyDrugCardProps {
+  drug: DrugFull;
+  categoryLabel: string;
+  onOpenDrug: (drugId: string) => void;
+}
+
+const CompanyDrugCard: React.FC<CompanyDrugCardProps> = React.memo(
+  ({ drug, categoryLabel, onOpenDrug }) => {
+    const [imageBroken, setImageBroken] = useState(false);
+
+    const primaryImage = useMemo(() => {
+      if (!Array.isArray(drug.images) || drug.images.length === 0) return null;
+      return (
+        drug.images.find((img) => img.isPrimary && img.blob) ||
+        drug.images.find((img) => Boolean(img.blob)) ||
+        null
+      );
+    }, [drug.images]);
+
+    useEffect(() => {
+      setImageBroken(false);
+    }, [primaryImage?.id]);
+
+    const showImage = Boolean(primaryImage?.blob && !imageBroken);
+    const displayBrand = (drug.brandName || '').trim() || (drug.genericName || '').trim() || 'دواء بدون اسم';
+    const showGeneric =
+      Boolean((drug.genericName || '').trim()) &&
+      (drug.genericName || '').trim().toLowerCase() !== displayBrand.toLowerCase();
+
+    const specLine = [drug.strength?.trim(), drug.dosageForm?.trim()].filter(Boolean).join(' · ');
+    const footerParts = [
+      categoryLabel,
+      drug.price?.trim() ? `${drug.price.trim()}${drug.currency?.trim() && !drug.price.includes(drug.currency) ? ` ${drug.currency.trim()}` : ''}` : '',
+    ].filter(Boolean);
+
+    return (
+      <button
+        type="button"
+        onClick={() => onOpenDrug(drug.id)}
+        className="w-full text-right bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500 dark:hover:border-sky-500 rounded-2xl p-3.5 sm:p-4 transition-colors flex items-start gap-3.5 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 group"
+      >
+        {/* Render drug thumbnail ONLY when a saved image genuinely exists (zero default placeholder) */}
+        {showImage && (
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0 border border-slate-200/70 dark:border-slate-700/70">
+            <BlobImage
+              blob={primaryImage?.blob}
+              alt={displayBrand}
+              lazy
+              hideFallback
+              onImageError={() => setImageBroken(true)}
+              className="w-full h-full object-cover"
+            />
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-start justify-between gap-2">
+            <h3
+              dir="auto"
+              className="text-sm sm:text-base font-bold text-slate-900 dark:text-white group-hover:text-sky-700 dark:group-hover:text-sky-400 transition-colors leading-snug break-words"
+            >
+              {displayBrand}
+            </h3>
+            <ChevronLeft className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 mt-1 transition-colors" />
+          </div>
+
+          {showGeneric && (
+            <p
+              dir="auto"
+              className="text-xs text-slate-600 dark:text-slate-300 truncate"
+            >
+              {drug.genericName.trim()}
+            </p>
+          )}
+
+          {specLine && (
+            <p
+              dir="auto"
+              className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed"
+            >
+              {specLine}
+            </p>
+          )}
+
+          {footerParts.length > 0 && (
+            <p className="pt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              {footerParts.map((part, idx) => (
+                <React.Fragment key={`${part}-${idx}`}>
+                  {idx > 0 && (
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span className={idx === footerParts.length - 1 && drug.price?.trim() ? 'font-semibold text-emerald-700 dark:text-emerald-400' : ''}>
+                    {part}
+                  </span>
+                </React.Fragment>
+              ))}
+            </p>
+          )}
+        </div>
+      </button>
+    );
+  }
+);
+
+CompanyDrugCard.displayName = 'CompanyDrugCard';
+
+const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
+  drugs,
+  categories,
+  selectedCompanyKey,
+  onSelectCompanyKey,
+  onOpenDrug,
+}) => {
+  const [companyQuery, setCompanyQuery] = useState('');
+  const [companySort, setCompanySort] = useState<CompanySortMode>('alpha');
+  const [visibleCompaniesCount, setVisibleCompaniesCount] = useState(COMPANIES_PAGE_STEP);
+  const [showSimilarityPanel, setShowSimilarityPanel] = useState(false);
+
+  const [drugQuery, setDrugQuery] = useState('');
+  const [drugSort, setDrugSort] = useState<CompanyDrugSortMode>('brand');
+  const [visibleDrugsCount, setVisibleDrugsCount] = useState(COMPANY_DRUGS_PAGE_STEP);
+
+  const index = useMemo(() => buildCompaniesIndex(drugs), [drugs]);
+
+  const activeCompany = selectedCompanyKey
+    ? index.companyMap.get(selectedCompanyKey) || null
+    : null;
+
+  // If the selected company no longer has any drugs (e.g. after edit/delete), fall back cleanly to directory
+  useEffect(() => {
+    if (selectedCompanyKey && !index.companyMap.has(selectedCompanyKey)) {
+      onSelectCompanyKey(null);
+    }
+  }, [selectedCompanyKey, index.companyMap, onSelectCompanyKey]);
+
+  // Reset inner search & pagination when switching companies
+  useEffect(() => {
+    setDrugQuery('');
+    setVisibleDrugsCount(COMPANY_DRUGS_PAGE_STEP);
+  }, [selectedCompanyKey]);
+
+  useEffect(() => {
+    setVisibleCompaniesCount(COMPANIES_PAGE_STEP);
+  }, [companyQuery, companySort]);
+
+  useEffect(() => {
+    setVisibleDrugsCount(COMPANY_DRUGS_PAGE_STEP);
+  }, [drugQuery, drugSort]);
+
+  const filteredCompanies = useMemo(
+    () => filterAndSortCompanies(index.companies, companyQuery, companySort),
+    [index.companies, companyQuery, companySort]
+  );
+
+  const visibleCompanies = useMemo(
+    () => filteredCompanies.slice(0, visibleCompaniesCount),
+    [filteredCompanies, visibleCompaniesCount]
+  );
+
+  const activeCompanyDrugs = useMemo(() => {
+    if (!activeCompany) return [];
+    return filterAndSortCompanyDrugs(activeCompany.drugs, categories, drugQuery, drugSort);
+  }, [activeCompany, categories, drugQuery, drugSort]);
+
+  const visibleCompanyDrugs = useMemo(
+    () => activeCompanyDrugs.slice(0, visibleDrugsCount),
+    [activeCompanyDrugs, visibleDrugsCount]
+  );
+
+  const categoryLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, getCompanyDrugCategoryLabel(c.id, categories));
+    }
+    return map;
+  }, [categories]);
+
+  // ---------------------------------------------------------------------------
+  // COMPANY DETAIL VIEW
+  // ---------------------------------------------------------------------------
+  if (activeCompany) {
+    const metaItems: string[] = [formatArabicDrugCount(activeCompany.drugCount)];
+    if (activeCompany.categoryCount > 0) {
+      metaItems.push(
+        activeCompany.categoryCount === 1
+          ? 'تصنيف واحد'
+          : activeCompany.categoryCount === 2
+            ? 'تصنيفان'
+            : `${activeCompany.categoryCount} تصنيفات`
+      );
+    }
+    if (activeCompany.countries.length > 0) {
+      metaItems.push(activeCompany.countries.slice(0, 3).join('، '));
+    }
+
+    return (
+      <div className="space-y-5">
+        {/* Header with clear Back button */}
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div className="flex items-start gap-3.5 min-w-0 flex-1">
+              <div className="w-12 h-12 rounded-2xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/70 text-sky-700 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <Building2 className="w-6 h-6" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h1
+                  dir="auto"
+                  className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight break-words"
+                >
+                  {activeCompany.displayName}
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  {metaItems.map((item, idx) => (
+                    <React.Fragment key={`${item}-${idx}`}>
+                      {idx > 0 && (
+                        <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                          ·
+                        </span>
+                      )}
+                      <span>{item}</span>
+                    </React.Fragment>
+                  ))}
+                </p>
+                {activeCompany.rawVariants.length > 1 && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400" dir="auto">
+                    صيغ متطابقة مجمّعة: {activeCompany.rawVariants.join(' · ')}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onSelectCompanyKey(null)}
+              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors shrink-0 whitespace-nowrap"
+            >
+              <ArrowRight className="w-4 h-4 shrink-0" />
+              <span>رجوع للشركات</span>
+            </button>
+          </div>
+
+          {/* Search & Sort inside Company */}
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={drugQuery}
+                onChange={(e) => setDrugQuery(e.target.value)}
+                placeholder="ابحث داخل أدوية هذه الشركة (الاسم التجاري، العلمي، التركيز، الباركود)..."
+                className="w-full h-11 pr-10 pl-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none"
+              />
+              {drugQuery && (
+                <button
+                  type="button"
+                  onClick={() => setDrugQuery('')}
+                  aria-label="مسح البحث"
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <select
+              value={drugSort}
+              onChange={(e) => setDrugSort(e.target.value as CompanyDrugSortMode)}
+              aria-label="ترتيب أدوية الشركة"
+              className="h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-sky-500 shrink-0"
+            >
+              <option value="brand">ترتيب: الاسم التجاري</option>
+              <option value="generic">ترتيب: الاسم العلمي</option>
+              <option value="newest">ترتيب: الأحدث تعديلاً</option>
+              <option value="price_asc">ترتيب: السعر (الأقل أولاً)</option>
+              <option value="price_desc">ترتيب: السعر (الأعلى أولاً)</option>
+            </select>
+          </div>
+        </section>
+
+        {/* Cross-category Drugs Grid */}
+        {activeCompanyDrugs.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl py-12 px-6 text-center space-y-2">
+            <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+              لا توجد أدوية مطابقة للبحث داخل هذه الشركة
+            </p>
+            <button
+              type="button"
+              onClick={() => setDrugQuery('')}
+              className="inline-flex items-center h-9 px-4 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+            >
+              عرض جميع أدوية الشركة
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              {visibleCompanyDrugs.map((drug) => (
+                <CompanyDrugCard
+                  key={drug.id}
+                  drug={drug}
+                  categoryLabel={drug.categoryId ? categoryLabelMap.get(drug.categoryId) || '' : ''}
+                  onOpenDrug={onOpenDrug}
+                />
+              ))}
+            </div>
+
+            {activeCompanyDrugs.length > visibleDrugsCount && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setVisibleDrugsCount((c) => c + COMPANY_DRUGS_PAGE_STEP)}
+                  className="h-10 px-6 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 tabular-nums transition-colors"
+                >
+                  عرض المزيد ({activeCompanyDrugs.length - visibleDrugsCount} متبقي)
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // COMPANIES DIRECTORY VIEW
+  // ---------------------------------------------------------------------------
+  return (
+    <div className="space-y-5">
+      {/* Header + Search + Sort */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/70 text-sky-700 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <Building2 className="w-5.5 h-5.5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                شركات الأدوية
+              </h1>
+              <p className="mt-0.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>{index.companies.length} شركة</span>
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                <span>{formatArabicDrugCount(index.totalLinkedDrugs)}</span>
+                {index.unassignedManufacturerCount > 0 && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <span>{index.unassignedManufacturerCount} بدون شركة محددة</span>
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
+
+          {index.similarPairs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowSimilarityPanel((v) => !v)}
+              className="inline-flex items-center gap-2 h-10 px-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100/70 dark:hover:bg-amber-950/50 text-xs font-semibold text-amber-900 dark:text-amber-200 transition-colors shrink-0 whitespace-nowrap"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="tabular-nums">مراجعة تشابه الأسماء ({index.similarPairs.length})</span>
+              {showSimilarityPanel ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
+          )}
+        </div>
+
+        {/* Search & Sort Row */}
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={companyQuery}
+              onChange={(e) => setCompanyQuery(e.target.value)}
+              placeholder="ابحث عن اسم الشركة المصنّعة أو بلد المنشأ..."
+              className="w-full h-11 pr-10 pl-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none"
+            />
+            {companyQuery && (
+              <button
+                type="button"
+                onClick={() => setCompanyQuery('')}
+                aria-label="مسح البحث"
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="ترتيب الشركات"
+            className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0 self-start sm:self-auto"
+          >
+            <button
+              type="button"
+              onClick={() => setCompanySort('alpha')}
+              className={`h-9 px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                companySort === 'alpha'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              أبجدياً
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompanySort('count_desc')}
+              className={`h-9 px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                companySort === 'count_desc'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              الأكثر أدوية
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Similar-Name Review Panel (NEVER auto-merges) */}
+        {showSimilarityPanel && index.similarPairs.length > 0 && (
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              تُعرض هذه الأسماء للمراجعة فقط ولم يتم دمجها تلقائياً حفاظاً على دقة البيانات. يمكنك فتح أي شركة للتحقق من أدويتها وتوحيد اسم الشركة داخل ملف الدواء عند الحاجة.
+            </p>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/50 dark:bg-slate-950/40 overflow-hidden">
+              {index.similarPairs.map((pair) => (
+                <div
+                  key={pair.id}
+                  className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onSelectCompanyKey(pair.keyA)}
+                      className="font-bold text-sky-700 dark:text-sky-400 hover:underline truncate max-w-[220px]"
+                      dir="auto"
+                    >
+                      {pair.nameA} ({pair.countA})
+                    </button>
+                    <span className="text-slate-400">↔</span>
+                    <button
+                      type="button"
+                      onClick={() => onSelectCompanyKey(pair.keyB)}
+                      className="font-bold text-sky-700 dark:text-sky-400 hover:underline truncate max-w-[220px]"
+                      dir="auto"
+                    >
+                      {pair.nameB} ({pair.countB})
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-amber-800 dark:text-amber-300 shrink-0">
+                    {pair.reasonLabelAr}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Companies Card Grid */}
+      {index.companies.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl py-14 px-6 text-center space-y-2">
+          <Building2 className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+          <h2 className="text-base font-bold text-slate-800 dark:text-slate-200">
+            لا توجد شركات مصنّعة مسجّلة حتى الآن
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            تظهر بطاقات الشركات تلقائياً بمجرد تحديد حقل الشركة المصنّعة في ملف أي دواء مسجّل.
+          </p>
+        </div>
+      ) : filteredCompanies.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl py-12 px-6 text-center space-y-2">
+          <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+            لا توجد شركات مطابقة لعبارة البحث
+          </p>
+          <button
+            type="button"
+            onClick={() => setCompanyQuery('')}
+            className="inline-flex items-center h-9 px-4 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+          >
+            إظهار جميع الشركات
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            {visibleCompanies.map((company) => (
+              <button
+                key={company.key}
+                type="button"
+                onClick={() => onSelectCompanyKey(company.key)}
+                className="w-full text-right bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500 dark:hover:border-sky-500 rounded-2xl p-4 transition-colors flex items-center gap-3.5 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 group"
+              >
+                {/* Uniform, tasteful industrial pharma icon (no fabricated logos) */}
+                <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-sky-700 dark:text-sky-400 flex items-center justify-center shrink-0 group-hover:bg-sky-50 dark:group-hover:bg-sky-950/50 transition-colors">
+                  <Building2 className="w-5 h-5" />
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <h2
+                    dir="auto"
+                    className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-sky-700 dark:group-hover:text-sky-400 transition-colors truncate"
+                  >
+                    {company.displayName}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums flex items-center gap-1.5 truncate">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      {formatArabicDrugCount(company.drugCount)}
+                    </span>
+                    {company.countries.length > 0 && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                        <span className="truncate">{company.countries[0]}</span>
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                <ChevronLeft className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 transition-colors" />
+              </button>
+            ))}
+          </div>
+
+          {filteredCompanies.length > visibleCompaniesCount && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleCompaniesCount((c) => c + COMPANIES_PAGE_STEP)}
+                className="h-10 px-6 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 tabular-nums transition-colors"
+              >
+                عرض المزيد ({filteredCompanies.length - visibleCompaniesCount} شركة متبقية)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const CompaniesView = React.memo(CompaniesViewInner);

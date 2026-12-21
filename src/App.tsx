@@ -5,6 +5,7 @@ import {
   BarChart3,
   Barcode,
   BookOpen,
+  Building2,
   CalendarClock,
   CheckCircle2,
   ClipboardList,
@@ -83,6 +84,7 @@ import {
 } from './utils/countryMarketSettings';
 import type { OpenFdaLabelSnippet } from './utils/openFdaLookup';
 import { getCategoryPath } from './utils/categoriesTree';
+import { normalizeManufacturerExactKey } from './utils/companiesEngine';
 import {
   matchesPreparedBilingualQuery,
   prepareBilingualQuery,
@@ -256,6 +258,9 @@ const ReferencesView = lazyWithRetry(() =>
 );
 const AlternativesView = lazyWithRetry(() =>
   import('./views/AlternativesView').then((m) => ({ default: m.AlternativesView }))
+);
+const CompaniesView = lazyWithRetry(() =>
+  import('./views/CompaniesView').then((m) => ({ default: m.CompaniesView }))
 );
 const EmergencyPosView = lazyWithRetry(() =>
   import('./views/EmergencyPosView').then((m) => ({ default: m.EmergencyPosView }))
@@ -561,6 +566,8 @@ export default function App() {
   const [contextDrugId, setContextDrugId] = useState<string | null>(
     () => initialNav?.contextDrugId ?? null
   );
+  const [selectedCompanyKey, setSelectedCompanyKey] = useState<string | null>(null);
+  const [drugDetailReturnView, setDrugDetailReturnView] = useState<'drugs' | 'companies'>('drugs');
 
   const [filters, setFilters] = useState<DrugSearchFilters>(() => {
     const f = initialNav?.filters;
@@ -1113,6 +1120,7 @@ export default function App() {
       () => import('./components/BarcodeScannerModal'),
       () => import('./components/SyncStatusModal'),
       () => import('./views/DashboardView'),
+      () => import('./views/CompaniesView'),
       () => import('./views/AlternativesView'),
       () => import('./views/InteractionCheckerView'),
       () => import('./views/ExpiryBatchView'),
@@ -1274,10 +1282,11 @@ export default function App() {
   }, []);
 
   const openDrugDetail = useCallback(
-    (drugId: string) => {
+    (drugId: string, returnView: 'drugs' | 'companies' = 'drugs') => {
       setSheetDrugId(null);
       setSearchFocused(false);
       setMobileMenuOpen(false);
+      setDrugDetailReturnView(returnView);
       startTransition(() => {
         setActiveDrugId(drugId);
         setView('drug-detail');
@@ -1846,6 +1855,26 @@ export default function App() {
     [snapshot.batches]
   );
 
+  const uniqueCompaniesCount = useMemo(() => {
+    const keys = new Set<string>();
+    const drugIds = new Set<string>();
+    for (let i = 0; i < snapshot.drugs.length; i++) {
+      const d = snapshot.drugs[i];
+      drugIds.add(d.id);
+      const km = normalizeManufacturerExactKey(d.manufacturer || '');
+      if (km) keys.add(km);
+      const kk = normalizeManufacturerExactKey(d.marketingCompany || '');
+      if (kk) keys.add(kk);
+    }
+    for (let i = 0; i < snapshot.batches.length; i++) {
+      const b = snapshot.batches[i];
+      if (!b.drugId || !drugIds.has(b.drugId)) continue;
+      const ks = normalizeManufacturerExactKey(b.supplier || '');
+      if (ks) keys.add(ks);
+    }
+    return keys.size;
+  }, [snapshot.drugs, snapshot.batches]);
+
   const navItems = useMemo<
     Array<{
       id: AppView;
@@ -1873,6 +1902,12 @@ export default function App() {
         label: 'الأدوية والبحث',
         icon: <Pill className="w-4 h-4" />,
         badge: snapshot.drugs.length || undefined,
+      },
+      {
+        id: 'companies',
+        label: 'شركات الأدوية',
+        icon: <Building2 className="w-4 h-4" />,
+        badge: uniqueCompaniesCount || undefined,
       },
       {
         id: 'interactions',
@@ -1949,6 +1984,7 @@ export default function App() {
       snapshot.gpTopics.length,
       snapshot.categories.length,
       snapshot.drugs.length,
+      uniqueCompaniesCount,
       snapshot.interactionRules.length,
       snapshot.alternatives.length,
       compareIds.length,
@@ -1986,6 +2022,14 @@ export default function App() {
   );
   const handleOpenFavoritesView = useCallback(() => navigateToView('favorites'), [navigateToView]);
   const handleOpenDashboardView = useCallback(() => navigateToView('dashboard'), [navigateToView]);
+  const handleOpenCompaniesView = useCallback(() => {
+    setSelectedCompanyKey(null);
+    navigateToView('companies');
+  }, [navigateToView]);
+  const handleOpenDrugFromCompany = useCallback(
+    (drugId: string) => openDrugDetail(drugId, 'companies'),
+    [openDrugDetail]
+  );
   const handleOpenAlternativesView = useCallback(() => navigateToView('alternatives'), [navigateToView]);
   const handleOpenInteractionsView = useCallback(() => navigateToView('interactions'), [navigateToView]);
   const handleOpenExpiryView = useCallback(() => navigateToView('expiry'), [navigateToView]);
@@ -2587,6 +2631,7 @@ export default function App() {
                   onOpenFullSheet={openDrugSheet}
                   onOpenFavorites={handleOpenFavoritesView}
                   onOpenDashboard={handleOpenDashboardView}
+                  onOpenCompanies={handleOpenCompaniesView}
                   onOpenAlternatives={handleOpenAlternativesView}
                   onOpenInteractions={handleOpenInteractionsView}
                   onOpenExpiry={handleOpenExpiryView}
@@ -2674,6 +2719,18 @@ export default function App() {
                 />
               )}
 
+              {view === 'companies' && (
+                <CompaniesView
+                  drugs={snapshot.drugs}
+                  batches={snapshot.batches}
+                  categories={snapshot.categories}
+                  scopeUid={syncStats.userUid}
+                  selectedCompanyKey={selectedCompanyKey}
+                  onSelectCompanyKey={setSelectedCompanyKey}
+                  onOpenDrug={handleOpenDrugFromCompany}
+                />
+              )}
+
               {view === 'alternatives' && (
                 <AlternativesView
                   drugs={snapshot.drugs}
@@ -2731,7 +2788,7 @@ export default function App() {
                   batches={snapshot.batches}
                   references={snapshot.references}
                   isCompared={compareIds.includes(activeDrug.id)}
-                  onBack={() => setView('drugs')}
+                  onBack={() => setView(drugDetailReturnView)}
                   onEdit={(id) => openDrugForm({ drugId: id })}
                   onOpenDrug={openDrugDetail}
                   onOpenFullSheet={openDrugSheet}
