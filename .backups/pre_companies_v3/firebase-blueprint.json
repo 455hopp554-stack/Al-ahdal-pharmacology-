@@ -1,0 +1,966 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Private root workspace document anchoring all pharmacology data for the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "syncRevision": {
+          "type": "number"
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "ownerId", "email", "syncRevision", "clientUpdatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "SettingsDoc": {
+      "title": "SettingsDoc",
+      "description": "Synced user preferences and comparison selection list.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark", "system"]
+        },
+        "compareIds": {
+          "type": "array",
+          "maxLength": 50
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "clientUpdatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "CategoryDoc": {
+      "title": "CategoryDoc",
+      "description": "Hierarchical 3-level drug category record (Main, Sub, Deep).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nameAr": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "nameEn": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "fullDescChunkCount": {
+          "type": "number"
+        },
+        "icon": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "order": {
+          "type": "number"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "nameAr", "nameEn", "description", "order", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "DrugDoc": {
+      "title": "DrugDoc",
+      "description": "Complete pharmacological drug monograph record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoryId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "genericName": { "type": "string", "maxLength": 500 },
+        "brandName": { "type": "string", "maxLength": 500 },
+        "mechanismOfAction": { "type": "string", "maxLength": 20000 },
+        "indications": { "type": "string", "maxLength": 20000 },
+        "contraindications": { "type": "string", "maxLength": 20000 },
+        "sideEffects": { "type": "string", "maxLength": 20000 },
+        "dosageForm": { "type": "string", "maxLength": 500 },
+        "strength": { "type": "string", "maxLength": 500 },
+        "dosage": { "type": "string", "maxLength": 5000 },
+        "administration": { "type": "string", "maxLength": 1000 },
+        "manufacturer": { "type": "string", "maxLength": 500 },
+        "countryOfOrigin": { "type": "string", "maxLength": 300 },
+        "price": { "type": "string", "maxLength": 100 },
+        "currency": { "type": "string", "maxLength": 64 },
+        "pharmacistNotes": { "type": "string", "maxLength": 20000 },
+        "barcode": { "type": "string", "maxLength": 256 },
+        "fullComposition": { "type": "string", "maxLength": 10000 },
+        "excipients": { "type": "string", "maxLength": 10000 },
+        "packSize": { "type": "string", "maxLength": 500 },
+        "adultDose": { "type": "string", "maxLength": 10000 },
+        "pediatricDose": { "type": "string", "maxLength": 10000 },
+        "weightBasedDose": { "type": "string", "maxLength": 5000 },
+        "geriatricDose": { "type": "string", "maxLength": 5000 },
+        "renalDose": { "type": "string", "maxLength": 10000 },
+        "hepaticDose": { "type": "string", "maxLength": 10000 },
+        "dosingFrequency": { "type": "string", "maxLength": 1000 },
+        "treatmentDuration": { "type": "string", "maxLength": 1000 },
+        "maxDose": { "type": "string", "maxLength": 1000 },
+        "administrationInstructions": { "type": "string", "maxLength": 10000 },
+        "overdoseManagement": { "type": "string", "maxLength": 15000 },
+        "pharmacodynamics": { "type": "string", "maxLength": 20000 },
+        "pharmacokinetics": { "type": "string", "maxLength": 20000 },
+        "warningsAndPrecautions": { "type": "string", "maxLength": 20000 },
+        "adverseReactions": { "type": "string", "maxLength": 20000 },
+        "pregnancy": { "type": "string", "maxLength": 10000 },
+        "lactation": { "type": "string", "maxLength": 10000 },
+        "pediatricUse": { "type": "string", "maxLength": 10000 },
+        "geriatricUse": { "type": "string", "maxLength": 10000 },
+        "renalImpairment": { "type": "string", "maxLength": 10000 },
+        "hepaticImpairment": { "type": "string", "maxLength": 10000 },
+        "overdose": { "type": "string", "maxLength": 15000 },
+        "monitoringParameters": { "type": "string", "maxLength": 10000 },
+        "marketingCompany": { "type": "string", "maxLength": 500 },
+        "registrationNumber": { "type": "string", "maxLength": 300 },
+        "categoryGroupId": { "type": "string", "maxLength": 128 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "ActiveIngredientDoc": {
+      "title": "ActiveIngredientDoc",
+      "description": "Active pharmaceutical ingredient linked to a drug.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 500 },
+        "normalizedName": { "type": "string", "maxLength": 500 },
+        "strength": { "type": "string", "maxLength": 200 },
+        "unit": { "type": "string", "maxLength": 100 },
+        "percentage": { "type": "string", "maxLength": 100 },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "drugId", "name", "normalizedName", "strength", "deleted", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "DrugImageMetaDoc": {
+      "title": "DrugImageMetaDoc",
+      "description": "Metadata for an original or studio-enhanced drug image stored in chunked media storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "maxLength": 64 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "mimeType": { "type": "string", "maxLength": 128 },
+        "isPrimary": { "type": "boolean" },
+        "order": { "type": "number" },
+        "size": { "type": "number" },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "chunkCount": { "type": "number" },
+        "enhancedFromImageId": { "type": "string", "maxLength": 128 },
+        "studioPreset": { "type": "string", "maxLength": 128 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "drugId", "category", "mimeType", "isPrimary", "order", "size", "sha256", "chunkCount", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "MediaChunkDoc": {
+      "title": "MediaChunkDoc",
+      "description": "Verified base64 binary chunk (< 500KB) for drug images and note attachments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["drug_image", "note_attachment", "gp_attachment", "rich_image", "category_desc"] },
+        "chunkIndex": { "type": "number" },
+        "data": { "type": "string", "maxLength": 650000 },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "assetId", "kind", "chunkIndex", "data", "deleted", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "AlternativeLinkDoc": {
+      "title": "AlternativeLinkDoc",
+      "description": "Bidirectional link between alternative medications.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "alternativeDrugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "matchType": { "type": "string", "enum": ["exact", "strength_diff", "form_diff", "route_diff", "manual"] },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "drugId", "alternativeDrugId", "matchType", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "FavoriteDoc": {
+      "title": "FavoriteDoc",
+      "description": "Favorite drug marker.",
+      "type": "object",
+      "properties": {
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["drugId", "ownerId", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "MarketAvailabilityDoc": {
+      "title": "MarketAvailabilityDoc",
+      "description": "Manual market availability marker per unique drug ID.",
+      "type": "object",
+      "properties": {
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["drugId", "ownerId", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "NoteDoc": {
+      "title": "NoteDoc",
+      "description": "Pharmacist clinical or general note.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 500 },
+        "content": { "type": "string", "maxLength": 50000 },
+        "category": { "type": "string", "maxLength": 200 },
+        "pinned": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "content", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "NoteAttachmentMetaDoc": {
+      "title": "NoteAttachmentMetaDoc",
+      "description": "Metadata for an attached file on a pharmacist note.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "noteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "maxLength": 500 },
+        "mimeType": { "type": "string", "maxLength": 128 },
+        "size": { "type": "number" },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "chunkCount": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "noteId", "fileName", "mimeType", "size", "sha256", "chunkCount", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "DrugInteractionDoc": {
+      "title": "DrugInteractionDoc",
+      "description": "Interaction record attached to a specific drug.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "interactingSubstance": { "type": "string", "maxLength": 500 },
+        "severity": { "type": "string", "enum": ["major", "moderate", "minor", "unknown", "info"] },
+        "description": { "type": "string", "maxLength": 10000 },
+        "mechanism": { "type": "string", "maxLength": 5000 },
+        "effect": { "type": "string", "maxLength": 5000 },
+        "recommendation": { "type": "string", "maxLength": 5000 },
+        "sourceName": { "type": "string", "maxLength": 500 },
+        "sourceUrl": { "type": "string", "maxLength": 2000 },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "drugId", "interactingSubstance", "severity", "description", "deleted", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "DrugBatchDoc": {
+      "title": "DrugBatchDoc",
+      "description": "Medication batch and expiry tracking entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "maxLength": 128 },
+        "drugName": { "type": "string", "maxLength": 500 },
+        "batchNumber": { "type": "string", "maxLength": 200 },
+        "manufacturingDate": { "type": "string", "maxLength": 64 },
+        "expiryDate": { "type": "string", "maxLength": 64 },
+        "quantity": { "type": "number" },
+        "purchasePrice": { "type": "string", "maxLength": 100 },
+        "sellingPrice": { "type": "string", "maxLength": 100 },
+        "supplier": { "type": "string", "maxLength": 300 },
+        "barcode": { "type": "string", "maxLength": 256 },
+        "notes": { "type": "string", "maxLength": 5000 },
+        "status": { "type": "string", "enum": ["active", "disposed"] },
+        "disposedAt": { "type": "string", "maxLength": 64 },
+        "disposalReason": { "type": "string", "maxLength": 1000 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "drugName", "expiryDate", "quantity", "status", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "MedicalReferenceDoc": {
+      "title": "MedicalReferenceDoc",
+      "description": "Scientific/regulatory medical reference linked to drugs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "maxLength": 128 },
+        "sourceName": { "type": "string", "maxLength": 500 },
+        "sourceType": { "type": "string", "enum": ["FDA", "DailyMed", "EMA", "NHS", "MedlinePlus", "Book", "Guideline", "Other"] },
+        "publicationTitle": { "type": "string", "maxLength": 1000 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "authorOrPublisher": { "type": "string", "maxLength": 500 },
+        "publishedDate": { "type": "string", "maxLength": 64 },
+        "lastReviewedDate": { "type": "string", "maxLength": 64 },
+        "supportedSection": { "type": "string", "maxLength": 500 },
+        "pharmacistNotes": { "type": "string", "maxLength": 5000 },
+        "verifiedByPharmacist": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "sourceName", "sourceType", "verifiedByPharmacist", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "InteractionRuleDoc": {
+      "title": "InteractionRuleDoc",
+      "description": "Pharmacist-curated pairwise substance interaction rule.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "substanceA": { "type": "string", "maxLength": 500 },
+        "normalizedA": { "type": "string", "maxLength": 500 },
+        "substanceB": { "type": "string", "maxLength": 500 },
+        "normalizedB": { "type": "string", "maxLength": 500 },
+        "severity": { "type": "string", "enum": ["major", "moderate", "minor", "unknown"] },
+        "mechanism": { "type": "string", "maxLength": 5000 },
+        "potentialEffect": { "type": "string", "maxLength": 5000 },
+        "recommendation": { "type": "string", "maxLength": 5000 },
+        "referenceName": { "type": "string", "maxLength": 500 },
+        "referenceUrl": { "type": "string", "maxLength": 2000 },
+        "reviewed": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "substanceA", "normalizedA", "substanceB", "normalizedB", "severity", "reviewed", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "ChangeHistoryDoc": {
+      "title": "ChangeHistoryDoc",
+      "description": "Immutable audit log entry tracking local and synced modifications.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityType": { "type": "string", "enum": ["drug", "category", "alternative", "note", "backup", "batch", "reference", "interaction", "emergency_sale", "general_pharmacology"] },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "entityName": { "type": "string", "maxLength": 500 },
+        "action": { "type": "string", "enum": ["create", "update", "delete", "link", "unlink", "restore"] },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "changes": { "type": "array", "maxLength": 100 },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "entityType", "entityId", "entityName", "action", "summary", "timestamp", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "RecentlyViewedDoc": {
+      "title": "RecentlyViewedDoc",
+      "description": "Recently viewed drug record synced across devices.",
+      "type": "object",
+      "properties": {
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewedAt": { "type": "string", "maxLength": 64 },
+        "deleted": { "type": "boolean" },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["drugId", "ownerId", "viewedAt", "deleted", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "DrugFieldTranslationDoc": {
+      "title": "DrugFieldTranslationDoc",
+      "description": "Approved bilingual Arabic-English translation (ChatGPT or offline lexicon) with bounded revision history for a specific drug monograph field.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fieldKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceLang": { "type": "string", "enum": ["en", "ar"] },
+        "targetLang": { "type": "string", "enum": ["en", "ar"] },
+        "originalText": { "type": "string", "maxLength": 20000 },
+        "translatedText": { "type": "string", "maxLength": 20000 },
+        "mode": { "type": "string", "enum": ["free_ai", "chatgpt_manual", "chatgpt", "offline_lexicon"] },
+        "modelId": { "type": "string", "maxLength": 120 },
+        "sourceLabel": { "type": "string", "maxLength": 200 },
+        "editedManually": { "type": "boolean" },
+        "version": { "type": "number" },
+        "previousVersions": { "type": "array", "maxLength": 10 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "drugId", "fieldKey", "sourceLang", "targetLang", "originalText", "translatedText", "mode", "approvedAt", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "PublicDrugFieldTranslationDoc": {
+      "title": "PublicDrugFieldTranslationDoc",
+      "description": "Shared public-library medical field translation approved and published exclusively by the Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fieldKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceLang": { "type": "string", "enum": ["en", "ar"] },
+        "targetLang": { "type": "string", "enum": ["en", "ar"] },
+        "originalText": { "type": "string", "maxLength": 20000 },
+        "translatedText": { "type": "string", "maxLength": 20000 },
+        "mode": { "type": "string", "enum": ["free_ai", "chatgpt_manual", "chatgpt", "offline_lexicon"] },
+        "modelId": { "type": "string", "maxLength": 120 },
+        "sourceLabel": { "type": "string", "maxLength": 200 },
+        "editedManually": { "type": "boolean" },
+        "version": { "type": "number" },
+        "previousVersions": { "type": "array", "maxLength": 10 },
+        "publishedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publishedByRole": { "type": "string", "enum": ["super_admin"] },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "drugId", "fieldKey", "sourceLang", "targetLang", "originalText", "translatedText", "mode", "publishedByUid", "publishedByRole", "approvedAt", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "DrugBarcodeDoc": {
+      "title": "DrugBarcodeDoc",
+      "description": "Barcode record linked to a drug (supports primary, legacy, alternate packaging, and multi-barcode lookup).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "symbology": { "type": "string", "enum": ["EAN_13", "EAN_8", "UPC_A", "CODE_128"] },
+        "description": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["current", "legacy", "unused"] },
+        "isPrimary": { "type": "boolean" },
+        "exceptionReason": { "type": "string", "maxLength": 500 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "drugId", "code", "symbology", "description", "status", "isPrimary", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "EmergencySaleDoc": {
+      "title": "EmergencySaleDoc",
+      "description": "Offline-first emergency POS sale receipt header with preserved device-local date/time, optional incomplete price totals, and audit metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "saleDateLocal": { "type": "string", "maxLength": 32 },
+        "saleDateDisplay": { "type": "string", "maxLength": 32 },
+        "saleTimeLocal": { "type": "string", "maxLength": 32 },
+        "saleTimestampLocal": { "type": "string", "maxLength": 64 },
+        "saleTimezoneOffset": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "totalUnits": { "type": "number" },
+        "grossTotal": { "type": ["number", "null"] },
+        "discountTotal": { "type": "number" },
+        "netTotal": { "type": ["number", "null"] },
+        "hasIncompletePrices": { "type": "boolean" },
+        "unpricedItemsCount": { "type": "number" },
+        "unnamedItemsCount": { "type": "number" },
+        "pricedSubtotalGross": { "type": "number" },
+        "pricedSubtotalNet": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 16 },
+        "notes": { "type": "string", "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["saved", "edited", "deleted"] },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 200 },
+        "lastEditedByName": { "type": "string", "maxLength": 200 },
+        "lastEditReason": { "type": "string", "maxLength": 500 },
+        "deletedAt": { "type": "string", "maxLength": 64 },
+        "deletedByName": { "type": "string", "maxLength": 200 },
+        "deleteReason": { "type": "string", "maxLength": 500 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "receiptNumber", "saleDateLocal", "saleDateDisplay", "saleTimeLocal", "saleTimestampLocal", "saleTimezoneOffset", "itemCount", "totalUnits", "grossTotal", "discountTotal", "netTotal", "currency", "notes", "status", "createdByName", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "EmergencySaleItemDoc": {
+      "title": "EmergencySaleItemDoc",
+      "description": "Emergency POS sold line-item with optional brandName and nullable unitPrice, barcode validation, price provenance, local date/time, and Titan status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "saleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "drugId": { "type": "string", "maxLength": 128 },
+        "emergencyCatalogId": { "type": "string", "maxLength": 128 },
+        "brandName": { "type": "string", "maxLength": 300 },
+        "hasName": { "type": "boolean" },
+        "genericName": { "type": "string", "maxLength": 300 },
+        "strength": { "type": "string", "maxLength": 160 },
+        "dosageForm": { "type": "string", "maxLength": 160 },
+        "packSize": { "type": "string", "maxLength": 160 },
+        "barcode": { "type": "string", "maxLength": 256 },
+        "hasBarcode": { "type": "boolean" },
+        "barcodeValid": { "type": "boolean" },
+        "barcodeWarning": { "type": "string", "maxLength": 500 },
+        "unitPrice": { "type": ["number", "null"] },
+        "priceDefined": { "type": "boolean" },
+        "priceStatus": { "type": "string", "enum": ["defined", "unspecified"] },
+        "savedReferencePrice": { "type": "string", "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "grossTotal": { "type": ["number", "null"] },
+        "lineDiscount": { "type": "number" },
+        "netTotal": { "type": ["number", "null"] },
+        "catalogStatus": { "type": "string", "enum": ["in_database", "temporary_unknown"] },
+        "priceSource": { "type": "string", "enum": ["saved", "google", "manual", "unspecified"] },
+        "priceSourceNote": { "type": "string", "maxLength": 500 },
+        "priceSourceUrl": { "type": "string", "maxLength": 1000 },
+        "priceCheckedAt": { "type": "string", "maxLength": 64 },
+        "itemNotes": { "type": "string", "maxLength": 1000 },
+        "saleDateLocal": { "type": "string", "maxLength": 32 },
+        "saleDateDisplay": { "type": "string", "maxLength": 32 },
+        "saleTimeLocal": { "type": "string", "maxLength": 32 },
+        "saleTimestampLocal": { "type": "string", "maxLength": 64 },
+        "saleTimezoneOffset": { "type": "number" },
+        "titanStatus": { "type": "string", "enum": ["pending", "reviewed", "entered_in_titan"] },
+        "titanReviewedAt": { "type": "string", "maxLength": 64 },
+        "titanEnteredAt": { "type": "string", "maxLength": 64 },
+        "titanUpdatedBy": { "type": "string", "maxLength": 200 },
+        "linkedDrugAt": { "type": "string", "maxLength": 64 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "saleId", "receiptNumber", "brandName", "genericName", "strength", "dosageForm", "packSize", "barcode", "hasBarcode", "unitPrice", "quantity", "grossTotal", "lineDiscount", "netTotal", "catalogStatus", "priceSource", "saleDateLocal", "saleDateDisplay", "saleTimeLocal", "saleTimestampLocal", "saleTimezoneOffset", "titanStatus", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "EmergencyCatalogItemDoc": {
+      "title": "EmergencyCatalogItemDoc",
+      "description": "Barcode-first emergency coded item allowing direct saving by barcode alone with optional name/price completed later.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barcode": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "barcodeValid": { "type": "boolean" },
+        "barcodeSymbology": { "type": "string", "enum": ["EAN_13", "EAN_8", "UPC_A", "CODE_128"] },
+        "barcodeWarning": { "type": "string", "maxLength": 500 },
+        "brandName": { "type": "string", "maxLength": 300 },
+        "genericName": { "type": "string", "maxLength": 300 },
+        "strength": { "type": "string", "maxLength": 160 },
+        "dosageForm": { "type": "string", "maxLength": 160 },
+        "packSize": { "type": "string", "maxLength": 160 },
+        "unitPrice": { "type": ["number", "null"] },
+        "priceSource": { "type": "string", "enum": ["saved", "google", "manual", "unspecified"] },
+        "priceSourceNote": { "type": "string", "maxLength": 500 },
+        "priceSourceUrl": { "type": "string", "maxLength": 1000 },
+        "priceCheckedAt": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "linkedDrugId": { "type": "string", "maxLength": 128 },
+        "addedDateLocal": { "type": "string", "maxLength": 32 },
+        "addedDateDisplay": { "type": "string", "maxLength": 32 },
+        "addedTimeLocal": { "type": "string", "maxLength": 32 },
+        "addedTimestampLocal": { "type": "string", "maxLength": 64 },
+        "addedTimezoneOffset": { "type": "number" },
+        "addedByUid": { "type": "string", "maxLength": 128 },
+        "addedByName": { "type": "string", "maxLength": 200 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "barcode", "barcodeValid", "brandName", "genericName", "strength", "dosageForm", "packSize", "unitPrice", "addedDateLocal", "addedDateDisplay", "addedTimeLocal", "addedTimestampLocal", "addedTimezoneOffset", "addedByName", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "EmergencySaleAuditDoc": {
+      "title": "EmergencySaleAuditDoc",
+      "description": "Immutable audit entry recording creations, protected edits/deletions, batch completions, drug links, and Titan reconciliation updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "saleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "receiptNumber": { "type": "string", "maxLength": 64 },
+        "action": { "type": "string", "enum": ["create", "edit", "delete", "titan_status", "link_drug", "item_note", "complete_data"] },
+        "summary": { "type": "string", "maxLength": 3000 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 200 },
+        "changes": { "type": "array", "maxLength": 100 },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "saleId", "receiptNumber", "action", "summary", "actorName", "timestamp", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "GpSectionDoc": {
+      "title": "GpSectionDoc",
+      "description": "Standalone General Pharmacology educational encyclopedia section.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleAr": { "type": "string", "maxLength": 300 },
+        "titleEn": { "type": "string", "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "icon": { "type": "string", "maxLength": 64 },
+        "order": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "titleAr", "titleEn", "description", "order", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "GpTopicDoc": {
+      "title": "GpTopicDoc",
+      "description": "Standalone General Pharmacology educational topic with structured blocks, comparison tables, mind map nodes, and references.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sectionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleAr": { "type": "string", "maxLength": 300 },
+        "titleEn": { "type": "string", "maxLength": 300 },
+        "order": { "type": "number" },
+        "definition": { "type": "string", "maxLength": 25000 },
+        "mechanism": { "type": "string", "maxLength": 25000 },
+        "detailedContent": { "type": "string", "maxLength": 150000 },
+        "clinicalExamples": { "type": "string", "maxLength": 25000 },
+        "keyPointsJson": { "type": "string", "maxLength": 25000 },
+        "warningsJson": { "type": "string", "maxLength": 25000 },
+        "englishTermsJson": { "type": "string", "maxLength": 20000 },
+        "comparisonTablesJson": { "type": "string", "maxLength": 80000 },
+        "mindMapNodesJson": { "type": "string", "maxLength": 40000 },
+        "referencesJson": { "type": "string", "maxLength": 20000 },
+        "linkedTopicIdsJson": { "type": "string", "maxLength": 10000 },
+        "sourceMetaJson": { "type": "string", "maxLength": 20000 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "sectionId", "titleAr", "titleEn", "order", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "GpAttachmentMetaDoc": {
+      "title": "GpAttachmentMetaDoc",
+      "description": "Metadata for an educational image, diagram, or PDF attached to a General Pharmacology topic.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topicId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["image", "diagram", "pdf"] },
+        "fileName": { "type": "string", "maxLength": 500 },
+        "mimeType": { "type": "string", "maxLength": 128 },
+        "size": { "type": "number" },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "chunkCount": { "type": "number" },
+        "caption": { "type": "string", "maxLength": 500 },
+        "order": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "topicId", "kind", "fileName", "mimeType", "size", "sha256", "chunkCount", "order", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "RichImageMetaDoc": {
+      "title": "RichImageMetaDoc",
+      "description": "Metadata for untouched full-resolution inline rich editor images stored per owner UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "sizeBytes": { "type": "number" },
+        "fileName": { "type": "string", "maxLength": 300 },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "chunkCount": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "mimeType", "width", "height", "sizeBytes", "sha256", "chunkCount", "deleted", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Single-owner workspace profile anchor verifying owner UID and email."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SettingsDoc" },
+      "description": "Synced app settings including theme and compareIds."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/CategoryDoc" },
+      "description": "Hierarchical 3-level drug categories."
+    },
+    "/users/{userId}/drugs/{drugId}": {
+      "schema": { "$ref": "#/entities/DrugDoc" },
+      "description": "Drug monographs synced across user devices."
+    },
+    "/users/{userId}/drugBarcodes/{barcodeId}": {
+      "schema": { "$ref": "#/entities/DrugBarcodeDoc" },
+      "description": "Multiple barcodes linked to each drug (legacy, current, alternate packs)."
+    },
+    "/users/{userId}/activeIngredients/{ingredientId}": {
+      "schema": { "$ref": "#/entities/ActiveIngredientDoc" },
+      "description": "Active ingredients linked to drugs."
+    },
+    "/users/{userId}/drugImages/{imageId}": {
+      "schema": { "$ref": "#/entities/DrugImageMetaDoc" },
+      "description": "Metadata for drug photos and enhanced studio renders."
+    },
+    "/users/{userId}/richImages/{imageId}": {
+      "schema": { "$ref": "#/entities/RichImageMetaDoc" },
+      "description": "Metadata for full-resolution untouched rich editor original images scoped per owner UID."
+    },
+    "/users/{userId}/mediaChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MediaChunkDoc" },
+      "description": "Chunked verified binary payloads for drug images, note/GP attachments, rich editor originals, and long category descriptions."
+    },
+    "/users/{userId}/alternatives/{linkId}": {
+      "schema": { "$ref": "#/entities/AlternativeLinkDoc" },
+      "description": "Drug alternative links."
+    },
+    "/users/{userId}/favorites/{drugId}": {
+      "schema": { "$ref": "#/entities/FavoriteDoc" },
+      "description": "Favorite drug flags."
+    },
+    "/users/{userId}/marketAvailability/{drugId}": {
+      "schema": { "$ref": "#/entities/MarketAvailabilityDoc" },
+      "description": "Manual market availability flags per drug ID."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/NoteDoc" },
+      "description": "Pharmacist notes."
+    },
+    "/users/{userId}/noteAttachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/NoteAttachmentMetaDoc" },
+      "description": "Note attachment metadata."
+    },
+    "/users/{userId}/drugInteractions/{interactionId}": {
+      "schema": { "$ref": "#/entities/DrugInteractionDoc" },
+      "description": "Per-drug interactions."
+    },
+    "/users/{userId}/drugBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/DrugBatchDoc" },
+      "description": "Expiry & batch records."
+    },
+    "/users/{userId}/medicalReferences/{referenceId}": {
+      "schema": { "$ref": "#/entities/MedicalReferenceDoc" },
+      "description": "Medical references."
+    },
+    "/users/{userId}/interactionRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/InteractionRuleDoc" },
+      "description": "Pairwise interaction rules."
+    },
+    "/users/{userId}/changeHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/ChangeHistoryDoc" },
+      "description": "Audit log entries (append-only from verified client)."
+    },
+    "/users/{userId}/recentlyViewed/{drugId}": {
+      "schema": { "$ref": "#/entities/RecentlyViewedDoc" },
+      "description": "Recently viewed drug timestamps."
+    },
+    "/users/{userId}/drugTranslations/{translationId}": {
+      "schema": { "$ref": "#/entities/DrugFieldTranslationDoc" },
+      "description": "Private approved bilingual translations (ChatGPT / offline) per drug field for the owning user."
+    },
+    "/users/{userId}/emergencySales/{saleId}": {
+      "schema": { "$ref": "#/entities/EmergencySaleDoc" },
+      "description": "Offline-first emergency cashier sale receipts with preserved device-local timestamps."
+    },
+    "/users/{userId}/emergencySaleItems/{itemId}": {
+      "schema": { "$ref": "#/entities/EmergencySaleItemDoc" },
+      "description": "Line items of emergency sales with optional name/price, barcode validation, and Titan accounting status."
+    },
+    "/users/{userId}/emergencySaleAudits/{auditId}": {
+      "schema": { "$ref": "#/entities/EmergencySaleAuditDoc" },
+      "description": "Immutable audit trail for emergency sales edits, deletions, drug links, batch completions, and Titan status changes."
+    },
+    "/users/{userId}/emergencyCatalogItems/{itemId}": {
+      "schema": { "$ref": "#/entities/EmergencyCatalogItemDoc" },
+      "description": "Barcode-first emergency coded items catalog supporting saving by barcode alone and completing name/price later."
+    },
+    "/users/{userId}/gpSections/{sectionId}": {
+      "schema": { "$ref": "#/entities/GpSectionDoc" },
+      "description": "Standalone General Pharmacology educational encyclopedia sections."
+    },
+    "/users/{userId}/gpTopics/{topicId}": {
+      "schema": { "$ref": "#/entities/GpTopicDoc" },
+      "description": "Standalone General Pharmacology educational topics with bilingual content, tables, and mind maps."
+    },
+    "/users/{userId}/gpAttachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/GpAttachmentMetaDoc" },
+      "description": "Metadata for images, diagrams, and PDFs attached to General Pharmacology topics."
+    },
+    "/publicDrugTranslations/{translationId}": {
+      "schema": { "$ref": "#/entities/PublicDrugFieldTranslationDoc" },
+      "description": "Shared public library drug field translations readable by verified users and writable strictly by the Super Admin."
+    }
+  }
+}

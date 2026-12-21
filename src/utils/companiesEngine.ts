@@ -1,6 +1,9 @@
 import type { Category, DrugBatch, DrugFull } from '../types/pharmacology';
 import { getCategoryPath } from './categoriesTree';
-import type { CompanyUserDecisions } from './companyDecisionsStorage';
+import {
+  makeCanonicalPairId,
+  type CompanyUserDecisions,
+} from './companyDecisionsStorage';
 
 export type CompanyRole = 'manufacturer' | 'marketing' | 'distributor';
 export type CompanyRoleFilter = 'all' | CompanyRole;
@@ -13,6 +16,20 @@ export interface CompanyRoleDrugCounts {
   distributor: number;
 }
 
+export interface CompanyCountryCount {
+  country: string;
+  count: number;
+}
+
+export interface AutoUnifiedVariantPair {
+  pairId: string;
+  keyA: string;
+  keyB: string;
+  nameA: string;
+  nameB: string;
+  source: 'bilingual_dictionary' | 'manual_alias' | 'exact_norm';
+}
+
 export interface PharmaceuticalCompanySummary {
   /** Stable deterministic Company ID (e.g., cmp_1a2b3c4d) */
   companyId: string;
@@ -20,34 +37,48 @@ export interface PharmaceuticalCompanySummary {
   key: string;
   /** Unified best display name selected deterministically */
   displayName: string;
+  /** English display name extracted from records, curated bilingual dictionary, or user override */
+  nameEn: string;
+  /** Arabic display name extracted from records, curated bilingual dictionary, or user override */
+  nameAr: string;
   /** Original official name (primary spelling before user merges) */
   officialName: string;
-  /** Distinct original spellings stored in drugs/batches unified under this company */
+  /** Distinct original spellings stored in drugs unified under this company (never mutated in drugs) */
   rawVariants: string[];
+  /** Custom manual aliases added by the pharmacist */
+  customAliases: string[];
   /** Alternative names excluding the primary display name */
   aliases: string[];
   /** Cross-script bilingual search tokens (Arabic <-> English) */
   crossScriptHints: string[];
-  /** Roles observed in REAL stored data (never invented) */
+  /** Matched curated bilingual identity group ID (if any) */
+  bilingualGroupId: string | null;
+  /** Roles observed (always includes 'manufacturer' in the manufacturer directory) */
   roles: CompanyRole[];
   /** Unique drugs grouped by role */
   drugsByRole: Record<CompanyRole, DrugFull[]>;
   /** Counts per role */
   roleCounts: CompanyRoleDrugCounts;
-  /** Deduplicated union of drugs across ALL roles & ALL categories */
+  /** Deduplicated union of drugs manufactured by this company across ALL categories */
   drugs: DrugFull[];
-  /** Total unique drugs across all roles */
+  /** Total unique drugs manufactured by this company */
   drugCount: number;
-  /** Unique non-empty countries of origin observed in the company's drugs */
+  /** Unique non-empty countries of origin observed in the company's drugs (never guessed) */
   countries: string[];
+  /** Country breakdown with drug counts (preserves exact stored country labels) */
+  countryCounts: CompanyCountryCount[];
+  /** True when the company's drugs list more than one distinct country of origin */
+  hasMultipleCountries: boolean;
   /** Distinct assigned category IDs spanned */
   categoryIds: string[];
   /** Number of distinct assigned categories */
   categoryCount: number;
   /** Number of drugs with at least one saved image */
   imagesCount: number;
-  /** Whether exact-identical spelling variants were auto-unified */
+  /** Whether exact-identical or curated bilingual spelling variants were auto-unified */
   autoUnified: boolean;
+  /** Auto-unified pairs inside this company so the user can unlink any pair if desired */
+  autoUnifiedPairs: AutoUnifiedVariantPair[];
   /** Whether user-approved merges are currently applied to this company */
   userMergedRuleIds: string[];
 }
@@ -75,13 +106,17 @@ export interface CompaniesIndex {
   companyMap: Map<string, PharmaceuticalCompanySummary>;
   /** Total unique drugs scanned */
   totalScannedDrugs: number;
-  /** Total unique drugs linked to at least one company role */
+  /** Total unique drugs linked to a manufacturer company */
   totalLinkedDrugs: number;
-  /** Drugs with no recognized manufacturer/marketing/distributor */
+  /** Drugs with no manufacturer recorded */
   unassignedDrugCount: number;
-  /** Count of raw company keys before exact + approved unification */
+  /** Drugs that have a marketingCompany recorded (kept inside drug files only) */
+  marketingOnlyDrugsCount: number;
+  /** Drugs that have a packagingCompany recorded (kept inside drug files only) */
+  packagingOnlyDrugsCount: number;
+  /** Count of raw manufacturer keys before exact + bilingual + approved unification */
   rawKeysCount: number;
-  /** Companies that had >=2 exact identical spelling variants auto-unified */
+  /** Companies that had >=2 spelling/language variants auto-unified */
   autoUnifiedCompaniesCount: number;
   /** Total alias spelling variants linked under unified companies */
   linkedAliasesCount: number;
@@ -97,52 +132,114 @@ const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u0640]/g;
 const ZERO_WIDTH_RE = /[\u200B-\u200F\uFEFF]/g;
 const TRAILING_PUNCT_RE = /[\s.,;،؛:/\\\-_]+$/g;
 const LEADING_PUNCT_RE = /^[\s.,;،؛:/\\\-_]+/g;
+const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
+const LATIN_CHAR_RE = /[A-Za-z]/;
+
+export interface BilingualPharmaEntry {
+  group: string;
+  canonicalEn: string;
+  canonicalAr: string;
+  terms: string[];
+}
 
 /**
- * Curated bilingual cross-script reference dictionary used strictly for:
- * (1) Fast Arabic <-> English smart search
- * (2) Flagging potential matches for HUMAN review (never blind auto-merging!)
+ * Curated unambiguous Arabic <-> English company identity dictionary.
+ * Strictly curated so distinct companies (e.g., Merck vs MSD) are NEVER falsely merged.
+ * Automatically unifies exact/skeleton matches between Arabic and English names into ONE identity
+ * unless the pharmacist explicitly splits them via rejectedPairIds.
  */
-const BILINGUAL_PHARMA_EQUIVALENTS: Array<{ group: string; terms: string[] }> = [
-  { group: 'pfizer', terms: ['pfizer', 'فايزر'] },
-  { group: 'novartis', terms: ['novartis', 'نوفارتس', 'نوفارتيس'] },
-  { group: 'sanofi', terms: ['sanofi', 'سانوفي'] },
-  { group: 'gsk', terms: ['gsk', 'glaxosmithkline', 'glaxo smith kline', 'جلاكسو', 'جلاكسو سميث كلاين'] },
-  { group: 'astrazeneca', terms: ['astrazeneca', 'astra zeneca', 'أسترازينيكا', 'استرازينيكا'] },
-  { group: 'roche', terms: ['roche', 'روش'] },
-  { group: 'merck', terms: ['merck', 'ميرك'] },
-  { group: 'msd', terms: ['msd', 'merck sharp & dohme', 'merck sharp and dohme'] },
-  { group: 'bayer', terms: ['bayer', 'باير'] },
-  { group: 'abbott', terms: ['abbott', 'أبوت', 'ابوت'] },
-  { group: 'jnj', terms: ['j&j', 'johnson & johnson', 'johnson and johnson', 'جونسون'] },
-  { group: 'bms', terms: ['bms', 'bristol myers squibb', 'bristol-myers squibb'] },
-  { group: 'eli lilly', terms: ['eli lilly', 'lilly', 'إيلي ليلي', 'ايلي ليلي'] },
-  { group: 'boehringer', terms: ['boehringer ingelheim', 'boehringer', 'بويرنجر'] },
-  { group: 'spimaco', terms: ['spimaco', 'addwaeih', 'سبيماكو', 'الدوائية'] },
-  { group: 'tabuk', terms: ['tabuk', 'تبوك الدوائية', 'تبوك'] },
-  { group: 'julphar', terms: ['julphar', 'جلفار'] },
-  { group: 'jpi', terms: ['jpi', 'jamjoom', 'jamjoom pharma', 'جمجوم فارما', 'جمجوم'] },
-  { group: 'hikma', terms: ['hikma', 'الحكمة'] },
-  { group: 'al jazeera', terms: ['al jazeera pharmaceutical', 'al jazeera pharma', 'الجزيرة للصناعات الدوائية'] },
-  { group: 'sandoz', terms: ['sandoz', 'ساندوز'] },
-  { group: 'servier', terms: ['servier', 'سيرفييه'] },
-  { group: 'menarini', terms: ['menarini', 'ميناريني'] },
-  { group: 'takeda', terms: ['takeda', 'تاكيدا'] },
-  { group: 'novo nordisk', terms: ['novo nordisk', 'نوفو نورديسك'] },
-  { group: 'teva', terms: ['teva', 'تيفا'] },
-  { group: 'haleon', terms: ['haleon', 'هاليون'] },
-  { group: 'amgen', terms: ['amgen', 'أمجين', 'امجين'] },
-  { group: 'gilead', terms: ['gilead', 'جيلياد'] },
-  { group: 'saja', terms: ['saja', 'ساجا'] },
-  { group: 'avalon', terms: ['avalon', 'avalon pharma', 'أفالون', 'افالون'] },
-  { group: 'riyadh pharma', terms: ['riyadh pharma', 'الرياض فارما', 'دواء الرياض'] },
-  { group: 'spimaco_full', terms: ['saudi pharmaceutical industries', 'الشركة السعودية للصناعات الدوائية'] },
+const BILINGUAL_PHARMA_EQUIVALENTS: BilingualPharmaEntry[] = [
+  { group: 'pfizer', canonicalEn: 'Pfizer', canonicalAr: 'فايزر', terms: ['pfizer', 'فايزر', 'شركة فايزر'] },
+  { group: 'novartis', canonicalEn: 'Novartis', canonicalAr: 'نوفارتس', terms: ['novartis', 'نوفارتس', 'نوفارتيس'] },
+  { group: 'sanofi', canonicalEn: 'Sanofi', canonicalAr: 'سانوفي', terms: ['sanofi', 'sanofi aventis', 'sanofi-aventis', 'سانوفي', 'سانوفي افينتس', 'سانوفي أفينتس'] },
+  { group: 'gsk', canonicalEn: 'GlaxoSmithKline (GSK)', canonicalAr: 'جلاكسو سميث كلاين', terms: ['gsk', 'glaxosmithkline', 'glaxo smith kline', 'جلاكسو', 'جلاكسو سميث كلاين', 'غلاكسو سميث كلاين', 'جلاكسوسميثكلاين'] },
+  { group: 'astrazeneca', canonicalEn: 'AstraZeneca', canonicalAr: 'أسترازينيكا', terms: ['astrazeneca', 'astra zeneca', 'أسترازينيكا', 'استرازينيكا'] },
+  { group: 'roche', canonicalEn: 'Roche', canonicalAr: 'روش', terms: ['roche', 'hoffmann la roche', 'f hoffmann la roche', 'روش', 'هوفمان لاروش'] },
+  { group: 'merck', canonicalEn: 'Merck KGaA', canonicalAr: 'ميرك', terms: ['merck', 'merck kgaa', 'merck serono', 'ميرك', 'ميرك سيرونو'] },
+  { group: 'msd', canonicalEn: 'MSD (Merck Sharp & Dohme)', canonicalAr: 'إم إس دي', terms: ['msd', 'merck sharp dohme', 'merck sharp & dohme', 'merck sharp and dohme', 'إم إس دي', 'ام اس دي'] },
+  { group: 'bayer', canonicalEn: 'Bayer', canonicalAr: 'باير', terms: ['bayer', 'باير'] },
+  { group: 'abbott', canonicalEn: 'Abbott', canonicalAr: 'أبوت', terms: ['abbott', 'أبوت', 'ابوت'] },
+  { group: 'abbvie', canonicalEn: 'AbbVie', canonicalAr: 'آبفي', terms: ['abbvie', 'آبفي', 'ابفي', 'أبفي'] },
+  { group: 'jnj', canonicalEn: 'Johnson & Johnson', canonicalAr: 'جونسون آند جونسون', terms: ['j&j', 'johnson & johnson', 'johnson and johnson', 'جونسون آند جونسون', 'جونسون اند جونسون', 'جونسون'] },
+  { group: 'janssen', canonicalEn: 'Janssen', canonicalAr: 'يانسن', terms: ['janssen', 'janssen cilag', 'janssen-cilag', 'يانسن', 'جانسن', 'يانسن سيلاج'] },
+  { group: 'bms', canonicalEn: 'Bristol Myers Squibb', canonicalAr: 'بريستول مايرز سكويب', terms: ['bms', 'bristol myers squibb', 'bristol-myers squibb', 'بريستول مايرز سكويب', 'بريستول مايرز'] },
+  { group: 'eli lilly', canonicalEn: 'Eli Lilly', canonicalAr: 'إيلي ليلي', terms: ['eli lilly', 'lilly', 'إيلي ليلي', 'ايلي ليلي', 'ليلي'] },
+  {
+    group: 'boehringer',
+    canonicalEn: 'Boehringer Ingelheim',
+    canonicalAr: 'بورينجر إنجلهايم',
+    terms: [
+      'boehringer ingelheim',
+      'boehringer-ingelheim',
+      'boehringer',
+      'بورينجر إنجلهايم',
+      'بورينجر انجلهايم',
+      'بويرنجر إنجلهايم',
+      'بويرنجر انجلهايم',
+      'بويرينجر إنجلهايم',
+      'بويرينجر انجلهايم',
+      'بويرنجر',
+      'بورينجر',
+    ],
+  },
+  { group: 'spimaco', canonicalEn: 'SPIMACO Addwaeih', canonicalAr: 'سبيماكو الدوائية', terms: ['spimaco', 'spimaco addwaeih', 'addwaeih', 'saudi pharmaceutical industries', 'سبيماكو', 'سبيماكو الدوائية', 'الشركة السعودية للصناعات الدوائية'] },
+  { group: 'tabuk', canonicalEn: 'Tabuk Pharmaceuticals', canonicalAr: 'تبوك الدوائية', terms: ['tabuk', 'tabuk pharma', 'tabuk pharmaceuticals', 'tabuk pharmaceutical', 'تبوك الدوائية', 'تبوك'] },
+  { group: 'julphar', canonicalEn: 'Julphar', canonicalAr: 'جلفار', terms: ['julphar', 'gulf pharmaceutical industries', 'جلفار', 'الخليج للصناعات الدوائية'] },
+  { group: 'jpi', canonicalEn: 'Jamjoom Pharma', canonicalAr: 'جمجوم فارما', terms: ['jamjoom', 'jamjoom pharma', 'jamjoom pharmaceuticals', 'جمجوم فارما', 'جمجوم'] },
+  { group: 'hikma', canonicalEn: 'Hikma Pharmaceuticals', canonicalAr: 'أدوية الحكمة', terms: ['hikma', 'al hikma', 'al-hikma', 'hikma pharma', 'hikma pharmaceuticals', 'الحكمة', 'أدوية الحكمة', 'ادوية الحكمة'] },
+  { group: 'al jazeera', canonicalEn: 'Al Jazeera Pharmaceutical', canonicalAr: 'الجزيرة للصناعات الدوائية', terms: ['al jazeera pharmaceutical', 'al jazeera pharma', 'jazeera pharma', 'الجزيرة للصناعات الدوائية', 'الجزيرة فارما'] },
+  { group: 'sandoz', canonicalEn: 'Sandoz', canonicalAr: 'ساندوز', terms: ['sandoz', 'ساندوز'] },
+  { group: 'servier', canonicalEn: 'Servier', canonicalAr: 'سيرفييه', terms: ['servier', 'سيرفييه', 'سيرفير'] },
+  { group: 'menarini', canonicalEn: 'Menarini', canonicalAr: 'ميناريني', terms: ['menarini', 'ميناريني'] },
+  { group: 'takeda', canonicalEn: 'Takeda', canonicalAr: 'تاكيدا', terms: ['takeda', 'تاكيدا'] },
+  { group: 'novo nordisk', canonicalEn: 'Novo Nordisk', canonicalAr: 'نوفو نورديسك', terms: ['novo nordisk', 'نوفو نورديسك'] },
+  { group: 'teva', canonicalEn: 'Teva', canonicalAr: 'تيفا', terms: ['teva', 'تيفا'] },
+  { group: 'haleon', canonicalEn: 'Haleon', canonicalAr: 'هاليون', terms: ['haleon', 'هاليون'] },
+  { group: 'amgen', canonicalEn: 'Amgen', canonicalAr: 'أمجين', terms: ['amgen', 'أمجين', 'امجين'] },
+  { group: 'gilead', canonicalEn: 'Gilead Sciences', canonicalAr: 'جيلياد', terms: ['gilead', 'gilead sciences', 'جيلياد'] },
+  { group: 'saja', canonicalEn: 'SAJA Pharmaceuticals', canonicalAr: 'ساجا الدوائية', terms: ['saja', 'saja pharma', 'saja pharmaceuticals', 'ساجا', 'ساجا الدوائية'] },
+  { group: 'avalon', canonicalEn: 'Avalon Pharma', canonicalAr: 'أفالون فارما', terms: ['avalon', 'avalon pharma', 'أفالون', 'افالون', 'أفالون فارما', 'افالون فارما'] },
+  { group: 'riyadh pharma', canonicalEn: 'Riyadh Pharma', canonicalAr: 'الرياض فارما', terms: ['riyadh pharma', 'الرياض فارما', 'دواء الرياض'] },
+  { group: 'dar al dawa', canonicalEn: 'Dar Al Dawa', canonicalAr: 'دار الدواء', terms: ['dar al dawa', 'dad', 'دار الدواء'] },
+  { group: 'eva pharma', canonicalEn: 'Eva Pharma', canonicalAr: 'إيفا فارما', terms: ['eva pharma', 'إيفا فارما', 'ايفا فارما'] },
+  { group: 'eipico', canonicalEn: 'EIPICO', canonicalAr: 'إيبيكو', terms: ['eipico', 'إيبيكو', 'ايبيكو'] },
+  { group: 'pharco', canonicalEn: 'Pharco Pharmaceuticals', canonicalAr: 'فاركو للأدوية', terms: ['pharco', 'pharco pharmaceuticals', 'فاركو', 'فاركو للأدوية'] },
+  { group: 'amoun', canonicalEn: 'Amoun Pharmaceutical', canonicalAr: 'آمون للأدوية', terms: ['amoun', 'amoun pharmaceutical', 'آمون', 'امون', 'أمون للأدوية'] },
+  { group: 'sedico', canonicalEn: 'SEDICO', canonicalAr: 'سيديكو', terms: ['sedico', 'سيديكو'] },
+  { group: 'rameda', canonicalEn: 'Rameda', canonicalAr: 'راميدا', terms: ['rameda', 'راميدا'] },
+  { group: 'organon', canonicalEn: 'Organon', canonicalAr: 'أورجانون', terms: ['organon', 'أورجانون', 'اورجانون'] },
+  { group: 'viatris', canonicalEn: 'Viatris', canonicalAr: 'فياتريس', terms: ['viatris', 'فياتريس'] },
+  { group: 'mylan', canonicalEn: 'Mylan', canonicalAr: 'مايلان', terms: ['mylan', 'مايلان'] },
+  { group: 'alcon', canonicalEn: 'Alcon', canonicalAr: 'ألكون', terms: ['alcon', 'ألكون', 'الكون'] },
+  { group: 'chiesi', canonicalEn: 'Chiesi', canonicalAr: 'كيسي', terms: ['chiesi', 'كيسي', 'تشيسي'] },
+  { group: 'ferring', canonicalEn: 'Ferring', canonicalAr: 'فيرينج', terms: ['ferring', 'فيرينج', 'فيرينغ'] },
+  { group: 'lundbeck', canonicalEn: 'Lundbeck', canonicalAr: 'لوندبيك', terms: ['lundbeck', 'لوندبيك'] },
+  { group: 'ipsen', canonicalEn: 'Ipsen', canonicalAr: 'إبسن', terms: ['ipsen', 'إبسن', 'ابسن'] },
+  { group: 'ucb', canonicalEn: 'UCB', canonicalAr: 'يو سي بي', terms: ['ucb', 'يو سي بي'] },
+  { group: 'allergan', canonicalEn: 'Allergan', canonicalAr: 'أليرجان', terms: ['allergan', 'أليرجان', 'اليرجان'] },
+  { group: 'daiichi sankyo', canonicalEn: 'Daiichi Sankyo', canonicalAr: 'دايتشي سانكيو', terms: ['daiichi sankyo', 'دايتشي سانكيو'] },
+  { group: 'astellas', canonicalEn: 'Astellas', canonicalAr: 'أستيلاس', terms: ['astellas', 'أستيلاس', 'استيلاس'] },
+  { group: 'otsuka', canonicalEn: 'Otsuka', canonicalAr: 'أوتسوكا', terms: ['otsuka', 'أوتسوكا', 'اوتسوكا'] },
+  { group: 'eisai', canonicalEn: 'Eisai', canonicalAr: 'إيساي', terms: ['eisai', 'إيساي', 'ايساي'] },
+  { group: 'stada', canonicalEn: 'STADA', canonicalAr: 'ستادا', terms: ['stada', 'ستادا'] },
+  { group: 'krka', canonicalEn: 'KRKA', canonicalAr: 'كركا', terms: ['krka', 'كركا'] },
+  { group: 'zentiva', canonicalEn: 'Zentiva', canonicalAr: 'زينتيفا', terms: ['zentiva', 'زينتيفا'] },
+  { group: 'gedeon richter', canonicalEn: 'Gedeon Richter', canonicalAr: 'جيديون ريختر', terms: ['gedeon richter', 'جيديون ريختر'] },
+  { group: 'sun pharma', canonicalEn: 'Sun Pharma', canonicalAr: 'صن فارما', terms: ['sun pharma', 'صن فارما'] },
+  { group: 'cipla', canonicalEn: 'Cipla', canonicalAr: 'سيبلا', terms: ['cipla', 'سيبلا'] },
+  { group: 'jpm', canonicalEn: 'Jordanian Pharmaceutical Manufacturing (JPM)', canonicalAr: 'الأردنية لإنتاج الأدوية', terms: ['jpm', 'jordanian pharmaceutical manufacturing', 'الأردنية لإنتاج الأدوية'] },
+  { group: 'ms pharma', canonicalEn: 'MS Pharma', canonicalAr: 'إم إس فارما', terms: ['ms pharma', 'إم إس فارما', 'ام اس فارما'] },
+  { group: 'biogen', canonicalEn: 'Biogen', canonicalAr: 'بيوجين', terms: ['biogen', 'بيوجين'] },
 ];
 
+const BILINGUAL_BY_GROUP = new Map<string, BilingualPharmaEntry>(
+  BILINGUAL_PHARMA_EQUIVALENTS.map((e) => [e.group, e])
+);
+
 const CORPORATE_STOPWORDS_EN_RE =
-  /\b(the|co|company|corp|corporation|inc|incorporated|ltd|limited|llc|plc|sa|s\.a|ag|gmbh|bv|nv|spa|s\.p\.a|pharma|pharmaceutical|pharmaceuticals|laboratories|laboratory|labs|lab|industries|industry|medical|healthcare|health|group|holding|holdings|international|intl)\b/gi;
+  /\b(the|co|company|corp|corporation|inc|incorporated|ltd|limited|llc|plc|sa|s\.a|ag|gmbh|kgaa|bv|nv|spa|s\.p\.a|pharma|pharmaceutical|pharmaceuticals|laboratories|laboratory|labs|lab|industries|industry|medical|healthcare|health|sciences|group|holding|holdings|international|intl)\b/gi;
 const CORPORATE_STOPWORDS_AR_RE =
-  /(شركة|مؤسسة|مصنع|للأدوية|للدواء|لصناعة الأدوية|الدوائية|الأدوية|الصناعات الدوائية|المحدودة|القابضة|العالمية|المساهمة)/g;
+  /(شركة|مؤسسة|مصنع|للأدوية|للدواء|لصناعة الأدوية|لإنتاج الأدوية|الدوائية|الأدوية|الصناعات الدوائية|المحدودة|القابضة|العالمية|المساهمة)/g;
 
 /** Deterministic FNV-1a 32-bit hash for stable Company IDs (`cmp_<hex>`). */
 export function generateStableCompanyId(canonicalKey: string): string {
@@ -158,7 +255,6 @@ export function generateStableCompanyId(canonicalKey: string): string {
 /**
  * Strict, exact-safe normalization key for grouping ONLY truly identical
  * company spellings (case, whitespace, trailing punctuation, Arabic tatweel/diacritics).
- * Never merges distinct companies merely because they share a word or suffix.
  */
 export function normalizeManufacturerExactKey(raw: string): string {
   if (!raw) return '';
@@ -180,6 +276,10 @@ function normalizeArabicOrthography(raw: string): string {
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي');
+}
+
+function normalizeCountryKey(raw: string): string {
+  return normalizeArabicOrthography(normalizeManufacturerExactKey(raw));
 }
 
 function buildCompactKey(raw: string): string {
@@ -208,23 +308,69 @@ function buildSortedTokenKey(skeleton: string): string {
   return tokens.sort().join(' ');
 }
 
+function isArabicName(s: string): boolean {
+  return ARABIC_CHAR_RE.test(s);
+}
+
+function isLatinName(s: string): boolean {
+  return LATIN_CHAR_RE.test(s);
+}
+
+/**
+ * Matches a raw company name to an unambiguous curated bilingual identity entry.
+ * Returns null if no unambiguous match exists (never guesses or merges distinct brands).
+ */
+export function findBilingualIdentityForName(raw: string): BilingualPharmaEntry | null {
+  const exact = normalizeArabicOrthography(normalizeManufacturerExactKey(raw));
+  const skeleton = buildReviewSkeleton(raw);
+  if (!exact) return null;
+
+  // First pass: exact equality or skeleton equality (highest precision — avoids Merck vs MSD clash)
+  for (const entry of BILINGUAL_PHARMA_EQUIVALENTS) {
+    for (const term of entry.terms) {
+      const normTerm = normalizeArabicOrthography(normalizeManufacturerExactKey(term));
+      if (!normTerm) continue;
+      if (exact === normTerm || skeleton === normTerm) {
+        return entry;
+      }
+    }
+  }
+
+  // Second pass: multi-word canonical phrase match inside longer corporate legal name
+  // e.g. "Boehringer Ingelheim Pharma GmbH & Co. KG" -> boehringer
+  //      "MSD Sharp & Dohme" -> msd
+  const paddedExact = ` ${exact.replace(/[.,;،؛'"`()[\]{}\-_/\\]/g, ' ').replace(/\s+/g, ' ').trim()} `;
+  for (const entry of BILINGUAL_PHARMA_EQUIVALENTS) {
+    for (const term of entry.terms) {
+      const normTerm = normalizeArabicOrthography(normalizeManufacturerExactKey(term));
+      const wordCount = normTerm.split(' ').filter(Boolean).length;
+      if (wordCount >= 2 && paddedExact.includes(` ${normTerm} `)) {
+        return entry;
+      }
+    }
+  }
+
+  return null;
+}
+
 function findBilingualGroupsForName(raw: string): Set<string> {
   const exact = normalizeArabicOrthography(normalizeManufacturerExactKey(raw));
   const skeleton = buildReviewSkeleton(raw);
   const matched = new Set<string>();
   if (!exact) return matched;
 
+  const idEntry = findBilingualIdentityForName(raw);
+  if (idEntry) {
+    matched.add(idEntry.group);
+    return matched;
+  }
+
   for (const entry of BILINGUAL_PHARMA_EQUIVALENTS) {
     for (const term of entry.terms) {
       const normTerm = normalizeArabicOrthography(normalizeManufacturerExactKey(term));
       if (!normTerm) continue;
-      if (exact === normTerm || skeleton === normTerm) {
-        matched.add(entry.group);
-        break;
-      }
-      // Strict token match only (avoid matching short codes like "jpi" inside unrelated words)
       const tokens = skeleton.split(' ');
-      if (normTerm.length >= 3 && tokens.includes(normTerm)) {
+      if (normTerm.length >= 4 && tokens.includes(normTerm)) {
         matched.add(entry.group);
         break;
       }
@@ -233,12 +379,20 @@ function findBilingualGroupsForName(raw: string): Set<string> {
   return matched;
 }
 
-function getCrossScriptHintsForVariants(variants: string[]): string[] {
+function getCrossScriptHintsForVariants(variants: string[], groupId: string | null): string[] {
   const hints = new Set<string>();
+  if (groupId) {
+    const entry = BILINGUAL_BY_GROUP.get(groupId);
+    if (entry) {
+      hints.add(entry.canonicalEn);
+      hints.add(entry.canonicalAr);
+      for (const t of entry.terms) hints.add(t);
+    }
+  }
   for (const variant of variants) {
     const groups = findBilingualGroupsForName(variant);
     for (const g of groups) {
-      const entry = BILINGUAL_PHARMA_EQUIVALENTS.find((e) => e.group === g);
+      const entry = BILINGUAL_BY_GROUP.get(g);
       if (entry) {
         for (const t of entry.terms) hints.add(t);
       }
@@ -290,13 +444,17 @@ function levenshteinBounded(a: string, b: string, maxDist = 2): number {
   return dp[b.length];
 }
 
-function choosePreferredDisplayName(variantCounts: Map<string, number>): string {
+function choosePreferredDisplayName(
+  variantCounts: Map<string, number>,
+  predicate?: (s: string) => boolean
+): string {
   let best = '';
   let bestScore = -1;
 
   for (const [variant, count] of variantCounts.entries()) {
     const cleaned = variant.replace(/\s+/g, ' ').trim();
     if (!cleaned) continue;
+    if (predicate && !predicate(cleaned)) continue;
     const hasUpper = /[A-Z]/.test(cleaned);
     const hasLower = /[a-z]/.test(cleaned);
     const mixedCaseBonus = hasUpper && hasLower ? 0.5 : hasUpper ? 0.25 : 0;
@@ -353,22 +511,36 @@ function compareCountryStatus(
   countriesB: string[]
 ): SimilarCompanyPair['countryStatus'] {
   if (countriesA.length === 0 || countriesB.length === 0) return 'unknown';
-  const normA = new Set(countriesA.map((c) => normalizeArabicOrthography(c.toLowerCase().trim())));
+  const normA = new Set(countriesA.map(normalizeCountryKey));
   for (const cb of countriesB) {
-    if (normA.has(normalizeArabicOrthography(cb.toLowerCase().trim()))) return 'match';
+    if (normA.has(normalizeCountryKey(cb))) return 'match';
   }
   return 'conflict';
 }
 
-/**
- * Union-Find resolver for user-approved merges (keeps chains consistent cleanly).
- */
-function buildMergeResolver(decisions?: CompanyUserDecisions): {
-  resolve: (key: string) => string;
+interface UnifiedKeyResolver {
+  resolve: (rawExactKey: string, rawName: string) => string;
   ruleIdsByTarget: Map<string, string[]>;
-} {
+  autoPairsByTarget: Map<string, AutoUnifiedVariantPair[]>;
+  bilingualGroupByTarget: Map<string, string>;
+}
+
+/**
+ * Builds the Company Identity & Alias Mapping resolver:
+ * 1. Applies manual pharmacist merges (`decisions.merges`)
+ * 2. Applies manual custom alias links (`decisions.profileOverrides[k].customAliases`)
+ * 3. Auto-unifies exact-normalized variants AND unambiguous curated Arabic/English equivalents
+ *    (e.g., Boehringer Ingelheim <-> بورينجر إنجلهايم), EXCEPT when explicitly split via `rejectedPairIds`!
+ */
+function buildUnifiedIdentityResolver(
+  rawManufacturerNames: Map<string, string>,
+  decisions?: CompanyUserDecisions
+): UnifiedKeyResolver {
+  const rejectedSet = new Set((decisions?.rejectedPairIds || []).map((r) => r.pairId));
   const parent = new Map<string, string>();
   const ruleIdsByTarget = new Map<string, string[]>();
+  const autoPairsByTarget = new Map<string, AutoUnifiedVariantPair[]>();
+  const bilingualGroupByTarget = new Map<string, string>();
 
   const find = (x: string): string => {
     let root = x;
@@ -384,22 +556,171 @@ function buildMergeResolver(decisions?: CompanyUserDecisions): {
     return root;
   };
 
+  const unionInto = (targetKey: string, sourceKey: string) => {
+    const rTarget = find(targetKey);
+    const rSource = find(sourceKey);
+    if (rTarget !== rSource) {
+      parent.set(rSource, rTarget);
+    }
+    return rTarget;
+  };
+
+  // Helper to check if two keys were explicitly separated by the pharmacist
+  const isPairRejected = (a: string, b: string) => rejectedSet.has(makeCanonicalPairId(a, b));
+
+  // Step 1: Index manual custom aliases from profileOverrides
+  const aliasToTarget = new Map<string, string>();
+  if (decisions?.profileOverrides) {
+    for (const [targetKey, override] of Object.entries(decisions.profileOverrides)) {
+      for (const alias of override.customAliases || []) {
+        const ak = normalizeManufacturerExactKey(alias);
+        if (ak && ak !== targetKey) {
+          aliasToTarget.set(ak, targetKey);
+        }
+        const aCompact = normalizeArabicOrthography(ak);
+        if (aCompact && aCompact !== targetKey) {
+          aliasToTarget.set(aCompact, targetKey);
+        }
+      }
+    }
+  }
+
+  // Step 2: Apply user-approved manual merges
   if (decisions && decisions.merges.length > 0) {
     for (const rule of decisions.merges) {
-      const targetRoot = find(rule.primaryKey);
-      const sourceRoot = find(rule.mergedKey);
-      if (targetRoot !== sourceRoot) {
-        parent.set(sourceRoot, targetRoot);
-      }
-      const list = ruleIdsByTarget.get(targetRoot) || [];
+      const root = unionInto(rule.primaryKey, rule.mergedKey);
+      const list = ruleIdsByTarget.get(root) || [];
       list.push(rule.id);
-      ruleIdsByTarget.set(targetRoot, list);
+      ruleIdsByTarget.set(root, list);
+    }
+  }
+
+  // Step 3: Auto-unify exact Arabic-orthography equivalents & manual custom alias hits
+  const orthographyAnchor = new Map<string, string>();
+  for (const [rawExactKey, rawName] of rawManufacturerNames.entries()) {
+    // Check manual alias mapping
+    const orthKey = normalizeArabicOrthography(rawExactKey);
+    const manualTarget = aliasToTarget.get(rawExactKey) || aliasToTarget.get(orthKey);
+    if (manualTarget && manualTarget !== rawExactKey && !isPairRejected(manualTarget, rawExactKey)) {
+      const root = unionInto(manualTarget, rawExactKey);
+      const list = autoPairsByTarget.get(root) || [];
+      const pairId = makeCanonicalPairId(manualTarget, rawExactKey);
+      if (!list.some((p) => p.pairId === pairId)) {
+        list.push({
+          pairId,
+          keyA: manualTarget,
+          keyB: rawExactKey,
+          nameA: rawManufacturerNames.get(manualTarget) || manualTarget,
+          nameB: rawName,
+          source: 'manual_alias',
+        });
+        autoPairsByTarget.set(root, list);
+      }
+      continue;
+    }
+
+    // Exact Arabic orthography match (e.g., أسترازينيكا == استرازينيكا)
+    if (orthographyAnchor.has(orthKey)) {
+      const anchor = orthographyAnchor.get(orthKey)!;
+      if (anchor !== rawExactKey && !isPairRejected(anchor, rawExactKey)) {
+        const root = unionInto(anchor, rawExactKey);
+        const list = autoPairsByTarget.get(root) || [];
+        const pairId = makeCanonicalPairId(anchor, rawExactKey);
+        if (!list.some((p) => p.pairId === pairId)) {
+          list.push({
+            pairId,
+            keyA: anchor,
+            keyB: rawExactKey,
+            nameA: rawManufacturerNames.get(anchor) || anchor,
+            nameB: rawName,
+            source: 'exact_norm',
+          });
+          autoPairsByTarget.set(root, list);
+        }
+      }
+    } else {
+      orthographyAnchor.set(orthKey, rawExactKey);
+    }
+  }
+
+  // Step 4: Auto-unify unambiguous curated bilingual identities (Boehringer Ingelheim <-> بورينجر إنجلهايم)
+  const bilingualAnchor = new Map<string, string>();
+  const keyToGroup = new Map<string, BilingualPharmaEntry>();
+
+  // Deterministic ordering: prefer Latin exact key as anchor when available
+  const sortedEntries = Array.from(rawManufacturerNames.entries()).sort((a, b) => {
+    const aLatin = isLatinName(a[1]) ? 0 : 1;
+    const bLatin = isLatinName(b[1]) ? 0 : 1;
+    if (aLatin !== bLatin) return aLatin - bLatin;
+    return a[0].localeCompare(b[0]);
+  });
+
+  for (const [rawExactKey, rawName] of sortedEntries) {
+    const entry = findBilingualIdentityForName(rawName);
+    if (!entry) continue;
+    keyToGroup.set(rawExactKey, entry);
+
+    if (!bilingualAnchor.has(entry.group)) {
+      bilingualAnchor.set(entry.group, rawExactKey);
+    } else {
+      const anchorKey = bilingualAnchor.get(entry.group)!;
+      if (anchorKey === rawExactKey) continue;
+      if (isPairRejected(anchorKey, rawExactKey)) continue;
+
+      const rootAnchor = find(anchorKey);
+      const rootCurrent = find(rawExactKey);
+      if (rootAnchor !== rootCurrent && !isPairRejected(rootAnchor, rootCurrent)) {
+        const mergedRoot = unionInto(rootAnchor, rootCurrent);
+        const list = autoPairsByTarget.get(mergedRoot) || [];
+        const pairId = makeCanonicalPairId(anchorKey, rawExactKey);
+        if (!list.some((p) => p.pairId === pairId)) {
+          list.push({
+            pairId,
+            keyA: anchorKey,
+            keyB: rawExactKey,
+            nameA: rawManufacturerNames.get(anchorKey) || anchorKey,
+            nameB: rawName,
+            source: 'bilingual_dictionary',
+          });
+          autoPairsByTarget.set(mergedRoot, list);
+        }
+      }
+    }
+  }
+
+  // Re-index ruleIds, autoPairs, and bilingualGroup onto their final Union-Find roots
+  const finalRuleIds = new Map<string, string[]>();
+  for (const [k, ids] of ruleIdsByTarget.entries()) {
+    const r = find(k);
+    const prev = finalRuleIds.get(r) || [];
+    for (const id of ids) {
+      if (!prev.includes(id)) prev.push(id);
+    }
+    finalRuleIds.set(r, prev);
+  }
+
+  const finalAutoPairs = new Map<string, AutoUnifiedVariantPair[]>();
+  for (const [k, pairs] of autoPairsByTarget.entries()) {
+    const r = find(k);
+    const prev = finalAutoPairs.get(r) || [];
+    for (const p of pairs) {
+      if (!prev.some((x) => x.pairId === p.pairId)) prev.push(p);
+    }
+    finalAutoPairs.set(r, prev);
+  }
+
+  for (const [k, entry] of keyToGroup.entries()) {
+    const r = find(k);
+    if (!bilingualGroupByTarget.has(r)) {
+      bilingualGroupByTarget.set(r, entry.group);
     }
   }
 
   return {
-    resolve: (key: string) => find(key),
-    ruleIdsByTarget,
+    resolve: (rawExactKey: string) => find(rawExactKey),
+    ruleIdsByTarget: finalRuleIds,
+    autoPairsByTarget: finalAutoPairs,
+    bilingualGroupByTarget,
   };
 }
 
@@ -433,10 +754,7 @@ export function detectSimilarCompanyPairs(
     const a = meta[i];
     for (let j = i + 1; j < meta.length; j++) {
       const b = meta[j];
-      const pairId =
-        a.company.key < b.company.key
-          ? `${a.company.key}||${b.company.key}`
-          : `${b.company.key}||${a.company.key}`;
+      const pairId = makeCanonicalPairId(a.company.key, b.company.key);
       if (seen.has(pairId) || rejectedPairIds.has(pairId)) continue;
 
       let reason: SimilarCompanyPair['reason'] | null = null;
@@ -463,7 +781,7 @@ export function detectSimilarCompanyPairs(
       } else if (sharesBilingualGroup) {
         reason = 'cross_script';
         confidence = 'high';
-        reasonLabelAr = 'تطابق معروف بين الاسم العربي والإنجليزي أو الاختصار';
+        reasonLabelAr = 'تطابق محتمل بين الاسم العربي والإنجليزي أو الاختصار';
       } else if (
         a.skeleton.length >= 5 &&
         b.skeleton.length >= 5 &&
@@ -480,7 +798,6 @@ export function detectSimilarCompanyPairs(
       if (reason) {
         seen.add(pairId);
         const countryStatus = compareCountryStatus(a.company.countries, b.company.countries);
-        // Downgrade confidence if countries explicitly conflict
         if (countryStatus === 'conflict') {
           confidence = 'medium';
         }
@@ -505,7 +822,6 @@ export function detectSimilarCompanyPairs(
     }
   }
 
-  // Sort high confidence & matching countries first for fast pharmacist review
   pairs.sort((p1, p2) => {
     const score = (p: SimilarCompanyPair) =>
       (p.confidence === 'high' ? 10 : 0) +
@@ -517,11 +833,44 @@ export function detectSimilarCompanyPairs(
 }
 
 /**
- * Discovers and aggregates ALL real pharmaceutical companies from the existing
- * drug & linked batch records across ALL categories and ALL roles:
- *   - `drug.manufacturer`     -> manufacturer (مصنّعة)
- *   - `drug.marketingCompany` -> marketing    (مسوّقة)
- *   - `batch.supplier`        -> distributor  (موزّعة / مورّدة, linked via batch.drugId)
+ * Lightweight count of unified manufacturer companies (matches CompaniesView icons count 1:1).
+ * Excludes marketingCompany, packagingCompany, and batch.supplier.
+ */
+export function countUniqueManufacturerCompanies(
+  drugs: Array<Pick<DrugFull, 'id' | 'manufacturer'>>,
+  decisions?: CompanyUserDecisions
+): number {
+  const rawManufacturerNames = new Map<string, string>();
+  const seenIds = new Set<string>();
+  for (let i = 0; i < drugs.length; i++) {
+    const d = drugs[i];
+    if (seenIds.has(d.id)) continue;
+    seenIds.add(d.id);
+    const trimmed = (d.manufacturer || '').trim();
+    if (!trimmed) continue;
+    const key = normalizeManufacturerExactKey(trimmed);
+    if (key && !rawManufacturerNames.has(key)) {
+      rawManufacturerNames.set(key, trimmed.replace(/\s+/g, ' ').trim());
+    }
+  }
+  if (rawManufacturerNames.size === 0) return 0;
+  const resolver = buildUnifiedIdentityResolver(rawManufacturerNames, decisions);
+  const roots = new Set<string>();
+  for (const [k, rawName] of rawManufacturerNames.entries()) {
+    roots.add(resolver.resolve(k, rawName));
+  }
+  return roots.size;
+}
+
+/**
+ * Discovers and aggregates ALL real pharmaceutical MANUFACTURING companies from existing
+ * drug records across ALL categories.
+ *
+ * STRICT ROLE SEPARATION:
+ *   - `drug.manufacturer`     -> Creates & groups company icons in this directory.
+ *   - `drug.marketingCompany` -> NEVER creates a standalone icon (shown inside drug file as مسوّقة).
+ *   - `drug.packagingCompany` -> NEVER creates a standalone icon (shown inside drug file as مغلّفة).
+ *   - `batch.supplier`        -> NEVER creates a standalone icon.
  *
  * Strictly read-only with respect to drug records: zero mutation, zero duplication.
  */
@@ -532,30 +881,42 @@ export function buildCompaniesIndex(
     decisions?: CompanyUserDecisions;
   }
 ): CompaniesIndex {
-  const batches = options?.batches || [];
   const decisions = options?.decisions;
-  const { resolve, ruleIdsByTarget } = buildMergeResolver(decisions);
 
   const drugsById = new Map<string, DrugFull>();
+  const rawManufacturerNames = new Map<string, string>();
+  let marketingOnlyDrugsCount = 0;
+  let packagingOnlyDrugsCount = 0;
+
   for (let i = 0; i < drugs.length; i++) {
     const d = drugs[i];
-    if (!drugsById.has(d.id)) {
-      drugsById.set(d.id, d);
+    if (drugsById.has(d.id)) continue;
+    drugsById.set(d.id, d);
+
+    const mfg = (d.manufacturer || '').trim();
+    if (mfg) {
+      const exactKey = normalizeManufacturerExactKey(mfg);
+      if (exactKey && !rawManufacturerNames.has(exactKey)) {
+        rawManufacturerNames.set(exactKey, mfg.replace(/\s+/g, ' ').trim());
+      }
+    } else {
+      if ((d.marketingCompany || '').trim()) marketingOnlyDrugsCount += 1;
+      if ((d.packagingCompany || '').trim()) packagingOnlyDrugsCount += 1;
     }
   }
 
-  const rawKeys = new Set<string>();
+  const resolver = buildUnifiedIdentityResolver(rawManufacturerNames, decisions);
+  const linkedDrugIds = new Set<string>();
+
   const buckets = new Map<
     string,
     {
       variantCounts: Map<string, number>;
       primaryVariantCounts: Map<string, number>;
-      drugsByRole: Record<CompanyRole, Map<string, DrugFull>>;
       allDrugsById: Map<string, DrugFull>;
-      countries: Set<string>;
+      countryBuckets: Map<string, { labels: Map<string, number>; total: number }>;
       categoryIds: Set<string>;
       imagesCount: number;
-      exactRawKeys: Set<string>;
     }
   >();
 
@@ -565,33 +926,26 @@ export function buildCompaniesIndex(
       bucket = {
         variantCounts: new Map<string, number>(),
         primaryVariantCounts: new Map<string, number>(),
-        drugsByRole: {
-          manufacturer: new Map<string, DrugFull>(),
-          marketing: new Map<string, DrugFull>(),
-          distributor: new Map<string, DrugFull>(),
-        },
         allDrugsById: new Map<string, DrugFull>(),
-        countries: new Set<string>(),
+        countryBuckets: new Map<string, { labels: Map<string, number>; total: number }>(),
         categoryIds: new Set<string>(),
         imagesCount: 0,
-        exactRawKeys: new Set<string>(),
       };
       buckets.set(targetKey, bucket);
     }
     return bucket;
   };
 
-  const attachDrugCompany = (drug: DrugFull, rawName: string, role: CompanyRole) => {
-    const trimmed = rawName.trim();
+  for (const drug of drugsById.values()) {
+    const trimmed = (drug.manufacturer || '').trim();
+    if (!trimmed) continue;
     const exactKey = normalizeManufacturerExactKey(trimmed);
-    if (!exactKey) return false;
-    rawKeys.add(exactKey);
-
-    const targetKey = resolve(exactKey);
-    const bucket = ensureBucket(targetKey);
-    bucket.exactRawKeys.add(exactKey);
+    if (!exactKey) continue;
 
     const cleanedVariant = trimmed.replace(/\s+/g, ' ').trim();
+    const targetKey = resolver.resolve(exactKey, cleanedVariant);
+    const bucket = ensureBucket(targetKey);
+
     bucket.variantCounts.set(cleanedVariant, (bucket.variantCounts.get(cleanedVariant) || 0) + 1);
     if (exactKey === targetKey) {
       bucket.primaryVariantCounts.set(
@@ -600,48 +954,26 @@ export function buildCompaniesIndex(
       );
     }
 
-    bucket.drugsByRole[role].set(drug.id, drug);
-
     if (!bucket.allDrugsById.has(drug.id)) {
       bucket.allDrugsById.set(drug.id, drug);
-      // Use drug's countryOfOrigin for manufacturer role (or fallback if no manufacturer country exists)
-      const country = (drug.countryOfOrigin || '').trim();
-      if (country && role === 'manufacturer') {
-        bucket.countries.add(country);
+      linkedDrugIds.add(drug.id);
+
+      const rawCountry = (drug.countryOfOrigin || '').trim();
+      if (rawCountry) {
+        const cKey = normalizeCountryKey(rawCountry);
+        let cBucket = bucket.countryBuckets.get(cKey);
+        if (!cBucket) {
+          cBucket = { labels: new Map<string, number>(), total: 0 };
+          bucket.countryBuckets.set(cKey, cBucket);
+        }
+        cBucket.labels.set(rawCountry, (cBucket.labels.get(rawCountry) || 0) + 1);
+        cBucket.total += 1;
       }
+
       if (drug.categoryId) bucket.categoryIds.add(drug.categoryId);
       if (Array.isArray(drug.images) && drug.images.length > 0) {
         bucket.imagesCount += 1;
       }
-    } else if (role === 'manufacturer') {
-      const country = (drug.countryOfOrigin || '').trim();
-      if (country) bucket.countries.add(country);
-    }
-
-    return true;
-  };
-
-  const linkedDrugIds = new Set<string>();
-
-  for (const drug of drugsById.values()) {
-    let linked = false;
-    if (drug.manufacturer && drug.manufacturer.trim()) {
-      if (attachDrugCompany(drug, drug.manufacturer, 'manufacturer')) linked = true;
-    }
-    if (drug.marketingCompany && drug.marketingCompany.trim()) {
-      if (attachDrugCompany(drug, drug.marketingCompany, 'marketing')) linked = true;
-    }
-    if (linked) linkedDrugIds.add(drug.id);
-  }
-
-  // Discover real distributors/suppliers strictly from batches linked to existing drugs
-  for (let i = 0; i < batches.length; i++) {
-    const batch = batches[i];
-    if (!batch.drugId || !batch.supplier || !batch.supplier.trim()) continue;
-    const drug = drugsById.get(batch.drugId);
-    if (!drug) continue;
-    if (attachDrugCompany(drug, batch.supplier, 'distributor')) {
-      linkedDrugIds.add(drug.id);
     }
   }
 
@@ -649,77 +981,100 @@ export function buildCompaniesIndex(
   const companyMap = new Map<string, PharmaceuticalCompanySummary>();
   let autoUnifiedCompaniesCount = 0;
   let linkedAliasesCount = 0;
-  let activeUserMergedRuleIds = new Set<string>();
-
-  const totalsByRole: CompanyRoleDrugCounts = {
-    manufacturer: 0,
-    marketing: 0,
-    distributor: 0,
-  };
+  const activeUserMergedRuleIds = new Set<string>();
 
   for (const [key, bucket] of buckets.entries()) {
     const companyDrugs = Array.from(bucket.allDrugsById.values());
     if (companyDrugs.length === 0) continue;
 
-    const roles: CompanyRole[] = [];
-    if (bucket.drugsByRole.manufacturer.size > 0) {
-      roles.push('manufacturer');
-      totalsByRole.manufacturer += 1;
-    }
-    if (bucket.drugsByRole.marketing.size > 0) {
-      roles.push('marketing');
-      totalsByRole.marketing += 1;
-    }
-    if (bucket.drugsByRole.distributor.size > 0) {
-      roles.push('distributor');
-      totalsByRole.distributor += 1;
-    }
+    const override = decisions?.profileOverrides?.[key];
+    const bilingualGroupId = resolver.bilingualGroupByTarget.get(key) || null;
+    const bilingualEntry = bilingualGroupId ? BILINGUAL_BY_GROUP.get(bilingualGroupId) || null : null;
 
     const officialName =
       bucket.primaryVariantCounts.size > 0
         ? choosePreferredDisplayName(bucket.primaryVariantCounts)
         : choosePreferredDisplayName(bucket.variantCounts);
 
-    const displayName = officialName || choosePreferredDisplayName(bucket.variantCounts);
+    const detectedEn =
+      choosePreferredDisplayName(bucket.variantCounts, isLatinName) ||
+      bilingualEntry?.canonicalEn ||
+      '';
+    const detectedAr =
+      choosePreferredDisplayName(bucket.variantCounts, isArabicName) ||
+      bilingualEntry?.canonicalAr ||
+      '';
+
+    const nameEn = (override?.nameEn || '').trim() || detectedEn;
+    const nameAr = (override?.nameAr || '').trim() || detectedAr;
+    const displayName = nameEn || nameAr || officialName;
+
     const rawVariants = Array.from(bucket.variantCounts.keys()).sort((a, b) =>
       a.localeCompare(b, ['ar', 'en'], { sensitivity: 'base' })
     );
-    const aliases = rawVariants.filter((v) => v !== displayName);
-    const ruleIds = (ruleIdsByTarget.get(key) || []).slice();
-    for (const rid of ruleIds) activeUserMergedRuleIds.add(rid);
+    const customAliases = (override?.customAliases || []).slice();
+    const aliasesSet = new Set<string>(rawVariants.filter((v) => v !== displayName));
+    for (const ca of customAliases) {
+      if (ca !== displayName) aliasesSet.add(ca);
+    }
+    const aliases = Array.from(aliasesSet).sort((a, b) =>
+      a.localeCompare(b, ['ar', 'en'], { sensitivity: 'base' })
+    );
 
-    const autoUnified = rawVariants.length > 1 && ruleIds.length === 0;
+    const ruleIds = (resolver.ruleIdsByTarget.get(key) || []).slice();
+    for (const rid of ruleIds) activeUserMergedRuleIds.add(rid);
+    const autoUnifiedPairs = (resolver.autoPairsByTarget.get(key) || []).slice();
+
+    const autoUnified = rawVariants.length > 1 || autoUnifiedPairs.length > 0;
     if (autoUnified) autoUnifiedCompaniesCount += 1;
     linkedAliasesCount += aliases.length;
+
+    const countryCounts: CompanyCountryCount[] = Array.from(bucket.countryBuckets.values())
+      .map((cb) => ({
+        country: choosePreferredDisplayName(cb.labels),
+        count: cb.total,
+      }))
+      .filter((x) => Boolean(x.country))
+      .sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        return a.country.localeCompare(b.country, ['ar', 'en'], { sensitivity: 'base' });
+      });
+
+    const countries = countryCounts.map((cc) => cc.country);
 
     const summary: PharmaceuticalCompanySummary = {
       companyId: generateStableCompanyId(key),
       key,
       displayName,
+      nameEn,
+      nameAr,
       officialName,
       rawVariants,
+      customAliases,
       aliases,
-      crossScriptHints: getCrossScriptHintsForVariants(rawVariants),
-      roles,
+      crossScriptHints: getCrossScriptHintsForVariants(rawVariants, bilingualGroupId),
+      bilingualGroupId,
+      roles: ['manufacturer'],
       drugsByRole: {
-        manufacturer: Array.from(bucket.drugsByRole.manufacturer.values()),
-        marketing: Array.from(bucket.drugsByRole.marketing.values()),
-        distributor: Array.from(bucket.drugsByRole.distributor.values()),
+        manufacturer: companyDrugs,
+        marketing: [],
+        distributor: [],
       },
       roleCounts: {
-        manufacturer: bucket.drugsByRole.manufacturer.size,
-        marketing: bucket.drugsByRole.marketing.size,
-        distributor: bucket.drugsByRole.distributor.size,
+        manufacturer: companyDrugs.length,
+        marketing: 0,
+        distributor: 0,
       },
       drugs: companyDrugs,
       drugCount: companyDrugs.length,
-      countries: Array.from(bucket.countries).sort((a, b) =>
-        a.localeCompare(b, ['ar', 'en'], { sensitivity: 'base' })
-      ),
+      countries,
+      countryCounts,
+      hasMultipleCountries: countryCounts.length > 1,
       categoryIds: Array.from(bucket.categoryIds),
       categoryCount: bucket.categoryIds.size,
       imagesCount: bucket.imagesCount,
       autoUnified,
+      autoUnifiedPairs,
       userMergedRuleIds: ruleIds,
     };
 
@@ -740,12 +1095,18 @@ export function buildCompaniesIndex(
     totalScannedDrugs: drugsById.size,
     totalLinkedDrugs: linkedDrugIds.size,
     unassignedDrugCount: Math.max(0, drugsById.size - linkedDrugIds.size),
-    rawKeysCount: rawKeys.size,
+    marketingOnlyDrugsCount,
+    packagingOnlyDrugsCount,
+    rawKeysCount: rawManufacturerNames.size,
     autoUnifiedCompaniesCount,
     linkedAliasesCount,
     userMergedPairsCount: activeUserMergedRuleIds.size,
     similarPairs,
-    totalsByRole,
+    totalsByRole: {
+      manufacturer: companies.length,
+      marketing: 0,
+      distributor: 0,
+    },
   };
 }
 
@@ -753,28 +1114,27 @@ export function filterAndSortCompanies(
   companies: PharmaceuticalCompanySummary[],
   query: string,
   sortMode: CompanySortMode,
-  roleFilter: CompanyRoleFilter = 'all'
+  _roleFilter: CompanyRoleFilter = 'all'
 ): PharmaceuticalCompanySummary[] {
   const q = normalizeArabicOrthography(query.trim().toLowerCase());
 
   const filtered = companies.filter((c) => {
-    if (roleFilter !== 'all' && !c.roles.includes(roleFilter)) return false;
     if (!q) return true;
     if (normalizeArabicOrthography(c.displayName.toLowerCase()).includes(q)) return true;
+    if (c.nameEn && normalizeArabicOrthography(c.nameEn.toLowerCase()).includes(q)) return true;
+    if (c.nameAr && normalizeArabicOrthography(c.nameAr.toLowerCase()).includes(q)) return true;
     if (c.companyId.toLowerCase().includes(q)) return true;
     if (c.key.includes(q)) return true;
     if (c.rawVariants.some((v) => normalizeArabicOrthography(v.toLowerCase()).includes(q))) return true;
+    if (c.customAliases.some((v) => normalizeArabicOrthography(v.toLowerCase()).includes(q))) return true;
     if (c.crossScriptHints.some((h) => normalizeArabicOrthography(h.toLowerCase()).includes(q))) return true;
     if (c.countries.some((country) => normalizeArabicOrthography(country.toLowerCase()).includes(q))) return true;
     return false;
   });
 
-  const getEffectiveCount = (c: PharmaceuticalCompanySummary) =>
-    roleFilter === 'all' ? c.drugCount : c.roleCounts[roleFilter];
-
   filtered.sort((a, b) => {
     if (sortMode === 'count_desc') {
-      const diff = getEffectiveCount(b) - getEffectiveCount(a);
+      const diff = b.drugCount - a.drugCount;
       if (diff !== 0) return diff;
     } else if (sortMode === 'country') {
       const ca = a.countries[0] || '\uffff';
@@ -795,8 +1155,7 @@ export function getCompanyDrugCategoryLabel(
   if (!categoryId) return '';
   const path = getCategoryPath(categoryId, categories);
   if (path.length === 0) return '';
-  const leaf = path[path.length - 1];
-  return leaf.nameAr || leaf.nameEn || '';
+  return path.map((p) => p.nameAr || p.nameEn).filter(Boolean).join(' – ');
 }
 
 export function filterAndSortCompanyDrugs(
@@ -813,6 +1172,7 @@ export function filterAndSortCompanyDrugs(
         if ((d.strength || '').toLowerCase().includes(q)) return true;
         if ((d.dosageForm || '').toLowerCase().includes(q)) return true;
         if ((d.barcode || '').toLowerCase().includes(q)) return true;
+        if ((d.countryOfOrigin || '').trim() && normalizeArabicOrthography(d.countryOfOrigin.toLowerCase()).includes(q)) return true;
         if (d.barcodes?.some((bc) => bc.code.toLowerCase().includes(q))) return true;
         const catLabel = getCompanyDrugCategoryLabel(d.categoryId, categories);
         if (catLabel && normalizeArabicOrthography(catLabel.toLowerCase()).includes(q)) return true;

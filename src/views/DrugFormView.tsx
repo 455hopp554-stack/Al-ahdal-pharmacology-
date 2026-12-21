@@ -282,6 +282,7 @@ interface FormUndoSnapshot {
   interactions: DraftInteraction[];
   manufacturer: string;
   marketingCompany: string;
+  packagingCompany: string;
   countryOfOrigin: string;
   registrationNumber: string;
   price: string;
@@ -448,6 +449,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
   // Commercial (§6)
   const [manufacturer, setManufacturer] = useState('');
   const [marketingCompany, setMarketingCompany] = useState('');
+  const [packagingCompany, setPackagingCompany] = useState('');
   const [countryOfOrigin, setCountryOfOrigin] = useState('');
   const [registrationNumber, setRegistrationNumber] = useState('');
   const [price, setPrice] = useState('');
@@ -602,9 +604,10 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         genericName,
         manufacturer,
         marketingCompany,
+        packagingCompany,
         ...ingredients.map((ing) => ing.name),
       ].filter((v): v is string => Boolean(v && v.trim())),
-    [brandName, genericName, manufacturer, marketingCompany, ingredients]
+    [brandName, genericName, manufacturer, marketingCompany, packagingCompany, ingredients]
   );
 
   const translationDrugContext = useMemo(
@@ -871,6 +874,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
 
       setManufacturer(savedDraft.manufacturer || '');
       setMarketingCompany(savedDraft.marketingCompany || '');
+      setPackagingCompany(savedDraft.packagingCompany || '');
       setCountryOfOrigin(savedDraft.countryOfOrigin || '');
       setRegistrationNumber(savedDraft.registrationNumber || '');
       setPrice(savedDraft.price || '');
@@ -1034,6 +1038,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       );
       setManufacturer(editingDrug.manufacturer);
       setMarketingCompany(editingDrug.marketingCompany || '');
+      setPackagingCompany(editingDrug.packagingCompany || '');
       setCountryOfOrigin(editingDrug.countryOfOrigin);
       setRegistrationNumber(editingDrug.registrationNumber || '');
       setPrice(editingDrug.price);
@@ -1405,6 +1410,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     interactions,
     manufacturer,
     marketingCompany,
+    packagingCompany,
     countryOfOrigin,
     registrationNumber,
     price,
@@ -1473,6 +1479,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     interactions,
     manufacturer,
     marketingCompany,
+    packagingCompany,
     countryOfOrigin,
     registrationNumber,
     price,
@@ -1572,6 +1579,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     interactions: interactions.map((i) => ({ ...i })),
     manufacturer,
     marketingCompany,
+    packagingCompany,
     countryOfOrigin,
     registrationNumber,
     price,
@@ -1665,6 +1673,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     setInteractions(snap.interactions.map((i) => ({ ...i })));
     setManufacturer(snap.manufacturer);
     setMarketingCompany(snap.marketingCompany);
+    setPackagingCompany(snap.packagingCompany);
     setCountryOfOrigin(snap.countryOfOrigin);
     setRegistrationNumber(snap.registrationNumber);
     setPrice(snap.price);
@@ -1797,6 +1806,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     interactions,
     manufacturer,
     marketingCompany,
+    packagingCompany,
     countryOfOrigin,
     registrationNumber,
     price,
@@ -2709,6 +2719,9 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       if (shouldCopy(marketingCompany, source.marketingCompany)) {
         setMarketingCompany(source.marketingCompany || '');
       }
+      if (shouldCopy(packagingCompany, source.packagingCompany)) {
+        setPackagingCompany(source.packagingCompany || '');
+      }
       if (shouldCopy(countryOfOrigin, source.countryOfOrigin)) {
         setCountryOfOrigin(source.countryOfOrigin);
       }
@@ -2883,6 +2896,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
         monitoringParameters,
         manufacturer,
         marketingCompany,
+        packagingCompany,
         countryOfOrigin,
         registrationNumber,
         price,
@@ -5219,6 +5233,23 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
               value={marketingCompany}
               onChange={(e) => setMarketingCompany(e.target.value)}
               placeholder="صاحب التسويق / الوكيل إن ظهر على العبوة"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+            />
+          </div>
+
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+              <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                الشركة المغلّفة (Packaging Company)
+                <FieldOriginTag field="packagingCompany" provenance={fieldProvenance} reviewFields={reviewFieldSet} showMissingBadge={false} isEmpty={!packagingCompany.trim()} />
+              </label>
+              {renderFieldTranslator('packagingCompany', 'الشركة المغلفة', packagingCompany, true)}
+            </div>
+            <input
+              type="text"
+              value={packagingCompany}
+              onChange={(e) => setPackagingCompany(e.target.value)}
+              placeholder="اختياري — تظهر إن كانت مذكورة على العبوة"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
             />
           </div>

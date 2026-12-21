@@ -1173,14 +1173,31 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                   {drug.manufacturer || '—'}
                 </dd>
               </div>
-              {drug.marketingCompany && (
+              {drug.marketingCompany?.trim() && (
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <dt className="text-xs text-slate-500 dark:text-slate-400">الشركة المسوّقة / الوكيل</dt>
+                    <dt className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span>الشركة المسوّقة</span>
+                      <span className="text-[11px] font-medium text-sky-700 dark:text-sky-300">(مسوّقة)</span>
+                    </dt>
                     {renderTranslator('marketingCompany', 'الشركة المسوقة', drug.marketingCompany, true)}
                   </div>
                   <dd className="mt-0.5 font-medium text-slate-900 dark:text-white">
-                    {drug.marketingCompany}
+                    {drug.marketingCompany.trim()}
+                  </dd>
+                </div>
+              )}
+              {drug.packagingCompany?.trim() && (
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <dt className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span>الشركة المغلّفة</span>
+                      <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">(مغلّفة)</span>
+                    </dt>
+                    {renderTranslator('packagingCompany', 'الشركة المغلفة', drug.packagingCompany, true)}
+                  </div>
+                  <dd className="mt-0.5 font-medium text-slate-900 dark:text-white">
+                    {drug.packagingCompany.trim()}
                   </dd>
                 </div>
               )}

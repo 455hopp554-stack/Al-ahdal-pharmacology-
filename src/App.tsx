@@ -84,7 +84,11 @@ import {
 } from './utils/countryMarketSettings';
 import type { OpenFdaLabelSnippet } from './utils/openFdaLookup';
 import { getCategoryPath } from './utils/categoriesTree';
-import { normalizeManufacturerExactKey } from './utils/companiesEngine';
+import { countUniqueManufacturerCompanies } from './utils/companiesEngine';
+import {
+  COMPANY_DECISIONS_CHANGED_EVENT,
+  loadCompanyDecisions,
+} from './utils/companyDecisionsStorage';
 import {
   matchesPreparedBilingualQuery,
   prepareBilingualQuery,
@@ -1855,25 +1859,20 @@ export default function App() {
     [snapshot.batches]
   );
 
+  const [companyDecisionsTick, setCompanyDecisionsTick] = useState(0);
+  useEffect(() => {
+    const onDecisionsChanged = () => setCompanyDecisionsTick((t) => t + 1);
+    window.addEventListener(COMPANY_DECISIONS_CHANGED_EVENT, onDecisionsChanged);
+    return () =>
+      window.removeEventListener(COMPANY_DECISIONS_CHANGED_EVENT, onDecisionsChanged);
+  }, []);
+
   const uniqueCompaniesCount = useMemo(() => {
-    const keys = new Set<string>();
-    const drugIds = new Set<string>();
-    for (let i = 0; i < snapshot.drugs.length; i++) {
-      const d = snapshot.drugs[i];
-      drugIds.add(d.id);
-      const km = normalizeManufacturerExactKey(d.manufacturer || '');
-      if (km) keys.add(km);
-      const kk = normalizeManufacturerExactKey(d.marketingCompany || '');
-      if (kk) keys.add(kk);
-    }
-    for (let i = 0; i < snapshot.batches.length; i++) {
-      const b = snapshot.batches[i];
-      if (!b.drugId || !drugIds.has(b.drugId)) continue;
-      const ks = normalizeManufacturerExactKey(b.supplier || '');
-      if (ks) keys.add(ks);
-    }
-    return keys.size;
-  }, [snapshot.drugs, snapshot.batches]);
+    const decisions = loadCompanyDecisions(syncStats.userUid);
+    return countUniqueManufacturerCompanies(snapshot.drugs, decisions);
+    // companyDecisionsTick triggers recalculation after merge/split/alias edits
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot.drugs, syncStats.userUid, companyDecisionsTick]);
 
   const navItems = useMemo<
     Array<{

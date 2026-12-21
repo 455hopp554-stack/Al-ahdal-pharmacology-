@@ -1653,6 +1653,7 @@ export interface DrugSavePayload {
   overdose?: string;
   monitoringParameters?: string;
   marketingCompany?: string;
+  packagingCompany?: string;
   registrationNumber?: string;
   categoryGroupId?: string;
   ingredients: Array<{
@@ -1769,6 +1770,7 @@ const DRUG_FIELD_LABELS: Record<keyof Drug, string> = {
   overdose: 'الجرعة الزائدة',
   monitoringParameters: 'المراقبة والفحوصات',
   marketingCompany: 'الشركة المسوقة',
+  packagingCompany: 'الشركة المغلّفة',
   registrationNumber: 'رقم التسجيل الدوائي',
   categoryGroupId: 'معرّف مجموعة النسخ عبر التصنيفات',
   createdAt: 'تاريخ الإضافة',
@@ -3104,6 +3106,7 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
     overdose: fmtRichOpt(payload.overdose),
     monitoringParameters: fmtRichOpt(payload.monitoringParameters),
     marketingCompany: fmtPlainOpt(payload.marketingCompany),
+    packagingCompany: fmtPlainOpt(payload.packagingCompany),
     registrationNumber: cleanOptionalText(payload.registrationNumber),
     ...(effectiveGroupId ? { categoryGroupId: effectiveGroupId } : {}),
     createdAt: existing?.createdAt || now,
@@ -3131,6 +3134,7 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
       'sideEffects',
       'manufacturer',
       'marketingCompany',
+      'packagingCompany',
       'countryOfOrigin',
       'registrationNumber',
       'price',

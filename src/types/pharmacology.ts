@@ -83,6 +83,7 @@ export interface Drug {
   monitoringParameters?: string;
   // Section 6: Additional commercial & registration details
   marketingCompany?: string;
+  packagingCompany?: string;
   registrationNumber?: string;
   // Optional internal reference grouping completely independent copies of the same drug across different categories.
   categoryGroupId?: string;

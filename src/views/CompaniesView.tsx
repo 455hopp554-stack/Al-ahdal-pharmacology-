@@ -7,10 +7,15 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronUp,
+  Edit3,
   GitMerge,
+  Globe,
+  Link2,
+  Plus,
   RotateCcw,
   Search,
   Undo2,
+  Unlink,
   X,
 } from 'lucide-react';
 import type { Category, DrugBatch, DrugFull } from '../types/pharmacology';
@@ -19,12 +24,8 @@ import {
   filterAndSortCompanies,
   filterAndSortCompanyDrugs,
   formatArabicDrugCount,
-  formatCompanyRoleAr,
-  formatCompanyRoleCountAr,
   getCompanyDrugCategoryLabel,
   type CompanyDrugSortMode,
-  type CompanyRole,
-  type CompanyRoleFilter,
   type CompanySortMode,
 } from '../utils/companiesEngine';
 import {
@@ -34,13 +35,14 @@ import {
   removeCompanyMergeRule,
   removeRejectedCompanyPair,
   saveCompanyDecisions,
+  upsertCompanyProfileOverride,
   type CompanyUserDecisions,
 } from '../utils/companyDecisionsStorage';
 import { BlobImage } from '../components/BlobImage';
 
 interface CompaniesViewProps {
   drugs: DrugFull[];
-  batches: DrugBatch[];
+  batches?: DrugBatch[];
   categories: Category[];
   scopeUid?: string | null;
   selectedCompanyKey: string | null;
@@ -54,11 +56,12 @@ const COMPANY_DRUGS_PAGE_STEP = 36;
 interface CompanyDrugCardProps {
   drug: DrugFull;
   categoryLabel: string;
+  showCountry: boolean;
   onOpenDrug: (drugId: string) => void;
 }
 
 const CompanyDrugCard: React.FC<CompanyDrugCardProps> = React.memo(
-  ({ drug, categoryLabel, onOpenDrug }) => {
+  ({ drug, categoryLabel, showCountry, onOpenDrug }) => {
     const [imageBroken, setImageBroken] = useState(false);
 
     const primaryImage = useMemo(() => {
@@ -85,7 +88,12 @@ const CompanyDrugCard: React.FC<CompanyDrugCardProps> = React.memo(
     const priceLabel = drug.price?.trim()
       ? `${drug.price.trim()}${drug.currency?.trim() && !drug.price.includes(drug.currency) ? ` ${drug.currency.trim()}` : ''}`
       : '';
-    const footerParts = [categoryLabel, priceLabel].filter(Boolean);
+    const countryLabel = (drug.countryOfOrigin || '').trim();
+    const footerParts = [
+      categoryLabel,
+      showCountry && countryLabel ? `المنشأ: ${countryLabel}` : '',
+      priceLabel,
+    ].filter(Boolean);
 
     return (
       <button
@@ -140,9 +148,11 @@ const CompanyDrugCard: React.FC<CompanyDrugCardProps> = React.memo(
                   )}
                   <span
                     className={
-                      idx === footerParts.length - 1 && priceLabel
+                      part === priceLabel && priceLabel
                         ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                        : ''
+                        : part.startsWith('المنشأ:')
+                          ? 'font-medium text-amber-800 dark:text-amber-300'
+                          : ''
                     }
                   >
                     {part}
@@ -161,19 +171,17 @@ CompanyDrugCard.displayName = 'CompanyDrugCard';
 
 const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
   drugs,
-  batches,
   categories,
   scopeUid,
   selectedCompanyKey,
   onSelectCompanyKey,
   onOpenDrug,
 }) => {
-  // User-isolated merge/reject decisions (NEVER mutates any Drug record)
+  // User-isolated identity/alias/merge decisions (NEVER mutates any Drug record)
   const [decisions, setDecisions] = useState<CompanyUserDecisions>(() =>
     loadCompanyDecisions(scopeUid)
   );
 
-  // Reload isolated decisions whenever active account scope changes
   useEffect(() => {
     setDecisions(loadCompanyDecisions(scopeUid));
   }, [scopeUid]);
@@ -188,7 +196,6 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
 
   const [companyQuery, setCompanyQuery] = useState('');
   const [companySort, setCompanySort] = useState<CompanySortMode>('alpha');
-  const [roleFilter, setRoleFilter] = useState<CompanyRoleFilter>('all');
   const [visibleCompaniesCount, setVisibleCompaniesCount] = useState(COMPANIES_PAGE_STEP);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [showDecisionHistory, setShowDecisionHistory] = useState(false);
@@ -196,23 +203,29 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
 
   const [drugQuery, setDrugQuery] = useState('');
   const [drugSort, setDrugSort] = useState<CompanyDrugSortMode>('brand');
-  const [activeCompanyRoleTab, setActiveCompanyRoleTab] = useState<CompanyRoleFilter>('all');
   const [visibleDrugsCount, setVisibleDrugsCount] = useState(COMPANY_DRUGS_PAGE_STEP);
+
+  // Identity & Manual Alias editor state inside active company profile
+  const [identityEditorOpen, setIdentityEditorOpen] = useState(false);
+  const [editNameEn, setEditNameEn] = useState('');
+  const [editNameAr, setEditNameAr] = useState('');
+  const [newAliasInput, setNewAliasInput] = useState('');
+  const [linkTargetKey, setLinkTargetKey] = useState('');
 
   const flashToast = useCallback((msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => {
       setToastMsg((prev) => (prev === msg ? '' : prev));
-    }, 3200);
+    }, 3400);
   }, []);
 
   const index = useMemo(
-    () => buildCompaniesIndex(drugs, { batches, decisions }),
-    [drugs, batches, decisions]
+    () => buildCompaniesIndex(drugs, { decisions }),
+    [drugs, decisions]
   );
 
-  // Preserve lightweight historical record for companies that previously existed
-  // so deleting a company's last drug never silently erases its alias/merge history.
+  // Preserve lightweight historical record so deleting a company's last drug
+  // never silently erases its bilingual identity or alias metadata.
   useEffect(() => {
     if (index.companies.length === 0) return;
     let changed = false;
@@ -220,13 +233,19 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
     const nowIso = new Date().toISOString();
     for (const c of index.companies) {
       const prev = nextHistory[c.key];
-      const sameName = prev && prev.displayName === c.displayName;
+      const sameName =
+        prev &&
+        prev.displayName === c.displayName &&
+        (prev.nameEn || '') === c.nameEn &&
+        (prev.nameAr || '') === c.nameAr;
       const sameAliases = prev && prev.aliases.length === c.aliases.length;
       if (!prev || !sameName || !sameAliases) {
         nextHistory[c.key] = {
           companyId: c.companyId,
           key: c.key,
           displayName: c.displayName,
+          nameEn: c.nameEn,
+          nameAr: c.nameAr,
           aliases: c.aliases,
           countries: c.countries,
           roles: c.roles,
@@ -239,7 +258,6 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
       const next: CompanyUserDecisions = { ...decisions, history: nextHistory };
       saveCompanyDecisions(next, scopeUid);
     }
-    // Intentionally sync only when index changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index.companies, scopeUid]);
 
@@ -255,21 +273,31 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
 
   useEffect(() => {
     setDrugQuery('');
-    setActiveCompanyRoleTab('all');
     setVisibleDrugsCount(COMPANY_DRUGS_PAGE_STEP);
+    setIdentityEditorOpen(false);
+    setNewAliasInput('');
+    setLinkTargetKey('');
   }, [selectedCompanyKey]);
 
   useEffect(() => {
+    if (identityEditorOpen && activeCompany) {
+      const ov = decisions.profileOverrides[activeCompany.key];
+      setEditNameEn(ov?.nameEn ?? activeCompany.nameEn ?? '');
+      setEditNameAr(ov?.nameAr ?? activeCompany.nameAr ?? '');
+    }
+  }, [identityEditorOpen, activeCompany, decisions.profileOverrides]);
+
+  useEffect(() => {
     setVisibleCompaniesCount(COMPANIES_PAGE_STEP);
-  }, [companyQuery, companySort, roleFilter]);
+  }, [companyQuery, companySort]);
 
   useEffect(() => {
     setVisibleDrugsCount(COMPANY_DRUGS_PAGE_STEP);
-  }, [drugQuery, drugSort, activeCompanyRoleTab]);
+  }, [drugQuery, drugSort]);
 
   const filteredCompanies = useMemo(
-    () => filterAndSortCompanies(index.companies, companyQuery, companySort, roleFilter),
-    [index.companies, companyQuery, companySort, roleFilter]
+    () => filterAndSortCompanies(index.companies, companyQuery, companySort),
+    [index.companies, companyQuery, companySort]
   );
 
   const visibleCompanies = useMemo(
@@ -277,15 +305,12 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
     [filteredCompanies, visibleCompaniesCount]
   );
 
-  const activeCompanyDrugsSource = useMemo(() => {
-    if (!activeCompany) return [];
-    if (activeCompanyRoleTab === 'all') return activeCompany.drugs;
-    return activeCompany.drugsByRole[activeCompanyRoleTab] || [];
-  }, [activeCompany, activeCompanyRoleTab]);
-
   const activeCompanyDrugs = useMemo(
-    () => filterAndSortCompanyDrugs(activeCompanyDrugsSource, categories, drugQuery, drugSort),
-    [activeCompanyDrugsSource, categories, drugQuery, drugSort]
+    () =>
+      activeCompany
+        ? filterAndSortCompanyDrugs(activeCompany.drugs, categories, drugQuery, drugSort)
+        : [],
+    [activeCompany, categories, drugQuery, drugSort]
   );
 
   const visibleCompanyDrugs = useMemo(
@@ -301,7 +326,17 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
     return map;
   }, [categories]);
 
-  const handleAcceptMerge = (primaryKey: string, mergedKey: string, primaryName: string, mergedName: string) => {
+  const otherCompaniesForLinking = useMemo(() => {
+    if (!activeCompany) return [];
+    return index.companies.filter((c) => c.key !== activeCompany.key);
+  }, [index.companies, activeCompany]);
+
+  const handleAcceptMerge = (
+    primaryKey: string,
+    mergedKey: string,
+    primaryName: string,
+    mergedName: string
+  ) => {
     const next = addCompanyMergeRule(decisions, {
       primaryKey,
       mergedKey,
@@ -309,13 +344,13 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
       mergedName,
     });
     commitDecisions(next);
-    flashToast(`تم دمج «${mergedName}» تحت «${primaryName}» دون تعديل ملفات الأدوية.`);
+    flashToast(`تم توحيد «${mergedName}» تحت «${primaryName}» دون تعديل ملفات الأدوية.`);
   };
 
   const handleRejectPair = (pairId: string, nameA: string, nameB: string) => {
     const next = addRejectedCompanyPair(decisions, { pairId, nameA, nameB });
     commitDecisions(next);
-    flashToast(`تم استبعاد المقترح بين «${nameA}» و«${nameB}».`);
+    flashToast(`تم فصل «${nameA}» عن «${nameB}» كشركتين مستقلتين.`);
   };
 
   const handleUndoMerge = (ruleId: string, mergedName: string) => {
@@ -327,7 +362,48 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
   const handleRestoreRejectedPair = (pairId: string) => {
     const next = removeRejectedCompanyPair(decisions, pairId);
     commitDecisions(next);
-    flashToast('تمت إعادة المقترح إلى قائمة المراجعة.');
+    flashToast('تمت إعادة ربط الزوج للمراجعة أو التوحيد التلقائي.');
+  };
+
+  const handleSaveIdentityNames = () => {
+    if (!activeCompany) return;
+    const next = upsertCompanyProfileOverride(decisions, activeCompany.key, {
+      nameEn: editNameEn,
+      nameAr: editNameAr,
+    });
+    commitDecisions(next);
+    flashToast('تم حفظ هوية الشركة بالعربية والإنجليزية دون تغيير ملفات الأدوية.');
+  };
+
+  const handleAddCustomAlias = () => {
+    if (!activeCompany) return;
+    const trimmed = newAliasInput.trim();
+    if (!trimmed) return;
+    const existing = decisions.profileOverrides[activeCompany.key]?.customAliases || [];
+    const next = upsertCompanyProfileOverride(decisions, activeCompany.key, {
+      customAliases: [...existing, trimmed],
+    });
+    commitDecisions(next);
+    setNewAliasInput('');
+    flashToast(`تمت إضافة الاسم البديل «${trimmed}» إلى هوية الشركة.`);
+  };
+
+  const handleRemoveCustomAlias = (aliasToRemove: string) => {
+    if (!activeCompany) return;
+    const existing = decisions.profileOverrides[activeCompany.key]?.customAliases || [];
+    const next = upsertCompanyProfileOverride(decisions, activeCompany.key, {
+      customAliases: existing.filter((a) => a !== aliasToRemove),
+    });
+    commitDecisions(next);
+    flashToast(`تم حذف الاسم البديل «${aliasToRemove}».`);
+  };
+
+  const handleManualLinkCompany = () => {
+    if (!activeCompany || !linkTargetKey) return;
+    const target = index.companyMap.get(linkTargetKey);
+    if (!target) return;
+    handleAcceptMerge(activeCompany.key, target.key, activeCompany.displayName, target.displayName);
+    setLinkTargetKey('');
   };
 
   const totalPendingDecisions = index.similarPairs.length;
@@ -340,11 +416,12 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
     const companyMergeRules = decisions.merges.filter((m) =>
       activeCompany.userMergedRuleIds.includes(m.id)
     );
-    const countryLabel =
-      activeCompany.countries.length > 0
-        ? activeCompany.countries.join('، ')
-        : 'دولة غير محددة';
-    const roleNamesLabel = activeCompany.roles.map(formatCompanyRoleCountAr).join(' · ');
+    const hasBothScripts =
+      Boolean(activeCompany.nameEn) &&
+      Boolean(activeCompany.nameAr) &&
+      activeCompany.nameEn.toLowerCase() !== activeCompany.nameAr.toLowerCase();
+    const primaryTitle = activeCompany.nameEn || activeCompany.nameAr || activeCompany.displayName;
+    const secondaryTitle = hasBothScripts ? activeCompany.nameAr : '';
 
     return (
       <div className="space-y-5">
@@ -370,30 +447,26 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                   dir="auto"
                   className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words"
                 >
-                  {activeCompany.displayName}
+                  {primaryTitle}
                 </h1>
 
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                {secondaryTitle && (
+                  <p
+                    dir="rtl"
+                    className="text-sm sm:text-base font-semibold text-slate-600 dark:text-slate-300 break-words"
+                  >
+                    {secondaryTitle}
+                  </p>
+                )}
+
+                <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="font-bold text-sky-700 dark:text-sky-400">
                     {formatArabicDrugCount(activeCompany.drugCount)}
-                  </span>
-                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-                  <span>{countryLabel}</span>
-                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-                  <span>{roleNamesLabel}</span>
-                </p>
-
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
-                  {activeCompany.officialName && activeCompany.officialName !== activeCompany.displayName && (
-                    <span>الاسم الرسمي: {activeCompany.officialName}</span>
-                  )}
-                  <span className="font-mono" dir="ltr">
-                    ID: {activeCompany.companyId}
                   </span>
                   {activeCompany.categoryCount > 0 && (
                     <>
                       <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-                      <span className="tabular-nums">
+                      <span>
                         {activeCompany.categoryCount === 1
                           ? 'تصنيف دوائي واحد'
                           : activeCompany.categoryCount === 2
@@ -402,30 +475,232 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                       </span>
                     </>
                   )}
+                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                  <span>شركة مصنّعة</span>
+                </div>
+
+                {/* Country of Origin block (exact stored data, never guessed) */}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-300 pt-0.5">
+                  <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">بلد المنشأ:</span>
+                  {activeCompany.countryCounts.length === 0 ? (
+                    <span className="text-slate-500 dark:text-slate-400">غير محدد في ملفات الأدوية</span>
+                  ) : (
+                    <span className="tabular-nums">
+                      {activeCompany.countryCounts
+                        .map((cc) =>
+                          activeCompany.hasMultipleCountries
+                            ? `${cc.country} (${cc.count})`
+                            : cc.country
+                        )
+                        .join(' · ')}
+                    </span>
+                  )}
                 </div>
 
                 {activeCompany.aliases.length > 0 && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 break-words" dir="auto">
-                    الأسماء البديلة المرتبطة: {activeCompany.aliases.join(' · ')}
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words" dir="auto">
+                    الأسماء المرتبطة: {activeCompany.aliases.join(' · ')}
                   </p>
                 )}
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onSelectCompanyKey(null)}
-              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors shrink-0 whitespace-nowrap"
-            >
-              <ArrowRight className="w-4 h-4 shrink-0" />
-              <span>رجوع للشركات</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIdentityEditorOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/35 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>تعديل الهوية والأسماء</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectCompanyKey(null)}
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap"
+              >
+                <ArrowRight className="w-4 h-4 shrink-0" />
+                <span>رجوع للشركات</span>
+              </button>
+            </div>
           </div>
+
+          {/* Multiple countries verification notice (read-only, never overwrites drug records) */}
+          {activeCompany.hasMultipleCountries && (
+            <div
+              role="note"
+              className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/75 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                <strong>تنبيه للتحقق:</strong> بعض أدوية هذه الشركة مسجلة ببلدان منشأ مختلفة. يعرض التطبيق البلد المسجل داخل كل دواء كما هو دون استبدال أو افتراض.
+              </p>
+            </div>
+          )}
+
+          {/* Interactive Identity & Manual Alias Mapping Panel (isolated per UID, never modifies drugs) */}
+          {identityEditorOpen && (
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                    الاسم الإنجليزي للشركة
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={editNameEn}
+                    onChange={(e) => setEditNameEn(e.target.value)}
+                    placeholder="Boehringer Ingelheim"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                    الاسم العربي للشركة
+                  </label>
+                  <input
+                    type="text"
+                    dir="rtl"
+                    value={editNameAr}
+                    onChange={(e) => setEditNameAr(e.target.value)}
+                    placeholder="بورينجر إنجلهايم"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveIdentityNames}
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold transition-colors"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>حفظ الاسم الموحد</span>
+                </button>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  يُحفظ كإعداد عرض موحّد لحسابك ولا يغيّر النص الأصلي المسجل داخل ملف الدواء.
+                </span>
+              </div>
+
+              {/* Manual custom alias addition */}
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="font-bold text-slate-800 dark:text-slate-100">
+                  ربط الأسماء البديلة يدوياً (عربي أو إنجليزي)
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={newAliasInput}
+                    onChange={(e) => setNewAliasInput(e.target.value)}
+                    placeholder="أضف اسماً بديلاً مثل: بويرنجر أو Boehringer Pharma"
+                    className="flex-1 h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={!newAliasInput.trim()}
+                    onClick={handleAddCustomAlias}
+                    className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-700 disabled:opacity-50 text-white font-bold shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة اسم بديل</span>
+                  </button>
+                </div>
+
+                {activeCompany.customAliases.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeCompany.customAliases.map((alias) => (
+                      <span
+                        key={alias}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+                      >
+                        <span dir="auto">{alias}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomAlias(alias)}
+                          className="text-slate-400 hover:text-rose-600"
+                          aria-label={`حذف ${alias}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Manual link to another existing company */}
+              {otherCompaniesForLinking.length > 0 && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Link2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                    <span>دمج شركة أخرى موجودة تحت هذه الهوية</span>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      value={linkTargetKey}
+                      onChange={(e) => setLinkTargetKey(e.target.value)}
+                      className="flex-1 h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-sky-500"
+                    >
+                      <option value="">اختر شركة لضمها إلى «{activeCompany.displayName}»...</option>
+                      {otherCompaniesForLinking.map((c) => (
+                        <option key={c.key} value={c.key}>
+                          {c.nameEn && c.nameAr && c.nameEn !== c.nameAr
+                            ? `${c.nameEn} — ${c.nameAr} (${c.drugCount})`
+                            : `${c.displayName} (${c.drugCount})`}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!linkTargetKey}
+                      onClick={handleManualLinkCompany}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold shrink-0"
+                    >
+                      <GitMerge className="w-3.5 h-3.5" />
+                      <span>ربط تحت هذه الشركة</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Auto-unified bilingual/spelling pairs (allow pharmacist to unlink anytime) */}
+              {activeCompany.autoUnifiedPairs.length > 0 && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="font-bold text-slate-800 dark:text-slate-100">
+                    التوحيد التلقائي النشط للأسماء المتطابقة
+                  </div>
+                  <div className="divide-y divide-slate-200/70 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/50 dark:bg-slate-950/40 overflow-hidden">
+                    {activeCompany.autoUnifiedPairs.map((pair) => (
+                      <div
+                        key={pair.pairId}
+                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <span className="text-slate-700 dark:text-slate-200" dir="auto">
+                          <strong>{pair.nameA}</strong> ↔ <strong>{pair.nameB}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRejectPair(pair.pairId, pair.nameA, pair.nameB)}
+                          className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400 font-semibold hover:underline shrink-0"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                          <span>فصل كشركتين</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Undo Merge Strip if user previously merged into this company */}
           {companyMergeRules.length > 0 && (
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-500 dark:text-slate-400">عمليات دمج معتمدة:</span>
+              <span className="text-slate-500 dark:text-slate-400">عمليات دمج يدوية معتمدة:</span>
               {companyMergeRules.map((rule) => (
                 <button
                   key={rule.id}
@@ -440,37 +715,6 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
             </div>
           )}
 
-          {/* Role Filter Tabs (only shown when company genuinely has >1 role) */}
-          {activeCompany.roles.length > 1 && (
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setActiveCompanyRoleTab('all')}
-                className={`h-9 px-3.5 rounded-xl text-xs font-semibold tabular-nums transition-colors ${
-                  activeCompanyRoleTab === 'all'
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                الكل ({activeCompany.drugCount})
-              </button>
-              {activeCompany.roles.map((r: CompanyRole) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => setActiveCompanyRoleTab(r)}
-                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold tabular-nums transition-colors ${
-                    activeCompanyRoleTab === r
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  {formatCompanyRoleAr(r)} ({activeCompany.roleCounts[r]})
-                </button>
-              ))}
-            </div>
-          )}
-
           {/* Search & Sort inside Company */}
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row gap-2.5">
             <div className="relative flex-1 min-w-0">
@@ -479,7 +723,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                 type="text"
                 value={drugQuery}
                 onChange={(e) => setDrugQuery(e.target.value)}
-                placeholder="ابحث داخل أدوية هذه الشركة..."
+                placeholder="ابحث داخل أدوية هذه الشركة (الاسم، التركيز، التصنيف، بلد المنشأ)..."
                 className="w-full h-11 pr-10 pl-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none"
               />
               {drugQuery && (
@@ -517,10 +761,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
             </p>
             <button
               type="button"
-              onClick={() => {
-                setDrugQuery('');
-                setActiveCompanyRoleTab('all');
-              }}
+              onClick={() => setDrugQuery('')}
               className="inline-flex items-center h-9 px-4 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40"
             >
               عرض جميع أدوية الشركة
@@ -534,6 +775,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                   key={drug.id}
                   drug={drug}
                   categoryLabel={drug.categoryId ? categoryLabelMap.get(drug.categoryId) || '' : ''}
+                  showCountry={activeCompany.hasMultipleCountries}
                   onOpenDrug={onOpenDrug}
                 />
               ))}
@@ -557,12 +799,8 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
   }
 
   // ---------------------------------------------------------------------------
-  // COMPANIES DIRECTORY — 2-COLUMN LARGE SQUARE TILE GRID ON MOBILE
+  // COMPANIES DIRECTORY — 2-COLUMN LARGE SQUARE TILE GRID (MANUFACTURERS ONLY)
   // ---------------------------------------------------------------------------
-  const hasMarketing = index.totalsByRole.marketing > 0;
-  const hasDistributor = index.totalsByRole.distributor > 0;
-  const showRoleFilters = hasMarketing || hasDistributor;
-
   return (
     <div className="space-y-4 sm:space-y-5">
       {toastMsg && (
@@ -586,13 +824,13 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                 شركات الأدوية
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span>{index.companies.length} شركة</span>
+                <span>{index.companies.length} شركة مصنّعة</span>
                 <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
                 <span>{formatArabicDrugCount(index.totalLinkedDrugs)}</span>
                 {index.unassignedDrugCount > 0 && (
                   <>
                     <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-                    <span>{index.unassignedDrugCount} بدون شركة</span>
+                    <span>{index.unassignedDrugCount} بدون شركة مصنّعة</span>
                   </>
                 )}
               </p>
@@ -613,7 +851,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
               <span className="tabular-nums">
                 {totalPendingDecisions > 0
                   ? `مراجعة المطابقات (${totalPendingDecisions})`
-                  : `سجل الدمج (${totalSavedDecisions})`}
+                  : `سجل التوحيد (${totalSavedDecisions})`}
               </span>
               {reviewOpen ? (
                 <ChevronUp className="w-3.5 h-3.5 shrink-0" />
@@ -632,7 +870,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
               type="text"
               value={companyQuery}
               onChange={(e) => setCompanyQuery(e.target.value)}
-              placeholder="ابحث بالاسم العربي أو الإنجليزي، المختصر، أو الدولة..."
+              placeholder="ابحث بالاسم العربي أو الإنجليزي، الاسم البديل، أو بلد المنشأ..."
               className="w-full h-11 pr-10 pl-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none"
             />
             {companyQuery && (
@@ -655,63 +893,9 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
           >
             <option value="alpha">ترتيب: أبجدياً</option>
             <option value="count_desc">ترتيب: عدد الأدوية</option>
-            <option value="country">ترتيب: الدولة</option>
+            <option value="country">ترتيب: بلد المنشأ</option>
           </select>
         </div>
-
-        {/* Role Filter Tabs (strictly separated: manufacturer / marketing / distributor) */}
-        {showRoleFilters && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <button
-              type="button"
-              onClick={() => setRoleFilter('all')}
-              className={`h-9 px-3 rounded-xl text-xs font-semibold tabular-nums transition-colors ${
-                roleFilter === 'all'
-                  ? 'bg-sky-600 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              الكل ({index.companies.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setRoleFilter('manufacturer')}
-              className={`h-9 px-3 rounded-xl text-xs font-semibold tabular-nums transition-colors ${
-                roleFilter === 'manufacturer'
-                  ? 'bg-sky-600 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              مصنّعة ({index.totalsByRole.manufacturer})
-            </button>
-            {hasMarketing && (
-              <button
-                type="button"
-                onClick={() => setRoleFilter('marketing')}
-                className={`h-9 px-3 rounded-xl text-xs font-semibold tabular-nums transition-colors ${
-                  roleFilter === 'marketing'
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                مسوّقة ({index.totalsByRole.marketing})
-              </button>
-            )}
-            {hasDistributor && (
-              <button
-                type="button"
-                onClick={() => setRoleFilter('distributor')}
-                className={`h-9 px-3 rounded-xl text-xs font-semibold tabular-nums transition-colors ${
-                  roleFilter === 'distributor'
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                موزّعة ({index.totalsByRole.distributor})
-              </button>
-            )}
-          </div>
-        )}
 
         {/* Interactive Similarity Review & Undo Panel (NEVER modifies Drug records) */}
         {reviewOpen && (
@@ -719,7 +903,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
             {index.similarPairs.length > 0 && (
               <div className="space-y-2.5">
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  لم يتم دمج هذه الأسماء تلقائياً حمايةً لدقة بياناتك. عند قبول الدمج، تُجمع تحت بطاقة واحدة مع بقاء الاسم الأصلي داخل كل دواء دون تغيير، ويمكنك التراجع في أي وقت.
+                  لم يتم دمج هذه الأسماء تلقائياً حمايةً لدقة بياناتك. عند قبول التوحيد تُجمع تحت أيقونة واحدة مع بقاء الاسم الأصلي داخل كل دواء دون تغيير، ويمكنك التراجع في أي وقت.
                 </p>
                 <div className="divide-y divide-slate-200/70 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/50 dark:bg-slate-950/40 overflow-hidden">
                   {index.similarPairs.map((pair) => {
@@ -730,10 +914,10 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                     const mergedName = primaryIsA ? pair.nameB : pair.nameA;
                     const countryHint =
                       pair.countryStatus === 'match'
-                        ? 'تطابق الدولة'
+                        ? 'تطابق البلد'
                         : pair.countryStatus === 'conflict'
-                          ? 'تنبيه: اختلاف الدولة'
-                          : 'الدولة غير محددة';
+                          ? 'تنبيه: اختلاف البلد'
+                          : 'البلد غير محدد';
 
                     return (
                       <div key={pair.id} className="p-3 sm:p-3.5 space-y-2.5 text-xs">
@@ -777,7 +961,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                             className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>قبول الدمج تحت «{primaryName}»</span>
+                            <span>توحيد تحت «{primaryName}»</span>
                           </button>
                           <button
                             type="button"
@@ -785,7 +969,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                             className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold transition-colors"
                           >
                             <X className="w-3.5 h-3.5" />
-                            <span>رفض الدمج</span>
+                            <span>إبقاؤهما منفصلتين</span>
                           </button>
                         </div>
                       </div>
@@ -803,9 +987,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>
-                    سجل قراراتك السابقة والتراجع ({totalSavedDecisions})
-                  </span>
+                  <span>سجل قرارات التوحيد والفصل ({totalSavedDecisions})</span>
                   {showDecisionHistory ? (
                     <ChevronUp className="w-3.5 h-3.5" />
                   ) : (
@@ -818,7 +1000,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                     {decisions.merges.map((m) => (
                       <div key={m.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                         <span className="text-slate-700 dark:text-slate-200 min-w-0 truncate" dir="auto">
-                          تم دمج <strong>{m.mergedName}</strong> ← <strong>{m.primaryName}</strong>
+                          تم توحيد <strong>{m.mergedName}</strong> ← <strong>{m.primaryName}</strong>
                         </span>
                         <button
                           type="button"
@@ -833,14 +1015,14 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                     {decisions.rejectedPairIds.map((r) => (
                       <div key={r.pairId} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                         <span className="text-slate-500 dark:text-slate-400 min-w-0 truncate" dir="auto">
-                          مرفوض: {r.nameA} ↔ {r.nameB}
+                          منفصلتان: {r.nameA} ↔ {r.nameB}
                         </span>
                         <button
                           type="button"
                           onClick={() => handleRestoreRejectedPair(r.pairId)}
                           className="text-sky-700 dark:text-sky-400 font-semibold hover:underline shrink-0"
                         >
-                          إعادة للمراجعة
+                          إلغاء الفصل
                         </button>
                       </div>
                     ))}
@@ -852,28 +1034,25 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
         )}
       </section>
 
-      {/* 2-Column Large Equal-Size Square Grid on Mobile (~4 visible per screen) */}
+      {/* 2-Column Large Equal-Size Square Grid on Mobile */}
       {index.companies.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl py-14 px-6 text-center space-y-2">
           <Building2 className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
           <h2 className="text-base font-bold text-slate-800 dark:text-slate-200">
-            لا توجد شركات دوائية مسجّلة حتى الآن
+            لا توجد شركات مصنّعة مسجّلة حتى الآن
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            تظهر مربعات الشركات تلقائياً بمجرد إضافة الشركة المصنّعة أو المسوّقة في ملف أي دواء.
+            تظهر أيقونات الشركات تلقائياً بمجرد تسجيل الشركة المصنّعة داخل ملف أي دواء. الشركات المسوّقة والمغلّفة تظهر داخل ملف الدواء فقط.
           </p>
         </div>
       ) : filteredCompanies.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl py-12 px-6 text-center space-y-2">
           <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
-            لا توجد شركات مطابقة للبحث أو الفلتر المحدد
+            لا توجد شركات مطابقة للبحث المحدد
           </p>
           <button
             type="button"
-            onClick={() => {
-              setCompanyQuery('');
-              setRoleFilter('all');
-            }}
+            onClick={() => setCompanyQuery('')}
             className="inline-flex items-center h-9 px-4 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40"
           >
             إظهار جميع الشركات
@@ -883,47 +1062,59 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
         <div className="space-y-4">
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
             {visibleCompanies.map((company) => {
-              const displayCount =
-                roleFilter === 'all' ? company.drugCount : company.roleCounts[roleFilter];
-              const countryLabel =
-                company.countries.length > 0 ? company.countries[0] : 'دولة غير محددة';
-              const nonPrimaryRole =
-                roleFilter === 'all' && !company.roles.includes('manufacturer')
-                  ? formatCompanyRoleAr(company.roles[0])
-                  : '';
+              const hasBoth =
+                Boolean(company.nameEn) &&
+                Boolean(company.nameAr) &&
+                company.nameEn.toLowerCase() !== company.nameAr.toLowerCase();
+              const primaryLabel = company.nameEn || company.nameAr || company.displayName;
+              const secondaryLabel = hasBoth ? company.nameAr : '';
+              const countryLabel = company.hasMultipleCountries
+                ? `بلدان متعددة (${company.countries.length})`
+                : company.countries[0] || 'بلد غير محدد';
 
               return (
                 <button
                   key={company.companyId}
                   type="button"
                   onClick={() => onSelectCompanyKey(company.key)}
-                  className="w-full min-h-[184px] sm:min-h-[204px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500 dark:hover:border-sky-500 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-sm transition-all flex flex-col items-center justify-between text-center min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 group"
+                  className="w-full min-h-[196px] sm:min-h-[214px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500 dark:hover:border-sky-500 rounded-2xl p-3.5 sm:p-5 shadow-xs hover:shadow-sm transition-all flex flex-col items-center justify-between text-center min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 group"
                 >
                   {/* Professional uniform pharma building icon */}
                   <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200/70 dark:border-sky-800/70 text-sky-700 dark:text-sky-400 flex items-center justify-center shrink-0 group-hover:scale-[1.04] transition-transform">
                     <Building2 className="w-6 h-6 sm:w-7 sm:h-7" />
                   </div>
 
-                  {/* Unified Name + Country (strictly contained inside tile) */}
+                  {/* Bilingual Unified Name + Country of Origin */}
                   <div className="w-full min-w-0 space-y-1 my-2">
                     <h2
                       dir="auto"
                       className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white group-hover:text-sky-700 dark:group-hover:text-sky-400 transition-colors leading-snug line-clamp-2 break-words"
                     >
-                      {company.displayName}
+                      {primaryLabel}
                     </h2>
+                    {secondaryLabel && (
+                      <p
+                        dir="rtl"
+                        className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300 truncate max-w-full"
+                      >
+                        {secondaryLabel}
+                      </p>
+                    )}
                     <p
                       dir="auto"
-                      className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate max-w-full"
+                      className={`text-[11px] truncate max-w-full tabular-nums ${
+                        company.hasMultipleCountries
+                          ? 'font-semibold text-amber-700 dark:text-amber-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
                     >
                       {countryLabel}
-                      {nonPrimaryRole ? ` · ${nonPrimaryRole}` : ''}
                     </p>
                   </div>
 
                   {/* Prominent Drug Count */}
                   <div className="w-full pt-2 border-t border-slate-100 dark:border-slate-800 text-sm sm:text-base font-extrabold tabular-nums text-sky-700 dark:text-sky-400">
-                    {formatArabicDrugCount(displayCount)}
+                    {formatArabicDrugCount(company.drugCount)}
                   </div>
                 </button>
               );

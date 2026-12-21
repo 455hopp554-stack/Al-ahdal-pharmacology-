@@ -171,6 +171,7 @@ service cloud.firestore {
         && isReqStr(data.overdose, 15000)
         && isReqStr(data.monitoringParameters, 10000)
         && isReqStr(data.marketingCompany, 500)
+        && (!('packagingCompany' in data) || isReqStr(data.packagingCompany, 500))
         && isReqStr(data.registrationNumber, 300);
     }
 
@@ -186,7 +187,7 @@ service cloud.firestore {
           'administrationInstructions', 'overdoseManagement', 'pharmacodynamics',
           'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
           'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
-          'overdose', 'monitoringParameters', 'marketingCompany', 'registrationNumber',
+          'overdose', 'monitoringParameters', 'marketingCompany', 'packagingCompany', 'registrationNumber',
           'categoryGroupId',
           'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
         ])
@@ -868,7 +869,7 @@ service cloud.firestore {
               'administrationInstructions', 'overdoseManagement', 'pharmacodynamics',
               'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
               'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
-              'overdose', 'monitoringParameters', 'marketingCompany', 'registrationNumber',
+              'overdose', 'monitoringParameters', 'marketingCompany', 'packagingCompany', 'registrationNumber',
               'categoryGroupId',
               'deleted', 'updatedAt', 'serverUpdatedAt'
             ]) ||

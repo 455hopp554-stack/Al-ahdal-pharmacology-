@@ -184,6 +184,7 @@ export interface PersistedDrugFormDraft {
   interactions: PersistedDraftInteraction[];
   manufacturer: string;
   marketingCompany: string;
+  packagingCompany?: string;
   countryOfOrigin: string;
   registrationNumber: string;
   price: string;
