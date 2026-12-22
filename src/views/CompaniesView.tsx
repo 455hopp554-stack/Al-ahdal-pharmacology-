@@ -53,6 +53,11 @@ interface CompaniesViewProps {
 const COMPANIES_PAGE_STEP = 48;
 const COMPANY_DRUGS_PAGE_STEP = 36;
 
+const ARABIC_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+function getTextDir(text: string): 'rtl' | 'ltr' {
+  return ARABIC_SCRIPT_RE.test(text) ? 'rtl' : 'ltr';
+}
+
 interface CompanyDrugCardProps {
   drug: DrugFull;
   categoryLabel: string;
@@ -436,94 +441,101 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
 
         {/* Company Profile Header */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4">
-          <div className="flex items-start justify-between gap-3 flex-wrap">
-            <div className="flex items-start gap-3.5 min-w-0 flex-1">
-              <div className="w-14 h-14 rounded-2xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/70 text-sky-700 dark:text-sky-400 flex items-center justify-center shrink-0">
-                <Building2 className="w-7 h-7" />
-              </div>
+          {/* Top action bar — separated from the title so buttons never squeeze the company name */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => onSelectCompanyKey(null)}
+              className="inline-flex items-center gap-1.5 h-10 px-3.5 sm:px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowRight className="w-4 h-4 shrink-0" />
+              <span>رجوع للشركات</span>
+            </button>
 
-              <div className="min-w-0 space-y-1.5 flex-1">
-                <h1
-                  dir="auto"
-                  className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words"
+            <button
+              type="button"
+              onClick={() => setIdentityEditorOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/35 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Edit3 className="w-3.5 h-3.5 shrink-0" />
+              <span>تعديل الهوية والأسماء</span>
+            </button>
+          </div>
+
+          {/* Dedicated full-width Company Title Banner */}
+          <div className="w-full min-w-0 rounded-2xl bg-gradient-to-l from-sky-50/80 via-slate-50/70 to-white dark:from-sky-950/35 dark:via-slate-800/45 dark:to-slate-900 border border-sky-200/70 dark:border-sky-800/50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-3.5 sm:gap-4">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-white dark:bg-slate-900 border border-sky-200/80 dark:border-sky-800/70 text-sky-700 dark:text-sky-400 shadow-xs flex items-center justify-center shrink-0">
+              <Building2 className="w-6 h-6 sm:w-7 sm:h-7" />
+            </div>
+
+            <div className="w-full min-w-0 flex-1 space-y-1.5">
+              <h1
+                dir={getTextDir(primaryTitle)}
+                className="w-full max-w-full text-xl sm:text-2xl lg:text-[26px] font-extrabold text-slate-900 dark:text-white leading-snug tracking-normal whitespace-normal break-normal [word-break:normal] [overflow-wrap:break-word] [unicode-bidi:isolate] text-right"
+              >
+                {primaryTitle}
+              </h1>
+
+              {secondaryTitle && (
+                <p
+                  dir={getTextDir(secondaryTitle)}
+                  className="w-full max-w-full text-sm sm:text-base font-semibold text-slate-600 dark:text-slate-300 leading-relaxed whitespace-normal break-normal [word-break:normal] [overflow-wrap:break-word] [unicode-bidi:isolate] text-right"
                 >
-                  {primaryTitle}
-                </h1>
+                  {secondaryTitle}
+                </p>
+              )}
+            </div>
+          </div>
 
-                {secondaryTitle && (
-                  <p
-                    dir="rtl"
-                    className="text-sm sm:text-base font-semibold text-slate-600 dark:text-slate-300 break-words"
-                  >
-                    {secondaryTitle}
-                  </p>
-                )}
-
-                <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="font-bold text-sky-700 dark:text-sky-400">
-                    {formatArabicDrugCount(activeCompany.drugCount)}
-                  </span>
-                  {activeCompany.categoryCount > 0 && (
-                    <>
-                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-                      <span>
-                        {activeCompany.categoryCount === 1
-                          ? 'تصنيف دوائي واحد'
-                          : activeCompany.categoryCount === 2
-                            ? 'تصنيفان دوائيان'
-                            : `${activeCompany.categoryCount} تصنيفات دوائية`}
-                      </span>
-                    </>
-                  )}
+          {/* Company metadata row — full width below the title */}
+          <div className="w-full min-w-0 space-y-2">
+            <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-bold text-sky-700 dark:text-sky-400">
+                {formatArabicDrugCount(activeCompany.drugCount)}
+              </span>
+              {activeCompany.categoryCount > 0 && (
+                <>
                   <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-                  <span>شركة مصنّعة</span>
-                </div>
-
-                {/* Country of Origin block (exact stored data, never guessed) */}
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-300 pt-0.5">
-                  <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">بلد المنشأ:</span>
-                  {activeCompany.countryCounts.length === 0 ? (
-                    <span className="text-slate-500 dark:text-slate-400">غير محدد في ملفات الأدوية</span>
-                  ) : (
-                    <span className="tabular-nums">
-                      {activeCompany.countryCounts
-                        .map((cc) =>
-                          activeCompany.hasMultipleCountries
-                            ? `${cc.country} (${cc.count})`
-                            : cc.country
-                        )
-                        .join(' · ')}
-                    </span>
-                  )}
-                </div>
-
-                {activeCompany.aliases.length > 0 && (
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words" dir="auto">
-                    الأسماء المرتبطة: {activeCompany.aliases.join(' · ')}
-                  </p>
-                )}
-              </div>
+                  <span>
+                    {activeCompany.categoryCount === 1
+                      ? 'تصنيف دوائي واحد'
+                      : activeCompany.categoryCount === 2
+                        ? 'تصنيفان دوائيان'
+                        : `${activeCompany.categoryCount} تصنيفات دوائية`}
+                  </span>
+                </>
+              )}
+              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+              <span>شركة مصنّعة</span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIdentityEditorOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/35 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition-colors whitespace-nowrap"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>تعديل الهوية والأسماء</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectCompanyKey(null)}
-                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap"
-              >
-                <ArrowRight className="w-4 h-4 shrink-0" />
-                <span>رجوع للشركات</span>
-              </button>
+            {/* Country of Origin block (exact stored data, never guessed) */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+              <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span className="font-semibold text-slate-700 dark:text-slate-200">بلد المنشأ:</span>
+              {activeCompany.countryCounts.length === 0 ? (
+                <span className="text-slate-500 dark:text-slate-400">غير محدد في ملفات الأدوية</span>
+              ) : (
+                <span className="tabular-nums whitespace-normal break-normal [word-break:normal] [overflow-wrap:break-word]">
+                  {activeCompany.countryCounts
+                    .map((cc) =>
+                      activeCompany.hasMultipleCountries
+                        ? `${cc.country} (${cc.count})`
+                        : cc.country
+                    )
+                    .join(' · ')}
+                </span>
+              )}
             </div>
+
+            {activeCompany.aliases.length > 0 && (
+              <p
+                className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed whitespace-normal break-normal [word-break:normal] [overflow-wrap:break-word]"
+                dir="auto"
+              >
+                الأسماء المرتبطة: {activeCompany.aliases.join(' · ')}
+              </p>
+            )}
           </div>
 
           {/* Multiple countries verification notice (read-only, never overwrites drug records) */}
@@ -1087,15 +1099,15 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
                   {/* Bilingual Unified Name + Country of Origin */}
                   <div className="w-full min-w-0 space-y-1 my-2">
                     <h2
-                      dir="auto"
-                      className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white group-hover:text-sky-700 dark:group-hover:text-sky-400 transition-colors leading-snug line-clamp-2 break-words"
+                      dir={getTextDir(primaryLabel)}
+                      className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white group-hover:text-sky-700 dark:group-hover:text-sky-400 transition-colors leading-snug line-clamp-2 whitespace-normal break-normal [word-break:normal] [overflow-wrap:break-word] [unicode-bidi:isolate]"
                     >
                       {primaryLabel}
                     </h2>
                     {secondaryLabel && (
                       <p
-                        dir="rtl"
-                        className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300 truncate max-w-full"
+                        dir={getTextDir(secondaryLabel)}
+                        className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300 truncate max-w-full [unicode-bidi:isolate]"
                       >
                         {secondaryLabel}
                       </p>
