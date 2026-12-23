@@ -33,7 +33,7 @@ export const SIDEBAR_GROUPS: SidebarGroupDefinition[] = [
   {
     id: 'scientific',
     label: 'الأدوات العلمية',
-    itemIds: ['interactions', 'antidotes', 'references', 'notes', 'favorites'],
+    itemIds: ['interactions', 'antidotes', 'medical-abbreviations', 'references', 'notes', 'favorites'],
   },
   {
     id: 'sales',

@@ -324,6 +324,7 @@ export type AppView =
   | 'history'
   | 'backup'
   | 'antidotes'
+  | 'medical-abbreviations'
   | 'emergency-pos'
   | 'emergency-sales-log'
   | 'settings';
@@ -895,3 +896,61 @@ export interface AntidoteAiExtractResponse {
   warnings: string[];
   modelUsed: string;
 }
+
+// ---------- Standalone Medical Abbreviations Registry (الاختصارات الطبية) ----------
+
+export type MedicalAbbreviationSourceType =
+  | 'manual'
+  | 'ai_image'
+  | 'ai_pdf'
+  | 'ai_word'
+  | 'ai_txt'
+  | 'ai_text'
+  | 'ai_mixed';
+
+export type MedicalAbbreviationReviewStatus = 'approved' | 'needs_review';
+
+export interface MedicalAbbreviationRecord {
+  id: string;
+  abbrEn: string;
+  abbrAr?: string;
+  meaningEn: string;
+  meaningAr: string;
+  reviewStatus: MedicalAbbreviationReviewStatus;
+  reviewReason?: string;
+  sourceType: MedicalAbbreviationSourceType;
+  sourceFileName?: string;
+  sourceText?: string;
+  sourceImageId?: string;
+  /** Normalized (abbreviation, meaning) key — allows same abbreviation with different meanings. */
+  pairKey: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MedicalAbbreviationSourceImageRecord {
+  id: string;
+  blob: Blob;
+  mimeType: string;
+  fileName: string;
+  createdAt: string;
+}
+
+export interface MedicalAbbreviationAiExtractedItem {
+  abbrEn: string;
+  abbrAr: string;
+  meaningEn: string;
+  meaningAr: string;
+  confidence: 'high' | 'medium' | 'low';
+  needsReview: boolean;
+  reviewReason: string;
+  sourceExcerpt: string;
+}
+
+export interface MedicalAbbreviationAiExtractResponse {
+  items: MedicalAbbreviationAiExtractedItem[];
+  sourceSummaryAr: string;
+  warnings: string[];
+  modelUsed: string;
+}
+

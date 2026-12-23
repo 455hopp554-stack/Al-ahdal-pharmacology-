@@ -22,6 +22,7 @@ import type {
   ImageCategory,
   InteractionRule,
   MarketAvailabilityRecord,
+  MedicalAbbreviationRecord,
   MedicalReference,
   NoteAttachment,
   PharmacistNote,
@@ -58,6 +59,10 @@ import {
   type SupportedRichImageMime,
 } from '../utils/richImageVault';
 import { getActiveStorageScope } from '../utils/storageScope';
+import {
+  exportAllMedicalAbbreviationsForBackup,
+  restoreMedicalAbbreviationsFromBackup,
+} from './medicalAbbreviationsDb';
 
 export interface SerializedDrugImage {
   id: string;
@@ -144,6 +149,7 @@ export interface PharmacologyBackupFile {
     gpSections?: number;
     gpTopics?: number;
     gpAttachments?: number;
+    medicalAbbreviations?: number;
   };
   data: {
     categories: Category[];
@@ -171,6 +177,7 @@ export interface PharmacologyBackupFile {
     gpSections?: GpSection[];
     gpTopics?: GpTopic[];
     gpAttachments?: SerializedGpAttachment[];
+    medicalAbbreviations?: MedicalAbbreviationRecord[];
   };
 }
 
@@ -187,6 +194,8 @@ export interface RestoreDatabaseReport {
   skippedNotes: number;
   restoredOther: number;
   skippedOther: number;
+  restoredAbbreviations?: number;
+  skippedAbbreviations?: number;
   verifiedComplete: boolean;
 }
 
@@ -345,6 +354,10 @@ export async function exportDatabaseBackup(ownerOverride?: {
     }))
   );
 
+  const medicalAbbreviations = await exportAllMedicalAbbreviationsForBackup().catch(
+    (): MedicalAbbreviationRecord[] => []
+  );
+
   return {
     app: 'Pharmacology – Drug Encyclopedia',
     schemaVersion: 4,
@@ -375,6 +388,7 @@ export async function exportDatabaseBackup(ownerOverride?: {
       gpSections: gpSections.length,
       gpTopics: gpTopics.length,
       gpAttachments: gpAttachments.length,
+      medicalAbbreviations: medicalAbbreviations.length,
     },
     data: {
       categories,
@@ -402,6 +416,7 @@ export async function exportDatabaseBackup(ownerOverride?: {
       gpSections,
       gpTopics,
       gpAttachments,
+      medicalAbbreviations,
     },
   };
 }
@@ -1651,6 +1666,19 @@ export async function restoreDatabaseBackup(
     );
   }
 
+  // Restore independent medical abbreviations store safely outside the main IndexedDB transaction.
+  // Only touch it when the backup actually contains the medicalAbbreviations array (backwards-compatible).
+  let restoredAbbreviations = 0;
+  let skippedAbbreviations = 0;
+  if (Array.isArray(backup.data.medicalAbbreviations)) {
+    const abbrReport = await restoreMedicalAbbreviationsFromBackup(
+      backup.data.medicalAbbreviations,
+      mode
+    ).catch(() => ({ restored: 0, skipped: 0 }));
+    restoredAbbreviations = abbrReport.restored;
+    skippedAbbreviations = abbrReport.skipped;
+  }
+
   return {
     mode,
     restoredCategories: catsToPut.length,
@@ -1664,6 +1692,8 @@ export async function restoreDatabaseBackup(
     skippedNotes,
     restoredOther,
     skippedOther,
+    restoredAbbreviations,
+    skippedAbbreviations,
     verifiedComplete,
   };
   });

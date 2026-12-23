@@ -57,6 +57,10 @@ import {
   type AntidoteImageInput,
 } from './antidotesAi.ts';
 import {
+  extractMedicalAbbreviationsFromSource,
+  type MedicalAbbreviationImageInput,
+} from './medicalAbbreviationsAi.ts';
+import {
   getCountryMarketByCode,
   getDefaultPriceSourceForCountry,
   isValidSourceForCountry,
@@ -3908,6 +3912,52 @@ Output ONLY JSON:
 
     try {
       const result = await extractAntidotesFromSource({
+        rawText,
+        images,
+        fileName,
+        enginePreference: parseEnginePreference(body?.enginePreference),
+        preferredModelId: parsePreferredModelId(body?.preferredModelId),
+      });
+      res.json(result);
+    } catch (err) {
+      handleAiError(err, res);
+    }
+  });
+
+  // Extract structured medical abbreviations (EN/AR + meanings) from images, PDF/Word/TXT extracts, or pasted text
+  app.post('/api/ai/extract-medical-abbreviations', async (req: Request, res: Response) => {
+    const body = req.body as {
+      fileName?: string;
+      rawText?: string;
+      images?: Array<{ mimeType?: string; dataBase64?: string; label?: string }>;
+      enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
+    };
+    const rawText = typeof body?.rawText === 'string' ? body.rawText : '';
+    const images: MedicalAbbreviationImageInput[] = Array.isArray(body?.images)
+      ? body.images
+          .filter((im) => im && typeof im.dataBase64 === 'string' && im.dataBase64.length > 20)
+          .slice(0, 6)
+          .map((im, i) => ({
+            mimeType:
+              typeof im.mimeType === 'string' ? im.mimeType : 'image/jpeg',
+            dataBase64: im.dataBase64!,
+            label: typeof im.label === 'string' ? im.label : `abbr-${i + 1}`,
+          }))
+      : [];
+    const fileName =
+      typeof body?.fileName === 'string' ? body.fileName.trim().slice(0, 140) : undefined;
+
+    if (!rawText.trim() && images.length === 0) {
+      res.status(400).json({
+        error: 'يرجى لصق نص أو إرفاق صورة أو ملف (PDF / Word / TXT) لاستخراج الاختصارات الطبية.',
+        code: 'EMPTY_ABBR_SOURCE',
+      });
+      return;
+    }
+
+    try {
+      const result = await extractMedicalAbbreviationsFromSource({
         rawText,
         images,
         fileName,

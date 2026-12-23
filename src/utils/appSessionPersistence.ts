@@ -46,6 +46,7 @@ const VALID_VIEWS = new Set<AppView>([
   'history',
   'backup',
   'antidotes',
+  'medical-abbreviations',
   'settings',
   'emergency-pos',
   'emergency-sales-log',

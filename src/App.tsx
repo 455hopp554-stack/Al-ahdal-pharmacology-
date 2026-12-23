@@ -24,6 +24,7 @@ import {
   HeartHandshake,
   History,
   Home,
+  Languages,
   Library,
   Menu,
   Moon,
@@ -62,6 +63,10 @@ import {
   reconcileAndPersistPendingAntidotes,
   subscribeAntidotesChange,
 } from './db/antidotesDb';
+import {
+  getMedicalAbbreviationsCount,
+  subscribeMedicalAbbreviationsChange,
+} from './db/medicalAbbreviationsDb';
 import {
   formatLocalDeviceTimestamps,
   generateId,
@@ -296,6 +301,11 @@ const TherapeuticEncyclopediaView = lazyWithRetry(() =>
 const AntidotesView = lazyWithRetry(() =>
   import('./views/AntidotesView').then((m) => ({
     default: m.AntidotesView,
+  }))
+);
+const MedicalAbbreviationsView = lazyWithRetry(() =>
+  import('./views/MedicalAbbreviationsView').then((m) => ({
+    default: m.MedicalAbbreviationsView,
   }))
 );
 const EmergencyPosView = lazyWithRetry(() =>
@@ -1931,6 +1941,25 @@ export default function App() {
     };
   }, []);
 
+  // Independent Medical Abbreviations count badge
+  const [medicalAbbreviationsCount, setMedicalAbbreviationsCount] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const loadCount = () => {
+      void getMedicalAbbreviationsCount()
+        .then((count) => {
+          if (active) setMedicalAbbreviationsCount(count);
+        })
+        .catch(() => {});
+    };
+    loadCount();
+    const unsub = subscribeMedicalAbbreviationsChange(loadCount);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
   const drugsIdentitySig = useMemo(() => {
     if (snapshot.drugs.length === 0) return '';
     return `${snapshot.drugs.length}:${snapshot.drugs.map((d) => d.id).join(',')}`;
@@ -2022,6 +2051,12 @@ export default function App() {
         badge: antidotesCount || undefined,
       },
       {
+        id: 'medical-abbreviations',
+        label: 'الاختصارات الطبية',
+        icon: <Languages className="w-4 h-4" />,
+        badge: medicalAbbreviationsCount || undefined,
+      },
+      {
         id: 'alternatives',
         label: 'البدائل',
         icon: <Repeat className="w-4 h-4" />,
@@ -2094,6 +2129,7 @@ export default function App() {
       pregnancyEligibleCount,
       pediatricEligibleCount,
       antidotesCount,
+      medicalAbbreviationsCount,
       snapshot.interactionRules.length,
       snapshot.alternatives.length,
       compareIds.length,
@@ -3010,6 +3046,8 @@ export default function App() {
                   onOpenDrug={handleOpenDrugFromAntidotes}
                 />
               )}
+
+              {view === 'medical-abbreviations' && <MedicalAbbreviationsView />}
 
               {view === 'alternatives' && (
                 <AlternativesView

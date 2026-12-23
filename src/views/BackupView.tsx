@@ -440,13 +440,19 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 {pendingBackup.counts.drugImages} صورة ·{' '}
                 {pendingBackup.counts.richImages || 0} صورة أصلية ·{' '}
                 {pendingBackup.counts.notes} ملاحظة
-                {(pendingBackup.counts.drugBatches || pendingBackup.counts.medicalReferences || pendingBackup.counts.interactionRules || pendingBackup.counts.gpTopics) ? (
+                {(pendingBackup.counts.drugBatches || pendingBackup.counts.medicalReferences || pendingBackup.counts.interactionRules || pendingBackup.counts.gpTopics || pendingBackup.counts.medicalAbbreviations) ? (
                   <>
                     {' · '}
                     {pendingBackup.counts.drugBatches || 0} تشغيلة ·{' '}
                     {pendingBackup.counts.medicalReferences || 0} مرجع ·{' '}
                     {pendingBackup.counts.interactionRules || 0} تداخل ·{' '}
                     {pendingBackup.counts.gpTopics || 0} موضوع مقدمة
+                    {pendingBackup.counts.medicalAbbreviations ? (
+                      <>
+                        {' · '}
+                        {pendingBackup.counts.medicalAbbreviations} اختصار طبي
+                      </>
+                    ) : null}
                   </>
                 ) : null}
               </div>
