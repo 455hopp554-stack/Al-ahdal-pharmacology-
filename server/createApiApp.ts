@@ -53,6 +53,10 @@ import {
   type GpExistingTopicRef,
 } from './generalPharmacologyAi.ts';
 import {
+  extractAntidotesFromSource,
+  type AntidoteImageInput,
+} from './antidotesAi.ts';
+import {
   getCountryMarketByCode,
   getDefaultPriceSourceForCountry,
   isValidSourceForCountry,
@@ -3843,6 +3847,54 @@ Output ONLY JSON:
         targetTopicId: typeof body?.targetTopicId === 'string' ? body.targetTopicId : null,
         enginePreference,
         preferredModelId,
+      });
+      res.json(result);
+    } catch (err) {
+      handleAiError(err, res);
+    }
+  });
+
+  // Extract structured (drug -> specific antidote) pairs from pasted text or image(s)
+  app.post('/api/ai/extract-antidotes', async (req: Request, res: Response) => {
+    const body = req.body as {
+      fileName?: string;
+      rawText?: string;
+      images?: Array<{ mimeType?: string; dataBase64?: string; label?: string }>;
+      enginePreference?: AiEnginePreference;
+      preferredModelId?: string | 'auto';
+    };
+    const rawText = typeof body?.rawText === 'string' ? body.rawText : '';
+    const images: AntidoteImageInput[] = Array.isArray(body?.images)
+      ? body.images
+          .filter((im) => im && typeof im.dataBase64 === 'string' && im.dataBase64.length > 20)
+          .slice(0, 4)
+          .map((im, i) => ({
+            mimeType:
+              typeof im.mimeType === 'string' && im.mimeType.startsWith('image/')
+                ? im.mimeType
+                : 'image/jpeg',
+            dataBase64: im.dataBase64!,
+            label: typeof im.label === 'string' ? im.label : `antidote-${i + 1}`,
+          }))
+      : [];
+    const fileName =
+      typeof body?.fileName === 'string' ? body.fileName.trim().slice(0, 120) : undefined;
+
+    if (!rawText.trim() && images.length === 0) {
+      res.status(400).json({
+        error: 'يرجى لصق نص أو إرفاق صورة لاستخراج الترياقات.',
+        code: 'EMPTY_ANTIDOTE_SOURCE',
+      });
+      return;
+    }
+
+    try {
+      const result = await extractAntidotesFromSource({
+        rawText,
+        images,
+        fileName,
+        enginePreference: parseEnginePreference(body?.enginePreference),
+        preferredModelId: parsePreferredModelId(body?.preferredModelId),
       });
       res.json(result);
     } catch (err) {

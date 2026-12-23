@@ -36,6 +36,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  ShieldPlus,
   ShoppingCart,
   SlidersHorizontal,
   Sparkles,
@@ -56,6 +57,11 @@ import type {
   SmartCapturedImage,
   SmartDrugDraft,
 } from './types/smartEntry';
+import {
+  getAntidotesCount,
+  reconcileAndPersistPendingAntidotes,
+  subscribeAntidotesChange,
+} from './db/antidotesDb';
 import {
   formatLocalDeviceTimestamps,
   generateId,
@@ -285,6 +291,11 @@ const CompaniesView = lazyWithRetry(() =>
 const TherapeuticEncyclopediaView = lazyWithRetry(() =>
   import('./views/TherapeuticEncyclopediaView').then((m) => ({
     default: m.TherapeuticEncyclopediaView,
+  }))
+);
+const AntidotesView = lazyWithRetry(() =>
+  import('./views/AntidotesView').then((m) => ({
+    default: m.AntidotesView,
   }))
 );
 const EmergencyPosView = lazyWithRetry(() =>
@@ -593,7 +604,7 @@ export default function App() {
   );
   const [selectedCompanyKey, setSelectedCompanyKey] = useState<string | null>(null);
   const [drugDetailReturnView, setDrugDetailReturnView] = useState<
-    'drugs' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs'
+    'drugs' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs' | 'antidotes'
   >('drugs');
 
   const [filters, setFilters] = useState<DrugSearchFilters>(() => {
@@ -1318,7 +1329,7 @@ export default function App() {
   const openDrugDetail = useCallback(
     (
       drugId: string,
-      returnView: 'drugs' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs' = 'drugs'
+      returnView: 'drugs' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs' | 'antidotes' = 'drugs'
     ) => {
       setSheetDrugId(null);
       setSearchFocused(false);
@@ -1900,6 +1911,37 @@ export default function App() {
       window.removeEventListener(COMPANY_DECISIONS_CHANGED_EVENT, onDecisionsChanged);
   }, []);
 
+  // Independent Antidotes count badge + automatic reconciliation for pending links ONLY when drugs list changes
+  const [antidotesCount, setAntidotesCount] = useState(0);
+  const lastReconciledDrugsSigRef = useRef<string>('');
+  useEffect(() => {
+    let active = true;
+    const loadCount = () => {
+      void getAntidotesCount()
+        .then((count) => {
+          if (active) setAntidotesCount(count);
+        })
+        .catch(() => {});
+    };
+    loadCount();
+    const unsub = subscribeAntidotesChange(loadCount);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const drugsIdentitySig = useMemo(() => {
+    if (snapshot.drugs.length === 0) return '';
+    return `${snapshot.drugs.length}:${snapshot.drugs.map((d) => d.id).join(',')}`;
+  }, [snapshot.drugs]);
+
+  useEffect(() => {
+    if (!drugsIdentitySig || drugsIdentitySig === lastReconciledDrugsSigRef.current) return;
+    lastReconciledDrugsSigRef.current = drugsIdentitySig;
+    void reconcileAndPersistPendingAntidotes(snapshot.drugs).catch(() => {});
+  }, [drugsIdentitySig, snapshot.drugs]);
+
   const uniqueCompaniesCount = useMemo(() => {
     const decisions = loadCompanyDecisions(syncStats.userUid);
     return countUniqueManufacturerCompanies(snapshot.drugs, decisions);
@@ -1974,6 +2016,12 @@ export default function App() {
         badge: snapshot.interactionRules.length || undefined,
       },
       {
+        id: 'antidotes',
+        label: 'الترياقات',
+        icon: <ShieldPlus className="w-4 h-4" />,
+        badge: antidotesCount || undefined,
+      },
+      {
         id: 'alternatives',
         label: 'البدائل',
         icon: <Repeat className="w-4 h-4" />,
@@ -2045,6 +2093,7 @@ export default function App() {
       uniqueCompaniesCount,
       pregnancyEligibleCount,
       pediatricEligibleCount,
+      antidotesCount,
       snapshot.interactionRules.length,
       snapshot.alternatives.length,
       compareIds.length,
@@ -2106,6 +2155,10 @@ export default function App() {
   );
   const handleOpenDrugFromPediatric = useCallback(
     (drugId: string) => openDrugDetail(drugId, 'pediatric-drugs'),
+    [openDrugDetail]
+  );
+  const handleOpenDrugFromAntidotes = useCallback(
+    (drugId: string) => openDrugDetail(drugId, 'antidotes'),
     [openDrugDetail]
   );
   const handleOpenAlternativesView = useCallback(() => navigateToView('alternatives'), [navigateToView]);
@@ -2947,6 +3000,14 @@ export default function App() {
                   drugs={snapshot.drugs}
                   categories={snapshot.categories}
                   onOpenDrug={handleOpenDrugFromPediatric}
+                />
+              )}
+
+              {view === 'antidotes' && (
+                <AntidotesView
+                  drugs={snapshot.drugs}
+                  categories={snapshot.categories}
+                  onOpenDrug={handleOpenDrugFromAntidotes}
                 />
               )}
 

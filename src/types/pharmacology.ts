@@ -323,6 +323,7 @@ export type AppView =
   | 'favorites'
   | 'history'
   | 'backup'
+  | 'antidotes'
   | 'emergency-pos'
   | 'emergency-sales-log'
   | 'settings';
@@ -835,7 +836,62 @@ export interface DrugIntakeConflictRecord {
   createdAt: string;
   updatedAt: string;
 }
+// ---------- Standalone Antidotes Registry (الترياقات) ----------
 
+export type AntidoteLinkStatus = 'linked' | 'pending' | 'ambiguous';
+export type AntidoteReviewStatus = 'approved' | 'needs_review';
+export type AntidoteSourceType = 'manual' | 'ai_image' | 'ai_text' | 'ai_mixed';
 
+export interface AntidoteRecord {
+  id: string;
+  /** References the original Drug.id strictly — never duplicates or copies drug files. */
+  drugId: string | null;
+  /** Displayed drug name (original or manually entered when drug is not yet in DB). */
+  drugName: string;
+  /** Optional cached generic name for offline display/search. */
+  drugGenericName?: string;
+  /** Specific antidote name. */
+  antidoteName: string;
+  linkStatus: AntidoteLinkStatus;
+  /** Candidate drug IDs when multiple matches exist for a pending record. */
+  candidateDrugIds?: string[];
+  reviewStatus: AntidoteReviewStatus;
+  reviewReason?: string;
+  isSupportiveOnly?: boolean;
+  sourceType: AntidoteSourceType;
+  /** Retained original text snippet / full pasted text. */
+  sourceText?: string;
+  /** Reference to a Blob stored in antidotesDb.sourceImages (shared across pairs from one photo). */
+  sourceImageId?: string;
+  sourceImageName?: string;
+  notes?: string;
+  /** Normalized deduplication key preventing identical (drug, antidote) relations. */
+  pairKey: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
+export interface AntidoteSourceImageRecord {
+  id: string;
+  blob: Blob;
+  mimeType: string;
+  fileName: string;
+  createdAt: string;
+}
 
+export interface AntidoteAiExtractedItem {
+  drugName: string;
+  antidoteName: string;
+  confidence: 'high' | 'medium' | 'low';
+  isSupportiveOnly: boolean;
+  needsReview: boolean;
+  reviewReason: string;
+  sourceExcerpt: string;
+}
+
+export interface AntidoteAiExtractResponse {
+  items: AntidoteAiExtractedItem[];
+  sourceSummaryAr: string;
+  warnings: string[];
+  modelUsed: string;
+}
