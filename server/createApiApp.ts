@@ -1887,7 +1887,11 @@ function handleAiError(err: unknown, res: Response) {
     });
     return;
   }
+  const errCode =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
   if (
+    errCode === 'AI_NOT_CONFIGURED' ||
+    sanitizedReason.includes('GEMINI_API_KEY') ||
     sanitizedReason.includes('API key') ||
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
@@ -1898,8 +1902,8 @@ function handleAiError(err: unknown, res: Response) {
     console.warn('[Pharmacology AI Auth]:', sanitizedReason);
     res.status(503).json({
       error: 'مفتاح GEMINI_API_KEY غير مفعّل أو غير صالح في إعدادات الخادم (Environment Variables). يمكنك التحقق من حالة Google Gemini أو المتابعة بالإدخال اليدوي.',
-      httpStatus: details.httpCode || 403,
-      code: 'API_KEY_INVALID',
+      httpStatus: details.httpCode || 503,
+      code: errCode === 'AI_NOT_CONFIGURED' ? 'AI_NOT_CONFIGURED' : 'API_KEY_INVALID',
       reason: sanitizedReason,
     });
     return;
@@ -2195,6 +2199,20 @@ export function createApiApp(options: { enableCompression?: boolean } = {}): Exp
     app.use(gzipMiddleware);
   }
   app.use(express.json({ limit: '25mb' }));
+  app.use((err: unknown, _req: Request, res: Response, next: express.NextFunction) => {
+    const type =
+      err && typeof err === 'object' && 'type' in err ? String((err as { type?: unknown }).type || '') : '';
+    const status =
+      err && typeof err === 'object' && 'status' in err ? Number((err as { status?: unknown }).status) : 0;
+    if (type === 'entity.too.large' || status === 413) {
+      res.status(413).json({
+        error: 'حجم الصور المرفوعة أكبر من الحد المسموح به للخادم. جرّب رفع صور أقل أو بدقة أقل.',
+        code: 'PAYLOAD_TOO_LARGE',
+      });
+      return;
+    }
+    next(err);
+  });
   app.use('/api', (_req: Request, res: Response, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     next();

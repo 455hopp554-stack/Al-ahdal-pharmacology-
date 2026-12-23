@@ -7,6 +7,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
   Upload,
@@ -75,6 +76,7 @@ export const AntidoteSmartEntryModal: React.FC<AntidoteSmartEntryModalProps> = (
 
   const uploadRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
+  const analyzingRef = useRef(false);
 
   const drugById = useMemo(() => new Map(drugs.map((d) => [d.id, d])), [drugs]);
 
@@ -143,12 +145,15 @@ export const AntidoteSmartEntryModal: React.FC<AntidoteSmartEntryModalProps> = (
   };
 
   const handleAnalyze = async () => {
+    // Synchronous mutex prevents duplicate requests from rapid double-clicks
+    if (analyzingRef.current || analyzing) return;
     setErrorMsg(null);
     if (!rawText.trim() && images.length === 0) {
       setErrorMsg('أدخل نصاً أو أرفق/صوّر صورة تحتوي على الأدوية والترياقات.');
       return;
     }
 
+    analyzingRef.current = true;
     setAnalyzing(true);
     try {
       const response = await requestAntidoteAiExtraction({
@@ -164,6 +169,7 @@ export const AntidoteSmartEntryModal: React.FC<AntidoteSmartEntryModalProps> = (
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'فشل التحليل الذكي.');
     } finally {
+      analyzingRef.current = false;
       setAnalyzing(false);
     }
   };
@@ -301,10 +307,35 @@ export const AntidoteSmartEntryModal: React.FC<AntidoteSmartEntryModalProps> = (
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+          {analyzing && (
+            <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/35 px-4 py-3 text-sm text-sky-900 dark:text-sky-200 flex items-center gap-3">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-sky-600 dark:text-sky-400" />
+              <div>
+                <div className="font-semibold">جارٍ التحليل واستخراج أزواج الأدوية والترياقات للمعاينة...</div>
+                <div className="text-xs text-sky-700/80 dark:text-sky-300/80 mt-0.5">
+                  لا تُغلق النافذة — لن يُحفظ أي سجل قبل مراجعتك اليدوية.
+                </div>
+              </div>
+            </div>
+          )}
+
           {errorMsg && (
-            <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-800 dark:text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{errorMsg}</span>
+              </div>
+              {step === 'input' && (rawText.trim() || images.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => void handleAnalyze()}
+                  disabled={analyzing}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0 transition disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  إعادة المحاولة
+                </button>
+              )}
             </div>
           )}
 

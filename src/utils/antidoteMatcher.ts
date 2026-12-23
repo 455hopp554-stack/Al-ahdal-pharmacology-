@@ -228,7 +228,19 @@ export function findMatchingDrugsByName(drugs: DrugFull[], rawDrugName: string):
   if (exactHits.length > 0) return exactHits;
 
   // Phase 2: dosage-stripped core name match (e.g. "Haloperidol 5 mg" -> "haloperidol")
-  if (!coreNorm || coreNorm.length < 3) return [];
+  const candidateNorms = new Set<string>();
+  if (coreNorm && coreNorm.length >= 3) candidateNorms.add(coreNorm);
+
+  // Phase 2b: parenthetical or slash aliases (e.g. "Paracetamol (Acetaminophen)" -> ["paracetamol", "acetaminophen"])
+  if (/[()/]/.test(rawDrugName)) {
+    const pieces = rawDrugName
+      .split(/[()/]+/)
+      .map((p) => normalizeDrugNameForMatching(p))
+      .filter((p) => p.length >= 3);
+    for (const p of pieces) candidateNorms.add(p);
+  }
+
+  if (candidateNorms.size === 0) return [];
   const coreHits: DrugFull[] = [];
   const coreSeen = new Set<string>();
   for (const drug of drugs) {
@@ -239,9 +251,9 @@ export function findMatchingDrugsByName(drugs: DrugFull[], rawDrugName: string):
         ? normalizeDrugNameForMatching(drug.ingredients[0].name || '')
         : '';
     if (
-      (b && b === coreNorm) ||
-      (g && g === coreNorm) ||
-      (singleIng && singleIng === coreNorm)
+      (b && candidateNorms.has(b)) ||
+      (g && candidateNorms.has(g)) ||
+      (singleIng && candidateNorms.has(singleIng))
     ) {
       if (!coreSeen.has(drug.id)) {
         coreSeen.add(drug.id);
