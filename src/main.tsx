@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { DoubleConfirmDeleteProvider } from './components/DoubleConfirmDeleteProvider.tsx';
 import { createPwaUpdaterController } from './utils/pwaUpdater';
 import { installGlobalEnglishAutoCapListeners } from './utils/englishAutoCapDom';
 
@@ -11,7 +12,9 @@ if (typeof document !== 'undefined') {
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
-    <App />
+    <DoubleConfirmDeleteProvider>
+      <App />
+    </DoubleConfirmDeleteProvider>
   </ErrorBoundary>
 );
 

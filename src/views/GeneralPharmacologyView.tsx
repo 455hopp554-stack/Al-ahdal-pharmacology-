@@ -44,6 +44,7 @@ import {
   reorderGpSection,
   reorderGpTopic,
 } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { FormattedText } from '../components/FormattedText';
 import { GpTableRenderer } from '../components/GpTableBuilder';
 import { GpMindMapViewer } from '../components/GpMindMapViewer';
@@ -149,7 +150,7 @@ export const GeneralPharmacologyView: React.FC<GeneralPharmacologyViewProps> = (
   );
   const [deleteTargetSectionId, setDeleteTargetSectionId] = useState('');
 
-  const [deleteTopicTarget, setDeleteTopicTarget] = useState<GpTopic | null>(null);
+  const { requestDelete } = useConfirmDelete();
   const [moveTopicTarget, setMoveTopicTarget] = useState<GpTopic | null>(null);
   const [moveDestinationSectionId, setMoveDestinationSectionId] = useState('');
 
@@ -327,27 +328,52 @@ export const GeneralPharmacologyView: React.FC<GeneralPharmacologyViewProps> = (
 
   const handleConfirmDeleteSection = async () => {
     if (!deleteSectionTarget) return;
-    if (deleteSectionMode === 'move-topics' && deleteTargetSectionId) {
-      await deleteGpSectionSafely({
-        sectionId: deleteSectionTarget.id,
-        mode: 'move-topics',
-        targetSectionId: deleteTargetSectionId,
-      });
-    } else {
-      await deleteGpSectionSafely({
-        sectionId: deleteSectionTarget.id,
-        mode: 'delete-topics',
-      });
-    }
-    setDeleteSectionTarget(null);
-    await onDataChanged();
+    const sec = deleteSectionTarget;
+    const mode = deleteSectionMode;
+    const targetSecId = deleteTargetSectionId;
+    const count = (topicsBySection.get(sec.id) || []).length;
+    const targetSecName = sortedSections.find((s) => s.id === targetSecId)?.titleAr || 'قسم آخر';
+
+    await requestDelete({
+      itemName: sec.titleAr,
+      itemType: 'قسم في المقدمة الدوائية',
+      impactNote:
+        mode === 'move-topics'
+          ? `سيتم نقل ${count} موضوع بأمان إلى «${targetSecName}» قبل حذف القسم.`
+          : `سيُحذف القسم مع ${count} موضوع وجميع مرفقاتها نهائياً.`,
+      bulkSummary: mode === 'delete-topics' && count > 0 ? { count: count + 1 } : undefined,
+      recoverable: false,
+      onConfirm: async () => {
+        if (mode === 'move-topics' && targetSecId) {
+          await deleteGpSectionSafely({
+            sectionId: sec.id,
+            mode: 'move-topics',
+            targetSectionId: targetSecId,
+          });
+        } else {
+          await deleteGpSectionSafely({
+            sectionId: sec.id,
+            mode: 'delete-topics',
+          });
+        }
+        setDeleteSectionTarget(null);
+        await onDataChanged();
+      },
+    });
   };
 
-  const handleConfirmDeleteTopic = async () => {
-    if (!deleteTopicTarget) return;
-    await deleteGpTopic(deleteTopicTarget.id);
-    setDeleteTopicTarget(null);
-    await onDataChanged();
+  const setDeleteTopicTarget = (topic: GpTopic | null) => {
+    if (!topic) return;
+    void requestDelete({
+      itemName: topic.titleAr,
+      itemType: 'موضوع في المقدمة الدوائية',
+      impactNote: 'سيُحذف الموضوع مع جميع مرفقاته ومحتواه.',
+      recoverable: false,
+      onConfirm: async () => {
+        await deleteGpTopic(topic.id);
+        await onDataChanged();
+      },
+    });
   };
 
   const handleConfirmMoveTopic = async () => {
@@ -1356,36 +1382,7 @@ export const GeneralPharmacologyView: React.FC<GeneralPharmacologyViewProps> = (
         </div>
       )}
 
-      {/* Delete Topic Confirm Modal */}
-      {deleteTopicTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              تأكيد حذف الموضوع
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              هل أنت متأكد من حذف الموضوع <strong>"{deleteTopicTarget.titleAr}"</strong> وجميع
-              مرفقاته؟
-            </p>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeleteTopicTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteTopic}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
-              >
-                حذف الموضوع
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Topic delete handled by unified DoubleConfirmDeleteProvider */}
 
       {/* Move Topic Modal */}
       {moveTopicTarget && (

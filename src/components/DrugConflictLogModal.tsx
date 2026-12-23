@@ -15,6 +15,7 @@ import {
   getDrugIntakeConflicts,
   updateDrugIntakeConflictStatus,
 } from '../db/database';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 
 interface DrugConflictLogModalProps {
   isOpen: boolean;
@@ -49,6 +50,7 @@ export const DrugConflictLogModal: React.FC<DrugConflictLogModalProps> = ({
   onClose,
   onOpenExistingDrug,
 }) => {
+  const { requestDelete } = useConfirmDelete();
   const [items, setItems] = useState<DrugIntakeConflictRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<'all' | 'blocked' | 'needs_review' | 'resolved'>('all');
@@ -104,8 +106,23 @@ export const DrugConflictLogModal: React.FC<DrugConflictLogModalProps> = ({
   };
 
   const handleClearResolved = async () => {
-    await clearResolvedDrugIntakeConflicts();
-    await loadItems();
+    const resolvedCount = items.filter(
+      (i) =>
+        i.auditStatus === 'resolved' ||
+        i.auditStatus === 'confirmed_distinct' ||
+        i.auditStatus === 'opened_existing' ||
+        i.auditStatus === 'cancelled'
+    ).length;
+    await requestDelete({
+      itemName: `سجلات التعارض المحلولة (${resolvedCount})`,
+      itemType: 'سجل تعارضات جماعي',
+      bulkSummary: resolvedCount > 0 ? { count: resolvedCount } : undefined,
+      recoverable: false,
+      onConfirm: async () => {
+        await clearResolvedDrugIntakeConflicts();
+        await loadItems();
+      },
+    });
   };
 
   return (

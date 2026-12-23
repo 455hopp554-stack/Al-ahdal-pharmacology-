@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { DrugFull, NoteAttachment, PharmacistNote } from '../types/pharmacology';
 import { deleteNote, saveNote, togglePinNote } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { BlobImage } from '../components/BlobImage';
 import { RichTextEditor } from '../components/RichTextEditor';
 import { FormattedText } from '../components/FormattedText';
@@ -64,6 +65,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [removeAttachmentIds, setRemoveAttachmentIds] = useState<string[]>([]);
 
+  const { requestDelete } = useConfirmDelete();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [saving, setSaving] = useState(false);
@@ -437,9 +439,20 @@ export const NotesView: React.FC<NotesViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            await deleteNote(note.id);
-                            await onDataChanged();
+                          onClick={() => {
+                            void requestDelete({
+                              itemName: note.title || 'ملاحظة بدون عنوان',
+                              itemType: 'ملاحظة صيدلانية',
+                              impactNote:
+                                noteAtts.length > 0
+                                  ? `تحتوي على ${noteAtts.length} مرفق سيتم حذفها مع الملاحظة.`
+                                  : undefined,
+                              recoverable: true,
+                              onConfirm: async () => {
+                                await deleteNote(note.id);
+                                await onDataChanged();
+                              },
+                            });
                           }}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                           title="حذف"

@@ -10,6 +10,7 @@ import {
   saveCategory,
   type DeleteCategoryStrategy,
 } from '../db/database';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 import {
   buildCategoryTree,
   flattenCategoryTree,
@@ -67,6 +68,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
   const [moveTargetId, setMoveTargetId] = useState<string | null>(null);
   const [deleteMode, setDeleteMode] = useState<'move-to-parent' | 'move-to-category' | 'delete-all'>('move-to-parent');
   const [deleteTargetCatId, setDeleteTargetCatId] = useState<string | null>(null);
+  const { requestDelete } = useConfirmDelete();
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -335,24 +337,43 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
       return;
     }
 
-    setSaving(true);
-    try {
-      let strategy: DeleteCategoryStrategy;
-      if (deleteMode === 'move-to-parent') {
-        strategy = { mode: 'move-to-parent' };
-      } else if (deleteMode === 'move-to-category') {
-        strategy = { mode: 'move-to-category', targetCategoryId: deleteTargetCatId };
-      } else {
-        strategy = { mode: 'delete-all' };
-      }
-      await deleteCategorySafely(state.category.id, strategy);
-      await onSuccess();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر حذف التصنيف');
-    } finally {
-      setSaving(false);
-    }
+    const catLabel = state.category.nameAr || state.category.nameEn || 'التصنيف';
+    const strategy: DeleteCategoryStrategy =
+      deleteMode === 'move-to-parent'
+        ? { mode: 'move-to-parent' }
+        : deleteMode === 'move-to-category'
+          ? { mode: 'move-to-category', targetCategoryId: deleteTargetCatId }
+          : { mode: 'delete-all' };
+
+    const impactNote =
+      deleteMode === 'delete-all'
+        ? `سيُحذف ${affectedCounts.subCategories} تصنيف فرعي و${affectedCounts.totalDrugs} دواء مرتبط نهائياً.`
+        : `سيتم الحفاظ على ${affectedCounts.subCategories} تصنيف فرعي و${affectedCounts.totalDrugs} دواء ونقلها بأمان قبل حذف التصنيف.`;
+
+    await requestDelete({
+      itemName: catLabel,
+      itemType: state.category.parentId ? 'تصنيف فرعي' : 'تصنيف رئيسي',
+      impactNote,
+      bulkSummary:
+        deleteMode === 'delete-all' && affectedCounts.totalDrugs > 0
+          ? { count: affectedCounts.totalDrugs + affectedCounts.subCategories + 1 }
+          : undefined,
+      recoverable: deleteMode !== 'delete-all',
+      onConfirm: async () => {
+        setSaving(true);
+        try {
+          await deleteCategorySafely(state.category.id, strategy);
+          await onSuccess();
+          onClose();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'تعذر حذف التصنيف';
+          setError(msg);
+          throw new Error(msg);
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
   };
 
   const parentCat =

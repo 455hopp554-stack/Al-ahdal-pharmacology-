@@ -3,6 +3,7 @@ import { History, Search, Trash2 } from 'lucide-react';
 import type { ChangeHistoryEntry } from '../types/pharmacology';
 import { clearChangeHistory } from '../db/database';
 import { stripRichTextFormatting } from '../utils/richText';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 
 interface HistoryViewProps {
   history: ChangeHistoryEntry[];
@@ -37,8 +38,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onOpenDrug,
   onDataChanged,
 }) => {
+  const { requestDelete } = useConfirmDelete();
   const [search, setSearch] = useState('');
-  const [confirmClear, setConfirmClear] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -64,37 +65,26 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
         {history.length > 0 && (
           <div className="flex items-center gap-2">
-            {confirmClear ? (
-              <>
-                <button
-                  type="button"
-                  onClick={async () => {
+            <button
+              type="button"
+              onClick={() => {
+                void requestDelete({
+                  itemName: `سجل التعديلات (${history.length} سجل)`,
+                  itemType: 'سجل جماعي',
+                  bulkSummary: { count: history.length },
+                  outcomeNote: 'سيتم مسح جميع إدخالات سجل التعديلات نهائياً دون التأثير على الأدوية أو الفواتير.',
+                  recoverable: false,
+                  onConfirm: async () => {
                     await clearChangeHistory();
-                    setConfirmClear(false);
                     await onDataChanged();
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                >
-                  تأكيد مسح السجل
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs"
-                >
-                  إلغاء
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-medium"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>مسح السجل</span>
-              </button>
-            )}
+                  },
+                });
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-medium"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>مسح السجل</span>
+            </button>
           </div>
         )}
       </div>

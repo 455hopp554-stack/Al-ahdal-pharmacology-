@@ -17,6 +17,7 @@ import {
   saveMedicalReference,
   toggleReferenceVerified,
 } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { fetchOpenFdaLabels, type OpenFdaLabelSnippet } from '../utils/openFdaLookup';
 import { RichTextEditor } from '../components/RichTextEditor';
 import { FormattedText } from '../components/FormattedText';
@@ -86,6 +87,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
   const [verifiedByPharmacist, setVerifiedByPharmacist] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  const { requestDelete } = useConfirmDelete();
   const [search, setSearch] = useState('');
   const [filterDrugId, setFilterDrugId] = useState<string>(initialDrugId || 'all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'verified' | 'unverified'>('all');
@@ -716,9 +718,19 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            await deleteMedicalReference(ref.id);
-                            await onDataChanged();
+                          onClick={() => {
+                            void requestDelete({
+                              itemName: ref.sourceName || 'مرجع طبي',
+                              itemType: 'مرجع طبي',
+                              impactNote: ref.drugId
+                                ? 'مرجع مرتبط بملف دواء مسجّل؛ لن يُحذف الدواء نفسه.'
+                                : undefined,
+                              recoverable: true,
+                              onConfirm: async () => {
+                                await deleteMedicalReference(ref.id);
+                                await onDataChanged();
+                              },
+                            });
                           }}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                           title="حذف"

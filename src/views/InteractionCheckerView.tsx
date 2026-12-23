@@ -34,6 +34,7 @@ import {
   normalizeText,
   saveInteractionRule,
 } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { fetchOpenFdaLabels, type OpenFdaLabelSnippet } from '../utils/openFdaLookup';
 import {
   loadInteractionAuditMetaMap,
@@ -218,9 +219,8 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
 
   // Audit metadata for saved interactions (origin badges, extra references, edit history)
   const [auditMetaMap, setAuditMetaMap] = useState<Record<string, InteractionExtendedAuditMeta>>({});
+  const { requestDelete } = useConfirmDelete();
   const [expandedAuditKeys, setExpandedAuditKeys] = useState<Record<string, boolean>>({});
-  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
-  const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
   // Quick inline source addition for existing saved rules
   const [addingSourceForRuleId, setAddingSourceForRuleId] = useState<string | null>(null);
@@ -1989,11 +1989,18 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              setConfirmDeleteKey((prev) =>
-                                prev === deleteConfirmId ? null : deleteConfirmId
-                              )
-                            }
+                            onClick={() => {
+                              void requestDelete({
+                                itemName: `${rule.substanceA} × ${rule.substanceB}`,
+                                itemType: 'قاعدة تداخل دوائي',
+                                impactNote: 'ستُحذف قاعدة التداخل من السجل المحلي لفاحص التداخلات.',
+                                recoverable: true,
+                                onConfirm: async () => {
+                                  await deleteInteractionRule(rule.id);
+                                  await onDataChanged();
+                                },
+                              });
+                            }}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                             title="حذف"
                           >
@@ -2001,41 +2008,6 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
                           </button>
                         </div>
                       </div>
-
-                      {confirmDeleteKey === deleteConfirmId && (
-                        <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-rose-800 dark:text-rose-200">
-                            هل تؤكد حذف هذه القاعدة من السجل المحلي؟
-                          </span>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteKey(null)}
-                              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300"
-                            >
-                              إلغاء
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingKey === deleteConfirmId}
-                              onClick={async () => {
-                                setDeletingKey(deleteConfirmId);
-                                try {
-                                  await deleteInteractionRule(rule.id);
-                                  setConfirmDeleteKey(null);
-                                  await onDataChanged();
-                                  setStatusToast('تم حذف قاعدة التداخل بنجاح.');
-                                } finally {
-                                  setDeletingKey(null);
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold disabled:opacity-50"
-                            >
-                              {deletingKey === deleteConfirmId ? 'جاري الحذف...' : 'تأكيد الحذف'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
 
                       {hasRichTextContent(rule.mechanism) && (
                         <div className="text-xs text-slate-600 dark:text-slate-300">
@@ -2238,52 +2210,24 @@ export const InteractionCheckerView: React.FC<InteractionCheckerViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() =>
-                          setConfirmDeleteKey((prev) =>
-                            prev === deleteConfirmId ? null : deleteConfirmId
-                          )
-                        }
+                        onClick={() => {
+                          void requestDelete({
+                            itemName: `${interaction.interactingSubstance} (${drug.brandName || drug.genericName})`,
+                            itemType: 'تداخل داخل ملف دواء',
+                            impactNote: `سيُحذف التداخل من ملف الدواء «${drug.brandName || drug.genericName}» فقط دون حذف الدواء.`,
+                            recoverable: false,
+                            onConfirm: async () => {
+                              await deleteDrugInteractionFromFile(drug.id, interaction.id);
+                              await onDataChanged();
+                            },
+                          });
+                        }}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 shrink-0"
                         title="حذف من ملف الدواء"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
-
-                    {confirmDeleteKey === deleteConfirmId && (
-                      <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-rose-800 dark:text-rose-200">
-                          هل تؤكد حذف هذا التداخل من ملف الدواء «{drug.brandName || drug.genericName}»؟
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteKey(null)}
-                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300"
-                          >
-                            إلغاء
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingKey === deleteConfirmId}
-                            onClick={async () => {
-                              setDeletingKey(deleteConfirmId);
-                              try {
-                                await deleteDrugInteractionFromFile(drug.id, interaction.id);
-                                setConfirmDeleteKey(null);
-                                await onDataChanged();
-                                setStatusToast('تم حذف التداخل من ملف الدواء بنجاح.');
-                              } finally {
-                                setDeletingKey(null);
-                              }
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold disabled:opacity-50"
-                          >
-                            {deletingKey === deleteConfirmId ? 'جاري الحذف...' : 'تأكيد الحذف'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
 
                     {(hasRichTextContent(interaction.mechanism) ||
                       hasRichTextContent(interaction.effect)) && (

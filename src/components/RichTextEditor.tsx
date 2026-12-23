@@ -39,6 +39,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 import {
   RICH_HIGHLIGHT_COLORS,
   RICH_TEXT_COLORS,
@@ -548,15 +549,26 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     [emitChangeFromDom, clearSelectedFigure]
   );
 
+  const { requestDelete } = useConfirmDelete();
+
   const handleDeleteSelectedImage = useCallback(() => {
     const fig = selectedFigureRef.current;
     const el = editorRef.current;
     if (!fig || !el) return;
-    clearSelectedFigure();
-    removeImageFigure(el, fig);
-    emitChangeFromDom(true);
-    setHintText('تم حذف الصورة');
-  }, [clearSelectedFigure, emitChangeFromDom]);
+    const imgAlt = fig.querySelector('img')?.getAttribute('alt')?.trim() || 'صورة مضمنة داخل النص';
+    void requestDelete({
+      itemName: imgAlt,
+      itemType: 'صورة داخل المحرر النصي',
+      impactNote: 'يمكن التراجع عبر زر التراجع في شريط المحرر قبل حفظ التعديلات.',
+      recoverable: true,
+      onConfirm: () => {
+        clearSelectedFigure();
+        removeImageFigure(el, fig);
+        emitChangeFromDom(true);
+        setHintText('تم حذف الصورة');
+      },
+    });
+  }, [clearSelectedFigure, emitChangeFromDom, requestDelete]);
 
   const openEditorFigureInLightbox = useCallback((targetFigure: HTMLElement | null) => {
     const el = editorRef.current;

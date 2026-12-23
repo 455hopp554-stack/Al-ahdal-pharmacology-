@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Category, DrugFull } from '../types/pharmacology';
 import { clearAllDatabase, mergeAndCleanupDuplicateDrugs } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import {
   downloadJsonBackup,
   exportDatabaseBackup,
@@ -45,6 +46,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
   drugs,
   onDataChanged,
 }) => {
+  const { requestDelete } = useConfirmDelete();
   const [storageInfo, setStorageInfo] = useState<{ usageMB: string; quotaMB: string } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<PharmacologyBackupFile | null>(null);
@@ -207,40 +209,79 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const handleCleanupExistingDuplicates = async () => {
     if (duplicateGroups.length === 0 || cleaningDuplicates) return;
-    setCleaningDuplicates(true);
-    setStatusMsg(null);
-    try {
-      const result = await mergeAndCleanupDuplicateDrugs(
-        duplicateGroups.map((g) => ({
-          primaryId: g.primary.id,
-          duplicateIds: g.duplicates.map((d) => d.id),
-          displayName: g.primary.brandName || g.primary.genericName || 'دواء',
-        }))
-      );
-      await onDataChanged();
-      setStatusMsg({
-        type: 'success',
-        text: `تم دمج ${result.mergedGroups} مجموعة أدوية مكررة وإزالة ${result.removedDrugs} سجل مكرر مع الاحتفاظ بجميع الصور والبيانات.`,
-      });
-    } catch {
-      setStatusMsg({
-        type: 'error',
-        text: 'حدث خطأ أثناء دمج الأدوية المكررة.',
-      });
-    } finally {
-      setCleaningDuplicates(false);
-    }
+    const totalDuplicateRecords = duplicateGroups.reduce((sum, g) => sum + g.duplicates.length, 0);
+    await requestDelete({
+      itemName: `دمج وإزالة ${totalDuplicateRecords} سجل دواء مكرر`,
+      itemType: 'دمج وتنظيف سجلات الأدوية المكررة',
+      recoverable: false,
+      impactNote:
+        'سيتم دمج الصور والبيانات في السجل الأساسي لكل مجموعة ثم إزالة السجلات المكررة الزائدة فقط.',
+      bulkSummary: {
+        count: totalDuplicateRecords,
+        items: duplicateGroups.map(
+          (g) => `${g.primary.brandName || g.primary.genericName || 'دواء'} (${g.duplicates.length} مكرر)`
+        ),
+      },
+      finalConfirmLabel: 'تأكيد الدمج والإزالة',
+      onConfirm: async () => {
+        setCleaningDuplicates(true);
+        setStatusMsg(null);
+        try {
+          const result = await mergeAndCleanupDuplicateDrugs(
+            duplicateGroups.map((g) => ({
+              primaryId: g.primary.id,
+              duplicateIds: g.duplicates.map((d) => d.id),
+              displayName: g.primary.brandName || g.primary.genericName || 'دواء',
+            }))
+          );
+          await onDataChanged();
+          setStatusMsg({
+            type: 'success',
+            text: `تم دمج ${result.mergedGroups} مجموعة أدوية مكررة وإزالة ${result.removedDrugs} سجل مكرر مع الاحتفاظ بجميع الصور والبيانات.`,
+          });
+        } catch (err) {
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'حدث خطأ أثناء دمج الأدوية المكررة.';
+          setStatusMsg({
+            type: 'error',
+            text: msg,
+          });
+          throw new Error(msg);
+        } finally {
+          setCleaningDuplicates(false);
+        }
+      },
+    });
   };
 
   const handleResetDatabase = async () => {
     if (!resetChecked) return;
-    await clearAllDatabase();
-    await onDataChanged();
-    setConfirmReset(false);
-    setResetChecked(false);
-    setStatusMsg({
-      type: 'success',
-      text: 'تم مسح جميع البيانات وإعادة قاعدة البيانات إلى الحالة الفارغة الأولية.',
+    await requestDelete({
+      itemName: 'جميع بيانات الموسوعة المحلية',
+      itemType: 'عملية تصفير شاملة (حذف جماعي)',
+      bulkSummary: {
+        count: drugs.length + categories.length,
+        items: [
+          `${drugs.length} دواء وملفاته وصوره`,
+          `${categories.length} تصنيف رئيسي وفرعي`,
+          'الملاحظات والمراجع والتشغيلات والسجلات المحلية',
+        ],
+      },
+      impactNote: 'يُنصح بتصدير نسخة احتياطية كاملة قبل المتابعة.',
+      outcomeNote: 'إجراء خطير ونهائي: لا يمكن استعادة البيانات المحلية المحذوفة إلا من نسخة احتياطية.',
+      recoverable: false,
+      onConfirm: async () => {
+        await clearAllDatabase();
+        await onDataChanged();
+        setConfirmReset(false);
+        setResetChecked(false);
+        setStatusMsg({
+          type: 'success',
+          text: 'تم مسح جميع البيانات وإعادة قاعدة البيانات إلى الحالة الفارغة الأولية.',
+        });
+      },
     });
   };
 

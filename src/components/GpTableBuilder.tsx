@@ -1,6 +1,7 @@
 import React from 'react';
 import { Plus, Table as TableIcon, Trash2 } from 'lucide-react';
 import type { GpComparisonTable } from '../types/pharmacology';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 
 interface GpTableRendererProps {
   tables: GpComparisonTable[];
@@ -81,6 +82,7 @@ interface GpTableBuilderProps {
 }
 
 export const GpTableBuilder: React.FC<GpTableBuilderProps> = ({ tables, onChange }) => {
+  const { requestDelete } = useConfirmDelete();
   const handleAddTable = () => {
     const nextTable: GpComparisonTable = {
       id: `gptbl-${crypto.randomUUID()}`,
@@ -99,7 +101,18 @@ export const GpTableBuilder: React.FC<GpTableBuilderProps> = ({ tables, onChange
   };
 
   const removeTable = (tableId: string) => {
-    onChange(tables.filter((t) => t.id !== tableId));
+    const target = tables.find((t) => t.id === tableId);
+    requestDelete({
+      itemName: target?.title?.trim() || 'جدول مقارنة',
+      itemType: 'جدول مقارنة',
+      recoverable: false,
+      impactNote: target
+        ? `سيتم حذف الجدول مع جميع أعمدته (${target.headers.length}) وصفوفه (${target.rows.length}).`
+        : undefined,
+      onConfirm: () => {
+        onChange(tables.filter((t) => t.id !== tableId));
+      },
+    });
   };
 
   return (
@@ -198,11 +211,19 @@ export const GpTableBuilder: React.FC<GpTableBuilderProps> = ({ tables, onChange
                           <button
                             type="button"
                             onClick={() =>
-                              updateTable(table.id, (t) => ({
-                                ...t,
-                                headers: t.headers.filter((_, i) => i !== hIdx),
-                                rows: t.rows.map((r) => r.filter((_, i) => i !== hIdx)),
-                              }))
+                              requestDelete({
+                                itemName: header.trim() || `العمود ${hIdx + 1}`,
+                                itemType: 'عمود في جدول المقارنة',
+                                recoverable: false,
+                                impactNote: `سيتم حذف هذا العمود وجميع خلاياه في الصفوف (${table.rows.length} صف).`,
+                                onConfirm: () => {
+                                  updateTable(table.id, (t) => ({
+                                    ...t,
+                                    headers: t.headers.filter((_, i) => i !== hIdx),
+                                    rows: t.rows.map((r) => r.filter((_, i) => i !== hIdx)),
+                                  }));
+                                },
+                              })
                             }
                             title="حذف العمود"
                             className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded"
@@ -244,10 +265,17 @@ export const GpTableBuilder: React.FC<GpTableBuilderProps> = ({ tables, onChange
                       <button
                         type="button"
                         onClick={() =>
-                          updateTable(table.id, (t) => ({
-                            ...t,
-                            rows: t.rows.filter((_, ri) => ri !== rIdx),
-                          }))
+                          requestDelete({
+                            itemName: row[0]?.trim() || `الصف رقم ${rIdx + 1}`,
+                            itemType: 'صف في جدول المقارنة',
+                            recoverable: false,
+                            onConfirm: () => {
+                              updateTable(table.id, (t) => ({
+                                ...t,
+                                rows: t.rows.filter((_, ri) => ri !== rIdx),
+                              }));
+                            },
+                          })
                         }
                         title="حذف الصف"
                         className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded"

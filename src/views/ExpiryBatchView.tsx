@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DrugBatch, DrugFull } from '../types/pharmacology';
 import { deleteDrugBatch, disposeDrugBatch, saveDrugBatch } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import {
   getDaysUntilExpiry,
   getExpiryTier,
@@ -62,6 +63,7 @@ export const ExpiryBatchView: React.FC<ExpiryBatchViewProps> = ({
   const [saving, setSaving] = useState(false);
 
   const [tab, setTab] = useState<BatchFilterTab>('active');
+  const { requestDelete } = useConfirmDelete();
   const [search, setSearch] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
 
@@ -609,9 +611,17 @@ export const ExpiryBatchView: React.FC<ExpiryBatchViewProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={async () => {
-                            await deleteDrugBatch(batch.id);
-                            await onDataChanged();
+                          onClick={() => {
+                            void requestDelete({
+                              itemName: `${batch.drugName || 'تشغيلة'} (${batch.batchNumber || 'بدون رقم'})`,
+                              itemType: 'تشغيلة / سجل صلاحية',
+                              impactNote: `الكمية المسجلة: ${batch.quantity} — تاريخ الانتهاء: ${batch.expiryDate || 'غير محدد'}.`,
+                              recoverable: true,
+                              onConfirm: async () => {
+                                await deleteDrugBatch(batch.id);
+                                await onDataChanged();
+                              },
+                            });
                           }}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                           title="حذف السجل"

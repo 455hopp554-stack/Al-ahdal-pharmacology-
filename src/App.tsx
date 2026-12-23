@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Baby,
   BadgeCheck,
   BarChart3,
   Barcode,
@@ -8,18 +9,22 @@ import {
   Building2,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   CloudOff,
   CloudUpload,
   DatabaseBackup,
   Download,
   FileText,
+  FlaskConical,
   FolderTree,
   GitCompareArrows,
   GraduationCap,
   Heart,
+  HeartHandshake,
   History,
   Home,
+  Library,
   Menu,
   Moon,
   NotebookPen,
@@ -31,6 +36,8 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  ShoppingCart,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Undo2,
@@ -103,6 +110,15 @@ import {
   type LegacyInspectionResult,
 } from './utils/legacyMigration';
 import { LegacyMigrationBanner } from './components/LegacyMigrationBanner';
+import {
+  SIDEBAR_HOME_ID,
+  createInitialSidebarExpandedState,
+  resolveSidebarGroupItemIds,
+  toggleSidebarGroup,
+  type SidebarExpandedState,
+  type SidebarGroupId,
+} from './utils/sidebarGroups';
+import { buildTherapeuticPopulationIndex } from './utils/therapeuticEngine';
 import {
   getUndoUiState,
   performRedo,
@@ -265,6 +281,11 @@ const AlternativesView = lazyWithRetry(() =>
 );
 const CompaniesView = lazyWithRetry(() =>
   import('./views/CompaniesView').then((m) => ({ default: m.CompaniesView }))
+);
+const TherapeuticEncyclopediaView = lazyWithRetry(() =>
+  import('./views/TherapeuticEncyclopediaView').then((m) => ({
+    default: m.TherapeuticEncyclopediaView,
+  }))
 );
 const EmergencyPosView = lazyWithRetry(() =>
   import('./views/EmergencyPosView').then((m) => ({ default: m.EmergencyPosView }))
@@ -571,7 +592,9 @@ export default function App() {
     () => initialNav?.contextDrugId ?? null
   );
   const [selectedCompanyKey, setSelectedCompanyKey] = useState<string | null>(null);
-  const [drugDetailReturnView, setDrugDetailReturnView] = useState<'drugs' | 'companies'>('drugs');
+  const [drugDetailReturnView, setDrugDetailReturnView] = useState<
+    'drugs' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs'
+  >('drugs');
 
   const [filters, setFilters] = useState<DrugSearchFilters>(() => {
     const f = initialNav?.filters;
@@ -627,6 +650,13 @@ export default function App() {
     null
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  // Manual accordion state: all four sidebar groups always start closed on a new session
+  const [expandedSidebarGroups, setExpandedSidebarGroups] = useState<SidebarExpandedState>(() =>
+    createInitialSidebarExpandedState()
+  );
+  const handleToggleSidebarGroup = useCallback((groupId: SidebarGroupId) => {
+    setExpandedSidebarGroups((prev) => toggleSidebarGroup(prev, groupId));
+  }, []);
 
   // Global Search Suggestions (debounced for fluid typing)
   const [globalQuery, setGlobalQuery] = useState(() => initialNav?.globalQuery ?? '');
@@ -1286,7 +1316,10 @@ export default function App() {
   }, []);
 
   const openDrugDetail = useCallback(
-    (drugId: string, returnView: 'drugs' | 'companies' = 'drugs') => {
+    (
+      drugId: string,
+      returnView: 'drugs' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs' = 'drugs'
+    ) => {
       setSheetDrugId(null);
       setSearchFocused(false);
       setMobileMenuOpen(false);
@@ -1874,6 +1907,20 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot.drugs, syncStats.userUid, companyDecisionsTick]);
 
+  const pregnancyEligibleCount = useMemo(
+    () =>
+      buildTherapeuticPopulationIndex(snapshot.drugs, snapshot.categories, 'pregnancy')
+        .uniqueCounts.eligible,
+    [snapshot.drugs, snapshot.categories]
+  );
+
+  const pediatricEligibleCount = useMemo(
+    () =>
+      buildTherapeuticPopulationIndex(snapshot.drugs, snapshot.categories, 'pediatric')
+        .uniqueCounts.eligible,
+    [snapshot.drugs, snapshot.categories]
+  );
+
   const navItems = useMemo<
     Array<{
       id: AppView;
@@ -1907,6 +1954,18 @@ export default function App() {
         label: 'شركات الأدوية',
         icon: <Building2 className="w-4 h-4" />,
         badge: uniqueCompaniesCount || undefined,
+      },
+      {
+        id: 'pregnancy-drugs',
+        label: 'أدوية الحمل',
+        icon: <HeartHandshake className="w-4 h-4" />,
+        badge: pregnancyEligibleCount || undefined,
+      },
+      {
+        id: 'pediatric-drugs',
+        label: 'أدوية الأطفال (حتى 6 سنوات)',
+        icon: <Baby className="w-4 h-4" />,
+        badge: pediatricEligibleCount || undefined,
       },
       {
         id: 'interactions',
@@ -1984,6 +2043,8 @@ export default function App() {
       snapshot.categories.length,
       snapshot.drugs.length,
       uniqueCompaniesCount,
+      pregnancyEligibleCount,
+      pediatricEligibleCount,
       snapshot.interactionRules.length,
       snapshot.alternatives.length,
       compareIds.length,
@@ -1994,6 +2055,16 @@ export default function App() {
       emergencyTodayCount,
       emergencyPendingCount,
     ]
+  );
+
+  const homeNavItem = useMemo(
+    () => navItems.find((item) => item.id === SIDEBAR_HOME_ID) ?? null,
+    [navItems]
+  );
+
+  const sidebarSections = useMemo(
+    () => resolveSidebarGroupItemIds(navItems),
+    [navItems]
   );
 
   // Stabilized view callbacks so React.memo views skip redundant re-renders
@@ -2027,6 +2098,14 @@ export default function App() {
   }, [navigateToView]);
   const handleOpenDrugFromCompany = useCallback(
     (drugId: string) => openDrugDetail(drugId, 'companies'),
+    [openDrugDetail]
+  );
+  const handleOpenDrugFromPregnancy = useCallback(
+    (drugId: string) => openDrugDetail(drugId, 'pregnancy-drugs'),
+    [openDrugDetail]
+  );
+  const handleOpenDrugFromPediatric = useCallback(
+    (drugId: string) => openDrugDetail(drugId, 'pediatric-drugs'),
     [openDrugDetail]
   );
   const handleOpenAlternativesView = useCallback(() => navigateToView('alternatives'), [navigateToView]);
@@ -2091,40 +2170,163 @@ export default function App() {
         </button>
       </div>
 
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {navItems.map((item) => {
-          const isActive =
-            view === item.id ||
-            (item.id === 'drugs' && (view === 'drug-detail' || view === 'drug-form'));
+      <nav
+        className="flex-1 px-3 py-4 space-y-2 overflow-y-auto overscroll-contain"
+        aria-label="القائمة الجانبية الرئيسية"
+      >
+        {homeNavItem && (() => {
+          const isHomeActive = view === homeNavItem.id;
           return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => navigateToView(item.id)}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                isActive
-                  ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold'
-                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-              }`}
+            <div className="pb-2 mb-1 border-b border-slate-200/80 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => navigateToView(homeNavItem.id)}
+                className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 min-h-[44px] rounded-xl text-[15px] font-bold transition-colors ${
+                  isHomeActive
+                    ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300'
+                    : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                      isHomeActive
+                        ? 'bg-sky-100 dark:bg-sky-900/60 text-sky-600 dark:text-sky-300'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {homeNavItem.icon}
+                  </span>
+                  <span className="text-right leading-snug whitespace-normal break-words">
+                    {homeNavItem.label}
+                  </span>
+                </span>
+              </button>
+            </div>
+          );
+        })()}
+
+        {sidebarSections.map(({ group, items }) => {
+          const isOpen = expandedSidebarGroups[group.id];
+          const panelId = `sidebar-group-panel-${group.id}`;
+
+          const groupMeta = (() => {
+            switch (group.id) {
+              case 'encyclopedia':
+                return {
+                  icon: <Library className="w-[18px] h-[18px]" />,
+                  openBadge: 'bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300',
+                  closedBadge: 'bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400',
+                };
+              case 'scientific':
+                return {
+                  icon: <FlaskConical className="w-[18px] h-[18px]" />,
+                  openBadge: 'bg-teal-100 dark:bg-teal-900/60 text-teal-700 dark:text-teal-300',
+                  closedBadge: 'bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-400',
+                };
+              case 'sales':
+                return {
+                  icon: <ShoppingCart className="w-[18px] h-[18px]" />,
+                  openBadge: 'bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300',
+                  closedBadge: 'bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400',
+                };
+              case 'admin':
+                return {
+                  icon: <SlidersHorizontal className="w-[18px] h-[18px]" />,
+                  openBadge: 'bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300',
+                  closedBadge: 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400',
+                };
+            }
+          })();
+
+          return (
+            <section
+              key={group.id}
+              className="rounded-xl border border-transparent transition-colors"
             >
-              <span className="flex items-start gap-2.5 min-w-0 flex-1">
-                <span
-                  className={`mt-0.5 shrink-0 ${
-                    isActive ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                aria-controls={panelId}
+                onClick={() => handleToggleSidebarGroup(group.id)}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2.5 min-h-[46px] rounded-xl text-[15px] font-bold transition-colors ${
+                  isOpen
+                    ? 'bg-slate-100/80 dark:bg-slate-800/75 text-slate-900 dark:text-white'
+                    : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                      isOpen ? groupMeta.openBadge : groupMeta.closedBadge
+                    }`}
+                  >
+                    {groupMeta.icon}
+                  </span>
+                  <span className="text-right leading-snug whitespace-normal break-words">
+                    {group.label}
+                  </span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 shrink-0 text-slate-400 dark:text-slate-500 transition-transform duration-200 ease-out ${
+                    isOpen ? 'rotate-0 text-slate-600 dark:text-slate-300' : 'rotate-90'
                   }`}
-                >
-                  {item.icon}
-                </span>
-                <span className="text-right leading-snug whitespace-normal break-words">
-                  {item.label}
-                </span>
-              </span>
-              {item.badge !== undefined && (
-                <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
-                  {item.badge}
-                </span>
-              )}
-            </button>
+                  aria-hidden="true"
+                />
+              </button>
+
+              <div
+                id={panelId}
+                aria-hidden={!isOpen}
+                className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+                  isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                }`}
+              >
+                <div className="overflow-hidden min-h-0">
+                  <div className="mr-4 pr-2.5 mt-1 mb-1 border-r border-slate-200 dark:border-slate-800 space-y-0.5">
+                    {items.map((item) => {
+                      const isActive =
+                        view === item.id ||
+                        (item.id === 'drugs' &&
+                          (view === 'drug-detail' || view === 'drug-form'));
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          tabIndex={isOpen ? 0 : -1}
+                          onClick={() => navigateToView(item.id)}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 min-h-[40px] rounded-xl text-[13px] font-medium transition-colors ${
+                            isActive
+                              ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <span className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <span
+                              className={`mt-0.5 shrink-0 ${
+                                isActive
+                                  ? 'text-sky-600 dark:text-sky-400'
+                                  : 'text-slate-400 dark:text-slate-500'
+                              }`}
+                            >
+                              {item.icon}
+                            </span>
+                            <span className="text-right leading-snug whitespace-normal break-words">
+                              {item.label}
+                            </span>
+                          </span>
+                          {item.badge !== undefined && (
+                            <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                              {item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </section>
           );
         })}
       </nav>
@@ -2727,6 +2929,24 @@ export default function App() {
                   selectedCompanyKey={selectedCompanyKey}
                   onSelectCompanyKey={setSelectedCompanyKey}
                   onOpenDrug={handleOpenDrugFromCompany}
+                />
+              )}
+
+              {view === 'pregnancy-drugs' && (
+                <TherapeuticEncyclopediaView
+                  population="pregnancy"
+                  drugs={snapshot.drugs}
+                  categories={snapshot.categories}
+                  onOpenDrug={handleOpenDrugFromPregnancy}
+                />
+              )}
+
+              {view === 'pediatric-drugs' && (
+                <TherapeuticEncyclopediaView
+                  population="pediatric"
+                  drugs={snapshot.drugs}
+                  categories={snapshot.categories}
+                  onOpenDrug={handleOpenDrugFromPediatric}
                 />
               )}
 

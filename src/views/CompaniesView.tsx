@@ -39,6 +39,7 @@ import {
   type CompanyUserDecisions,
 } from '../utils/companyDecisionsStorage';
 import { BlobImage } from '../components/BlobImage';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 
 interface CompaniesViewProps {
   drugs: DrugFull[];
@@ -183,6 +184,7 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
   onOpenDrug,
 }) => {
   // User-isolated identity/alias/merge decisions (NEVER mutates any Drug record)
+  const { requestDelete } = useConfirmDelete();
   const [decisions, setDecisions] = useState<CompanyUserDecisions>(() =>
     loadCompanyDecisions(scopeUid)
   );
@@ -359,9 +361,17 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
   };
 
   const handleUndoMerge = (ruleId: string, mergedName: string) => {
-    const next = removeCompanyMergeRule(decisions, ruleId);
-    commitDecisions(next);
-    flashToast(`تم التراجع عن دمج «${mergedName}».`);
+    void requestDelete({
+      itemName: mergedName,
+      itemType: 'قاعدة دمج شركة دوائية',
+      impactNote: 'ستُفصل الشركة وتعود كأيقونة مستقلة دون تعديل أو حذف أي ملف دواء.',
+      recoverable: false,
+      successMessage: `تم التراجع عن دمج «${mergedName}» بنجاح`,
+      onConfirm: () => {
+        const next = removeCompanyMergeRule(decisions, ruleId);
+        commitDecisions(next);
+      },
+    });
   };
 
   const handleRestoreRejectedPair = (pairId: string) => {
@@ -395,12 +405,19 @@ const CompaniesViewInner: React.FC<CompaniesViewProps> = ({
 
   const handleRemoveCustomAlias = (aliasToRemove: string) => {
     if (!activeCompany) return;
-    const existing = decisions.profileOverrides[activeCompany.key]?.customAliases || [];
-    const next = upsertCompanyProfileOverride(decisions, activeCompany.key, {
-      customAliases: existing.filter((a) => a !== aliasToRemove),
+    void requestDelete({
+      itemName: aliasToRemove,
+      itemType: 'اسم بديل مخصص لشركة أدوية',
+      impactNote: `مرتبط بهوية «${activeCompany.displayName}». لن يتأثر النص الأصلي المسجل داخل ملفات الأدوية.`,
+      recoverable: false,
+      onConfirm: () => {
+        const existing = decisions.profileOverrides[activeCompany.key]?.customAliases || [];
+        const next = upsertCompanyProfileOverride(decisions, activeCompany.key, {
+          customAliases: existing.filter((a) => a !== aliasToRemove),
+        });
+        commitDecisions(next);
+      },
     });
-    commitDecisions(next);
-    flashToast(`تم حذف الاسم البديل «${aliasToRemove}».`);
   };
 
   const handleManualLinkCompany = () => {

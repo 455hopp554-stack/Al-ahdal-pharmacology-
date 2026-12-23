@@ -56,6 +56,7 @@ import {
   updateEmergencySaleItemTitanStatus,
   updateEmergencySaleProtected,
 } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { RealBarcodeDisplay } from '../components/RealBarcodeDisplay';
 import { EmergencyItemInspectModal } from '../components/EmergencyItemInspectModal';
 import { triggerEmergencyReportPrint } from '../components/EmergencyPrintPortal';
@@ -204,6 +205,7 @@ export const EmergencySalesLogView: React.FC<EmergencySalesLogViewProps> = ({
     submitting: boolean;
   } | null>(null);
 
+  const { requestDelete } = useConfirmDelete();
   // Protected Delete Sale Modal
   const [deletingSale, setDeletingSale] = useState<{
     sale: EmergencySale;
@@ -784,28 +786,40 @@ export const EmergencySalesLogView: React.FC<EmergencySalesLogViewProps> = ({
   const submitProtectedDelete = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deletingSale) return;
-    setDeletingSale((prev) => prev && { ...prev, submitting: true, error: '' });
-    try {
-      await deleteEmergencySaleProtected({
-        saleId: deletingSale.sale.id,
-        reason: deletingSale.reason,
-        actorName,
-        actorUid,
-      });
-      await onDataChanged();
-      setActionFeedback(
-        `تم الحذف المحمي للفاتورة ${deletingSale.sale.receiptNumber} مع الاحتفاظ بسجل التدقيق والسبب.`
-      );
-      setDeletingSale(null);
-    } catch (err) {
-      setDeletingSale((prev) =>
-        prev && {
-          ...prev,
-          submitting: false,
-          error: err instanceof Error ? err.message : 'تعذر حذف الفاتورة.',
-        }
-      );
+    const target = deletingSale;
+    if (!target.reason.trim()) {
+      setDeletingSale((prev) => prev && { ...prev, error: 'يرجى إدخال سبب الحذف أولاً لسجل التدقيق.' });
+      return;
     }
+
+    await requestDelete({
+      itemName: `فاتورة ${target.sale.receiptNumber}`,
+      itemType: 'فاتورة مبيعات طوارئ (حذف محمي مع أرشفة تدقيق)',
+      impactNote: 'تُحفظ نسخة تدقيق كاملة وسبب الحذف في السجل المحاسبي ولا تضيع بيانات المراجعة.',
+      outcomeNote: 'سيتم تنفيذ الحذف المحمي للفاتورة مع الاحتفاظ بسجل التدقيق والسبب.',
+      recoverable: false,
+      successMessage: `تم الحذف المحمي للفاتورة ${target.sale.receiptNumber} بنجاح مع حفظ سجل التدقيق`,
+      onConfirm: async () => {
+        setDeletingSale((prev) => prev && { ...prev, submitting: true, error: '' });
+        try {
+          await deleteEmergencySaleProtected({
+            saleId: target.sale.id,
+            reason: target.reason,
+            actorName,
+            actorUid,
+          });
+          await onDataChanged();
+          setActionFeedback(
+            `تم الحذف المحمي للفاتورة ${target.sale.receiptNumber} مع الاحتفاظ بسجل التدقيق والسبب.`
+          );
+          setDeletingSale(null);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'تعذر حذف الفاتورة.';
+          setDeletingSale((prev) => prev && { ...prev, submitting: false, error: msg });
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const matchingDrugsForLink = useMemo(() => {
@@ -1557,10 +1571,18 @@ export const EmergencySalesLogView: React.FC<EmergencySalesLogViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={async () => {
-                            await deleteEmergencyCatalogItem(cat.id);
-                            await onDataChanged();
-                            setActionFeedback(`تم حذف الكود ${cat.barcode} من أصناف الطوارئ المكوّدة.`);
+                          onClick={() => {
+                            void requestDelete({
+                              itemName: cat.barcode || cat.brandName || 'صنف مكوّد',
+                              itemType: 'صنف طوارئ مكوّد بالباركود',
+                              impactNote: 'لن تُحذف الفواتير السابقة التي احتوت على هذا الصنف.',
+                              recoverable: false,
+                              onConfirm: async () => {
+                                await deleteEmergencyCatalogItem(cat.id);
+                                await onDataChanged();
+                                setActionFeedback(`تم حذف الكود ${cat.barcode} من أصناف الطوارئ المكوّدة.`);
+                              },
+                            });
                           }}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
                         >
@@ -2597,14 +2619,22 @@ export const EmergencySalesLogView: React.FC<EmergencySalesLogViewProps> = ({
                       <button
                         type="button"
                         disabled={editingSale.items.length <= 1}
-                        onClick={() =>
-                          setEditingSale((prev) =>
-                            prev && {
-                              ...prev,
-                              items: prev.items.filter((_, rIdx) => rIdx !== idx),
-                            }
-                          )
-                        }
+                        onClick={() => {
+                          void requestDelete({
+                            itemName: it.brandName || it.barcode || 'بند فاتورة',
+                            itemType: 'بند داخل فاتورة طوارئ',
+                            impactNote: 'سيتم إزالة هذا السطر من مسودة التعديل المحمي قبل حفظ التغييرات.',
+                            recoverable: true,
+                            onConfirm: () => {
+                              setEditingSale((prev) =>
+                                prev && {
+                                  ...prev,
+                                  items: prev.items.filter((_, rIdx) => rIdx !== idx),
+                                }
+                              );
+                            },
+                          });
+                        }}
                         className="p-1.5 text-rose-600 disabled:opacity-30"
                         title="حذف السطر"
                       >

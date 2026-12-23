@@ -55,6 +55,7 @@ import {
   type SmartRecognitionMode,
 } from '../types/smartEntry';
 import { capitalizeFirstLetter, generateId } from '../db/database';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 import { barcodesMatch, type ParsedGS1Data } from '../utils/gs1Parser';
 import {
   analyzeBarcodeWithAi,
@@ -217,6 +218,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
   const [mode, setMode] = useState<SmartRecognitionMode>(
     () => initialSavedSmart?.mode ?? 'camera'
   );
+  const { requestDelete } = useConfirmDelete();
   const [images, setImages] = useState<SmartCapturedImage[]>([]);
   const [hintBarcode, setHintBarcode] = useState(() => initialSavedSmart?.hintBarcode ?? '');
   const [lastScannedParsed, setLastScannedParsed] = useState<ParsedGS1Data | null>(null);
@@ -2762,9 +2764,16 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                         />
                         <button
                           type="button"
-                          onClick={() =>
-                            setImages((prev) => prev.filter((item) => item.id !== img.id))
-                          }
+                          onClick={() => {
+                            void requestDelete({
+                              itemName: img.caption || `صورة #${idx + 1}`,
+                              itemType: 'صورة في الإدخال الذكي',
+                              recoverable: false,
+                              onConfirm: () => {
+                                setImages((prev) => prev.filter((item) => item.id !== img.id));
+                              },
+                            });
+                          }}
                           className="absolute top-2 left-2 p-1.5 rounded-lg bg-rose-600/90 text-white hover:bg-rose-700"
                           title="إزالة الصورة"
                         >
@@ -4085,9 +4094,16 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const nextImgs = draft.images.filter((x) => x.id !== img.id);
-                            setImages(nextImgs);
-                            setDraft((prev) => (prev ? { ...prev, images: nextImgs } : prev));
+                            void requestDelete({
+                              itemName: img.caption || `صورة الدواء #${idx + 1}`,
+                              itemType: 'صورة في معاينة الإدخال الذكي',
+                              recoverable: false,
+                              onConfirm: () => {
+                                const nextImgs = draft.images.filter((x) => x.id !== img.id);
+                                setImages(nextImgs);
+                                setDraft((prev) => (prev ? { ...prev, images: nextImgs } : prev));
+                              },
+                            });
                           }}
                           className="absolute bottom-1 left-1 p-1 rounded bg-rose-600/85 hover:bg-rose-700 text-white"
                           title="حذف هذه الصورة"

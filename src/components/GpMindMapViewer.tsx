@@ -16,6 +16,7 @@ import type {
   GpTopic,
 } from '../types/pharmacology';
 import { stripRichTextFormatting } from '../utils/richText';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 
 const COLOR_STYLES: Record<
   GpMindMapColor,
@@ -402,6 +403,7 @@ export const GpMindMapEditor: React.FC<GpMindMapEditorProps> = ({
   defaultRootTitleEn = '',
   onChange,
 }) => {
+  const { requestDelete } = useConfirmDelete();
   const ensureRootAndAddChild = () => {
     if (nodes.length === 0) {
       const rootId = `mm-${crypto.randomUUID()}`;
@@ -451,6 +453,7 @@ export const GpMindMapEditor: React.FC<GpMindMapEditorProps> = ({
   };
 
   const removeNodeAndDescendants = (id: string) => {
+    const targetNode = nodes.find((n) => n.id === id);
     const toRemove = new Set<string>([id]);
     let added = true;
     while (added) {
@@ -462,7 +465,31 @@ export const GpMindMapEditor: React.FC<GpMindMapEditorProps> = ({
         }
       }
     }
-    onChange(nodes.filter((n) => !toRemove.has(n.id)));
+    const descendantCount = toRemove.size - 1;
+    const itemName =
+      targetNode?.labelAr?.trim() || targetNode?.labelEn?.trim() || 'عقدة في المخطط الذهني';
+    const previewNames = nodes
+      .filter((n) => toRemove.has(n.id))
+      .map((n) => n.labelAr || n.labelEn || 'عقدة فرعية');
+    requestDelete({
+      itemName,
+      itemType: 'عقدة مخطط ذهني',
+      recoverable: false,
+      impactNote:
+        descendantCount > 0
+          ? `سيؤدي حذف هذه العقدة أيضاً إلى حذف ${descendantCount} عقدة فرعية مرتبطة بها داخل هذا المخطط.`
+          : 'سيتم إزالة هذه العقدة من المخطط الذهني للموضوع عند الحفظ.',
+      bulkSummary:
+        toRemove.size > 1
+          ? {
+              count: toRemove.size,
+              items: previewNames,
+            }
+          : undefined,
+      onConfirm: () => {
+        onChange(nodes.filter((n) => !toRemove.has(n.id)));
+      },
+    });
   };
 
   return (

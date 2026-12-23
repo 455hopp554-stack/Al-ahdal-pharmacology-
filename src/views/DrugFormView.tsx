@@ -73,6 +73,7 @@ import {
   saveDrugFieldTranslation,
   saveMedicalReference,
 } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { barcodesMatch, parseGS1Barcode } from '../utils/gs1Parser';
 import {
   buildImageFingerprint,
@@ -422,6 +423,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
   const [renalDose, setRenalDose] = useState('');
   const [hepaticDose, setHepaticDose] = useState('');
   const [dosingFrequency, setDosingFrequency] = useState('');
+  const { requestDelete } = useConfirmDelete();
   const [treatmentDuration, setTreatmentDuration] = useState('');
   const [maxDose, setMaxDose] = useState('');
   const [administrationInstructions, setAdministrationInstructions] = useState('');
@@ -664,26 +666,34 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
   };
 
   const handleDeleteFieldTranslation = async (tr: DrugFieldTranslation) => {
-    if (editingDrug?.id) {
-      await deleteDrugFieldTranslation(tr.id);
-      setTranslationsMap((prev) => {
-        const next = { ...prev };
-        delete next[tr.fieldKey];
-        return next;
-      });
-      await onDataChanged?.();
-    } else {
-      setPendingDraftTranslations((prev) => {
-        const next = { ...prev };
-        delete next[tr.fieldKey];
-        return next;
-      });
-      setTranslationsMap((prev) => {
-        const next = { ...prev };
-        delete next[tr.fieldKey];
-        return next;
-      });
-    }
+    await requestDelete({
+      itemName: tr.fieldKey || 'الترجمة الشخصية',
+      itemType: 'ترجمة شخصية لحقل دواء',
+      outcomeNote: 'ستُحذف الترجمة المحفوظة فقط مع بقاء النص الأصلي للدواء دون تغيير.',
+      recoverable: false,
+      onConfirm: async () => {
+        if (editingDrug?.id) {
+          await deleteDrugFieldTranslation(tr.id);
+          setTranslationsMap((prev) => {
+            const next = { ...prev };
+            delete next[tr.fieldKey];
+            return next;
+          });
+          await onDataChanged?.();
+        } else {
+          setPendingDraftTranslations((prev) => {
+            const next = { ...prev };
+            delete next[tr.fieldKey];
+            return next;
+          });
+          setTranslationsMap((prev) => {
+            const next = { ...prev };
+            delete next[tr.fieldKey];
+            return next;
+          });
+        }
+      },
+    });
   };
 
   const handleApprovePublicFieldTranslation = async (payload: ApprovedTranslationPayload) => {
@@ -711,13 +721,21 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
 
   const handleDeletePublicFieldTranslation = async (tr: DrugFieldTranslation) => {
     if (!editingDrug?.id) return;
-    await deletePublicDrugFieldTranslationLazy(editingDrug.id, tr.fieldKey);
-    setPublicTranslationsMap((prev) => {
-      const next = { ...prev };
-      delete next[tr.fieldKey];
-      return next;
+    await requestDelete({
+      itemName: tr.fieldKey || 'الترجمة العامة',
+      itemType: 'ترجمة عامة منشورة',
+      impactNote: 'هذه ترجمة عامة قد تظهر لبقية المستخدمين.',
+      recoverable: false,
+      onConfirm: async () => {
+        await deletePublicDrugFieldTranslationLazy(editingDrug.id, tr.fieldKey);
+        setPublicTranslationsMap((prev) => {
+          const next = { ...prev };
+          delete next[tr.fieldKey];
+          return next;
+        });
+        await onDataChanged?.();
+      },
     });
-    await onDataChanged?.();
   };
 
   const renderFieldTranslator = (
@@ -2553,14 +2571,24 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
   };
 
   const removeImage = (id: string) => {
-    commitPendingUndoCheckpoint();
-    hasCustomImagesRef.current = true;
-    setImages((prev) => {
-      const filtered = prev.filter((img) => img.id !== id);
-      if (filtered.length > 0 && !filtered.some((img) => img.isPrimary)) {
-        filtered[0] = { ...filtered[0], isPrimary: true };
-      }
-      return filtered;
+    const targetImg = images.find((img) => img.id === id);
+    const label = targetImg?.caption?.trim() || 'صورة الدواء';
+    void requestDelete({
+      itemName: label,
+      itemType: 'صورة داخل ملف الدواء',
+      impactNote: 'تُحذف من المسودة الحالية (ويمكن التراجع من زر التراجع في النموذج قبل الحفظ).',
+      recoverable: true,
+      onConfirm: () => {
+        commitPendingUndoCheckpoint();
+        hasCustomImagesRef.current = true;
+        setImages((prev) => {
+          const filtered = prev.filter((img) => img.id !== id);
+          if (filtered.length > 0 && !filtered.some((img) => img.isPrimary)) {
+            filtered[0] = { ...filtered[0], isPrimary: true };
+          }
+          return filtered;
+        });
+      },
     });
   };
 
@@ -4337,9 +4365,16 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() =>
-                                setBarcodesDraft((prev) => prev.filter((x) => x.id !== item.id))
-                              }
+                              onClick={() => {
+                                void requestDelete({
+                                  itemName: item.code,
+                                  itemType: 'باركود إضافي',
+                                  recoverable: true,
+                                  onConfirm: () => {
+                                    setBarcodesDraft((prev) => prev.filter((x) => x.id !== item.id));
+                                  },
+                                });
+                              }}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50"
                             >
                               <Trash2 className="w-3 h-3" />
@@ -4568,9 +4603,16 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                 {ingredients.length > 1 && (
                   <button
                     type="button"
-                    onClick={() =>
-                      setIngredients((prev) => prev.filter((item) => item.id !== ing.id))
-                    }
+                    onClick={() => {
+                      void requestDelete({
+                        itemName: ing.name?.trim() || 'مادة فعالة',
+                        itemType: 'مادة فعالة داخل نموذج الدواء',
+                        recoverable: true,
+                        onConfirm: () => {
+                          setIngredients((prev) => prev.filter((item) => item.id !== ing.id));
+                        },
+                      });
+                    }}
                     className="p-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 shrink-0"
                     aria-label="حذف المادة الفعالة"
                   >
@@ -5119,9 +5161,16 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                     </select>
                     <button
                       type="button"
-                      onClick={() =>
-                        setInteractions((prev) => prev.filter((x) => x.id !== inter.id))
-                      }
+                      onClick={() => {
+                        void requestDelete({
+                          itemName: inter.interactingSubstance?.trim() || 'تداخل دوائي',
+                          itemType: 'تداخل داخل نموذج الدواء',
+                          recoverable: true,
+                          onConfirm: () => {
+                            setInteractions((prev) => prev.filter((x) => x.id !== inter.id));
+                          },
+                        });
+                      }}
                       className="md:col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 justify-self-end"
                       aria-label="حذف التداخل"
                     >

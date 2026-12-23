@@ -29,6 +29,7 @@ import {
 import { RichTextEditor } from './RichTextEditor';
 import { GpTableBuilder } from './GpTableBuilder';
 import { GpMindMapEditor } from './GpMindMapViewer';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 
 const SECTION_ICON_OPTIONS = [
   { id: 'BookOpen', label: 'كتاب تعليمي' },
@@ -256,6 +257,7 @@ export const GpTopicEditorModal: React.FC<GpTopicEditorModalProps> = ({
   onClose,
   onSaved,
 }) => {
+  const { requestDelete } = useConfirmDelete();
   const [sectionId, setSectionId] = useState(topic?.sectionId || defaultSectionId || sections[0]?.id || '');
   const [titleAr, setTitleAr] = useState(topic?.titleAr || '');
   const [titleEn, setTitleEn] = useState(topic?.titleEn || '');
@@ -585,8 +587,18 @@ export const GpTopicEditorModal: React.FC<GpTopicEditorModalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => setKeyPoints((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() =>
+                      requestDelete({
+                        itemName: pt.trim() || `نقطة مراجعة رقم ${idx + 1}`,
+                        itemType: 'نقطة مراجعة',
+                        recoverable: false,
+                        onConfirm: () => {
+                          setKeyPoints((prev) => prev.filter((_, i) => i !== idx));
+                        },
+                      })
+                    }
                     className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"
+                    title="حذف نقطة المراجعة"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -623,8 +635,18 @@ export const GpTopicEditorModal: React.FC<GpTopicEditorModalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => setWarnings((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() =>
+                      requestDelete({
+                        itemName: w.trim() || `تحذير رقم ${idx + 1}`,
+                        itemType: 'تحذير سريري',
+                        recoverable: false,
+                        onConfirm: () => {
+                          setWarnings((prev) => prev.filter((_, i) => i !== idx));
+                        },
+                      })
+                    }
                     className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"
+                    title="حذف التحذير"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -707,8 +729,19 @@ export const GpTopicEditorModal: React.FC<GpTopicEditorModalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => setEnglishTerms((prev) => prev.filter((t) => t.id !== term.id))}
+                    onClick={() =>
+                      requestDelete({
+                        itemName:
+                          term.termAr.trim() || term.termEn.trim() || 'مصطلح ثنائي اللغة',
+                        itemType: 'مصطلح طبي',
+                        recoverable: false,
+                        onConfirm: () => {
+                          setEnglishTerms((prev) => prev.filter((t) => t.id !== term.id));
+                        },
+                      })
+                    }
                     className="sm:col-span-1 p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg justify-self-end"
+                    title="حذف المصطلح"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -772,7 +805,16 @@ export const GpTopicEditorModal: React.FC<GpTopicEditorModalProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        setRemovedAttachmentIds((prev) => new Set(prev).add(att.id))
+                        requestDelete({
+                          itemName: att.caption || att.fileName,
+                          itemType: att.kind === 'pdf' ? 'ملف PDF مرفق' : 'مرفق أو صورة توضيحية',
+                          recoverable: true,
+                          impactNote:
+                            'سيتم إدراج هذا المرفق ضمن قائمة الحذف، ولن يُحذف نهائياً من قاعدة البيانات إلا عند الضغط على «حفظ الموضوع». يمكنك التراجع بإغلاق النافذة قبل الحفظ.',
+                          onConfirm: () => {
+                            setRemovedAttachmentIds((prev) => new Set(prev).add(att.id));
+                          },
+                        })
                       }
                       className="p-1 text-rose-500 hover:bg-rose-50 rounded"
                       title="حذف المرفق"
@@ -829,11 +871,20 @@ export const GpTopicEditorModal: React.FC<GpTopicEditorModalProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        setPendingAttachments((prev) =>
-                          prev.filter((p) => p.tempId !== pend.tempId)
-                        )
+                        requestDelete({
+                          itemName: pend.caption || pend.file.name,
+                          itemType: 'مرفق قيد الرفع',
+                          recoverable: true,
+                          impactNote: 'سيتم إزالة هذا الملف من قائمة المرفقات غير المحفوظة بعد.',
+                          onConfirm: () => {
+                            setPendingAttachments((prev) =>
+                              prev.filter((p) => p.tempId !== pend.tempId)
+                            );
+                          },
+                        })
                       }
                       className="p-1 text-rose-500 hover:bg-rose-50 rounded"
+                      title="إزالة المرفق"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -912,8 +963,18 @@ export const GpTopicEditorModal: React.FC<GpTopicEditorModalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => setReferences((prev) => prev.filter((r) => r.id !== ref.id))}
+                    onClick={() =>
+                      requestDelete({
+                        itemName: ref.title.trim() || ref.source.trim() || 'مرجع علمي',
+                        itemType: 'مرجع علمي داخل الموضوع',
+                        recoverable: false,
+                        onConfirm: () => {
+                          setReferences((prev) => prev.filter((r) => r.id !== ref.id));
+                        },
+                      })
+                    }
                     className="sm:col-span-1 p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg justify-self-end"
+                    title="حذف المرجع"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

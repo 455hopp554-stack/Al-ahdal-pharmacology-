@@ -25,6 +25,7 @@ import { analyzeGeneralPharmacologyInput } from '../utils/generalPharmacologyAi'
 import { RichTextEditor } from './RichTextEditor';
 import { GpTableBuilder } from './GpTableBuilder';
 import { GpMindMapEditor } from './GpMindMapViewer';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 
 interface GpAiImportModalProps {
   sections: GpSection[];
@@ -50,6 +51,7 @@ export const GpAiImportModal: React.FC<GpAiImportModalProps> = ({
   onClose,
   onImported,
 }) => {
+  const { requestDelete } = useConfirmDelete();
   const [step, setStep] = useState<'input' | 'review'>('input');
   const [rawText, setRawText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
@@ -363,8 +365,19 @@ export const GpAiImportModal: React.FC<GpAiImportModalProps> = ({
                       <span>{f.name}</span>
                       <button
                         type="button"
-                        onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
+                        onClick={() =>
+                          requestDelete({
+                            itemName: f.name,
+                            itemType: 'ملف مرفق للتحليل',
+                            recoverable: true,
+                            impactNote: 'سيتم إزالة هذا الملف من قائمة التحليل فقط ولن يُحذف من جهازك.',
+                            onConfirm: () => {
+                              setFiles((prev) => prev.filter((_, i) => i !== idx));
+                            },
+                          })
+                        }
                         className="text-rose-500 hover:text-rose-700"
+                        title="إزالة الملف"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -613,8 +626,18 @@ export const GpAiImportModal: React.FC<GpAiImportModalProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => setKeyPoints((prev) => prev.filter((_, idx) => idx !== i))}
-                        className="p-1 text-rose-500"
+                        onClick={() =>
+                          requestDelete({
+                            itemName: kp.trim() || `نقطة مراجعة رقم ${i + 1}`,
+                            itemType: 'نقطة مراجعة مستخلصة',
+                            recoverable: false,
+                            onConfirm: () => {
+                              setKeyPoints((prev) => prev.filter((_, idx) => idx !== i));
+                            },
+                          })
+                        }
+                        className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded"
+                        title="حذف نقطة المراجعة"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

@@ -53,6 +53,7 @@ import {
   saveEmergencySale,
   updateEmergencyCatalogItem,
 } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import {
   createBarcodeScannerEngineState,
   decodeBarcodeFromImageFile,
@@ -129,6 +130,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
   onOpenDrugDetail,
 }) => {
   const [posMode, setPosMode] = useState<'sale' | 'catalog'>('sale');
+  const { requestDelete } = useConfirmDelete();
   const [cart, setCart] = useState<PosCartItem[]>([]);
   const [saleNotes, setSaleNotes] = useState('');
   const [showSaleNotes, setShowSaleNotes] = useState(false);
@@ -2414,11 +2416,20 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            setCart((prev) => prev.filter((x) => x.tempId !== item.tempId));
-                            setExpandedItemIds((prev) => {
-                              const next = new Set(prev);
-                              next.delete(item.tempId);
-                              return next;
+                            const label = getEmergencyItemDisplayName(item);
+                            void requestDelete({
+                              itemName: label,
+                              itemType: 'صنف في سلة الكاشير',
+                              impactNote: 'سيُزال من الفاتورة الحالية فقط قبل حفظها.',
+                              recoverable: false,
+                              onConfirm: () => {
+                                setCart((prev) => prev.filter((x) => x.tempId !== item.tempId));
+                                setExpandedItemIds((prev) => {
+                                  const next = new Set(prev);
+                                  next.delete(item.tempId);
+                                  return next;
+                                });
+                              },
                             });
                           }}
                           className="w-10 h-10 -mt-1 -ml-1 rounded-xl flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition shrink-0"

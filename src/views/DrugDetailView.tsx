@@ -79,6 +79,7 @@ import {
   updateDrugPriceOnly,
   type BarcodeConflictInfo,
 } from '../db/database';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import {
   appendPriceHistoryEntry,
   evaluateSafePriceApplication,
@@ -124,6 +125,7 @@ import { BarcodeSvgVector, RealBarcodeDisplay } from '../components/RealBarcodeD
 import { generateBarcodeSpec } from '../utils/barcodeGenerator';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { CrossCategoryNotice } from '../components/CrossCategoryNotice';
+import { CloneCategorySearchSelect } from '../components/CloneCategorySearchSelect';
 import {
   DrugImageStudioModal,
   type StudioSavePayload,
@@ -309,10 +311,9 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   const [bcConflict, setBcConflict] = useState<BarcodeConflictInfo | null>(null);
   const [bcError, setBcError] = useState('');
   const [bcBusy, setBcBusy] = useState(false);
-  const [confirmDeleteBarcodeId, setConfirmDeleteBarcodeId] = useState<string | null>(null);
+  const { requestDelete } = useConfirmDelete();
   const [studioOpen, setStudioOpen] = useState(false);
   const [aiCompletionOpen, setAiCompletionOpen] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showAltDiscover, setShowAltDiscover] = useState(false);
   const [sfdaMeta, setSfdaMeta] = useState<DrugOfficialPriceMeta | null>(null);
   const [pricePreviewMeta, setPricePreviewMeta] = useState<DrugOfficialPriceMeta | null>(null);
@@ -364,7 +365,6 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   useEffect(() => {
     setBcFormOpen(false);
     setBcEditTarget(null);
-    setConfirmDeleteBarcodeId(null);
     setBcError('');
     setBcConflict(null);
   }, [drug.id]);
@@ -483,13 +483,21 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   };
 
   const handleDeleteFieldTranslation = async (tr: DrugFieldTranslation) => {
-    await deleteDrugFieldTranslation(tr.id);
-    setTranslationsMap((prev) => {
-      const next = { ...prev };
-      delete next[tr.fieldKey];
-      return next;
+    await requestDelete({
+      itemName: tr.fieldKey || 'الترجمة الشخصية',
+      itemType: 'ترجمة شخصية لحقل دواء',
+      outcomeNote: 'ستُحذف الترجمة المحفوظة من حسابك فقط مع بقاء النص الأصلي للدواء دون تغيير.',
+      recoverable: false,
+      onConfirm: async () => {
+        await deleteDrugFieldTranslation(tr.id);
+        setTranslationsMap((prev) => {
+          const next = { ...prev };
+          delete next[tr.fieldKey];
+          return next;
+        });
+        await onDataChanged();
+      },
     });
-    await onDataChanged();
   };
 
   const handleApprovePublicFieldTranslation = async (payload: ApprovedTranslationPayload) => {
@@ -513,13 +521,21 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   };
 
   const handleDeletePublicFieldTranslation = async (tr: DrugFieldTranslation) => {
-    await deletePublicDrugFieldTranslationLazy(drug.id, tr.fieldKey);
-    setPublicTranslationsMap((prev) => {
-      const next = { ...prev };
-      delete next[tr.fieldKey];
-      return next;
+    await requestDelete({
+      itemName: tr.fieldKey || 'الترجمة العامة',
+      itemType: 'ترجمة عامة منشورة',
+      impactNote: 'هذه ترجمة عامة قد تظهر لبقية المستخدمين عند عرض هذا الدواء.',
+      recoverable: false,
+      onConfirm: async () => {
+        await deletePublicDrugFieldTranslationLazy(drug.id, tr.fieldKey);
+        setPublicTranslationsMap((prev) => {
+          const next = { ...prev };
+          delete next[tr.fieldKey];
+          return next;
+        });
+        await onDataChanged();
+      },
     });
-    await onDataChanged();
   };
 
   const renderTranslator = (
@@ -743,9 +759,30 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   };
 
   const handleConfirmDelete = async () => {
-    await deleteDrug(drug.id);
-    await onDataChanged();
-    onBack();
+    const imgCount = drug.images.length;
+    const notesCount = drugNotes.length;
+    const interactionsCount = drug.interactions.length;
+    const impacts: string[] = [];
+    if (imgCount > 0) impacts.push(`${imgCount} صورة`);
+    if (notesCount > 0) impacts.push(`${notesCount} ملاحظة`);
+    if (interactionsCount > 0) impacts.push(`${interactionsCount} تداخل دوائي`);
+    const linkedOtherCopiesCount = Math.max(0, occupiedCategoryIds.size - 1);
+    if (linkedOtherCopiesCount > 0) {
+      impacts.push(`توجد ${linkedOtherCopiesCount} نسخة مستقلة أخرى في تصنيفات أخرى لن تتأثر بالحذف`);
+    }
+
+    await requestDelete({
+      itemName: displayBrand,
+      itemType: 'دواء',
+      impactNote: impacts.length > 0 ? impacts.join(' · ') : undefined,
+      outcomeNote: 'سيُحذف هذا الدواء مع ملفاته المرفقة. يمكنك التراجع عن الحذف عبر سجل العمليات خلال الجلسة.',
+      recoverable: true,
+      onConfirm: async () => {
+        await deleteDrug(drug.id);
+        await onDataChanged();
+        onBack();
+      },
+    });
   };
 
   const handleAddNote = async (e: React.FormEvent) => {
@@ -913,7 +950,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowDeleteConfirm(true)}
+            onClick={() => void handleConfirmDelete()}
             className="p-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
             title="حذف الدواء"
             aria-label="حذف الدواء"
@@ -1746,7 +1783,6 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                     <div className="space-y-2.5 pt-1">
                       {drug.barcodes.map((bc) => {
                         const st = BARCODE_STATUS_META[bc.status || 'current'];
-                        const isConfirmingDel = confirmDeleteBarcodeId === bc.id;
                         return (
                           <div
                             key={bc.id}
@@ -1831,43 +1867,31 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                                 <Edit3 className="w-3 h-3" />
                                 تعديل
                               </button>
-                              {isConfirmingDel ? (
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={bcBusy}
-                                    onClick={async () => {
+                              <button
+                                type="button"
+                                disabled={bcBusy}
+                                onClick={() => {
+                                  void requestDelete({
+                                    itemName: bc.code,
+                                    itemType: 'باركود مرتبط بالدواء',
+                                    impactNote: `مرتبط بالدواء «${displayBrand}». قد يؤثر ذلك على البحث والمسح السريع لهذا الكود.`,
+                                    recoverable: false,
+                                    onConfirm: async () => {
                                       setBcBusy(true);
                                       try {
                                         await deleteDrugBarcode(bc.id);
-                                        setConfirmDeleteBarcodeId(null);
                                         await onDataChanged();
                                       } finally {
                                         setBcBusy(false);
                                       }
-                                    }}
-                                    className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold"
-                                  >
-                                    تأكيد الحذف
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteBarcodeId(null)}
-                                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300"
-                                  >
-                                    إلغاء
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteBarcodeId(bc.id)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 hover:bg-rose-50 text-[11px] font-medium text-rose-600 dark:text-rose-400"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  حذف
-                                </button>
-                              )}
+                                    },
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 hover:bg-rose-50 text-[11px] font-medium text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                حذف
+                              </button>
                             </div>
                           </div>
                         );
@@ -2381,9 +2405,18 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={async () => {
-                          await unlinkAlternatives(drug.id, alt.id);
-                          await onDataChanged();
+                        onClick={() => {
+                          void requestDelete({
+                            itemName: alt.brandName || alt.genericName || 'البديل',
+                            itemType: 'رابط بديل دوائي',
+                            impactNote: `سيُفك الارتباط بين «${displayBrand}» وهذا البديل دون حذف أي من الدواءين.`,
+                            recoverable: false,
+                            successMessage: `تم إلغاء ربط البديل «${alt.brandName || alt.genericName}» بنجاح`,
+                            onConfirm: async () => {
+                              await unlinkAlternatives(drug.id, alt.id);
+                              await onDataChanged();
+                            },
+                          });
                         }}
                         className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 shrink-0"
                         title="إلغاء ربط البديل"
@@ -2581,9 +2614,17 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await deleteNote(n.id);
-                        await onDataChanged();
+                      onClick={() => {
+                        void requestDelete({
+                          itemName: n.title || 'ملاحظة سريرية',
+                          itemType: 'ملاحظة دواء',
+                          impactNote: `مرتبطة بالدواء «${displayBrand}».`,
+                          recoverable: true,
+                          onConfirm: async () => {
+                            await deleteNote(n.id);
+                            await onDataChanged();
+                          },
+                        });
                       }}
                       className="p-1.5 text-slate-400 hover:text-rose-600"
                       title="حذف الملاحظة"
@@ -2804,46 +2845,11 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
         </div>
       </div>
 
-      {/* Delete Confirmation Modal */}
-      {showDeleteConfirm && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
-            <div className="flex items-center gap-3 text-rose-600">
-              <AlertTriangle className="w-6 h-6 shrink-0" />
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                تأكيد حذف الدواء
-              </h3>
-            </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              هل أنت متأكد من حذف الدواء <strong>{displayBrand}</strong> نهائياً مع صوره وتداخلاته وملاحظاته؟ لا يمكن التراجع عن هذا الإجراء.
-            </p>
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowDeleteConfirm(false)}
-                className="px-4 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold"
-              >
-                حذف نهائي
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Delete handled by unified DoubleConfirmDeleteProvider */}
 
       {cloneModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-4 pt-6 sm:pt-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           dir="rtl"
@@ -2853,7 +2859,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
             }
           }}
         >
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl my-auto">
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2897,22 +2903,17 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                 >
                   اختر التصنيف الجديد
                 </label>
-                <select
+                <CloneCategorySearchSelect
                   id="clone-target-category"
+                  availableCategories={availableCloneCategories}
+                  allCategories={categories}
                   value={cloneTargetCategoryId}
-                  onChange={(e) => {
-                    setCloneTargetCategoryId(e.target.value);
+                  disabled={cloningCopy}
+                  onChange={(nextCategoryId) => {
+                    setCloneTargetCategoryId(nextCategoryId);
                     setCloneError('');
                   }}
-                  disabled={cloningCopy}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                >
-                  {availableCloneCategories.map((item) => (
-                    <option key={item.category.id} value={item.category.id}>
-                      {buildCategoryPathLabel(item.category.id, categories)}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             )}
 

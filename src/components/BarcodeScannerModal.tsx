@@ -29,6 +29,7 @@ import {
 import type { DrugFull } from '../types/pharmacology';
 import type { SfdaPriceLookupResult } from '../types/smartEntry';
 import { addDrugBarcode, findDrugByBarcode } from '../db/database';
+import { useConfirmDelete } from './DoubleConfirmDeleteProvider';
 import { barcodesMatch, parseGS1Barcode, type ParsedGS1Data } from '../utils/gs1Parser';
 import { lookupSfdaPriceByBarcodeOrDrug } from '../utils/sfdaPriceTracker';
 import {
@@ -170,6 +171,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [continuousMode, setContinuousMode] = useState(false);
   const continuousModeRef = useRef(continuousMode);
   continuousModeRef.current = continuousMode;
+  const { requestDelete } = useConfirmDelete();
   const [continuousScans, setContinuousScans] = useState<ContinuousScanItem[]>([]);
 
   const [scanSuccessFlash, setScanSuccessFlash] = useState(false);
@@ -1743,7 +1745,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setContinuousScans([])}
+                  onClick={() => {
+                    void requestDelete({
+                      itemName: `سجل المسح المتتابع (${continuousScans.length} عملية)`,
+                      itemType: 'سجل مسح باركود',
+                      bulkSummary: { count: continuousScans.length },
+                      impactNote: 'لن يؤثر على أي دواء محفوظ في قاعدة البيانات.',
+                      recoverable: false,
+                      onConfirm: () => {
+                        setContinuousScans([]);
+                      },
+                    });
+                  }}
                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline"
                 >
                   <Trash2 className="w-3 h-3" />

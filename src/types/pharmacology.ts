@@ -310,6 +310,8 @@ export type AppView =
   | 'categories'
   | 'drugs'
   | 'companies'
+  | 'pregnancy-drugs'
+  | 'pediatric-drugs'
   | 'alternatives'
   | 'drug-detail'
   | 'drug-form'
