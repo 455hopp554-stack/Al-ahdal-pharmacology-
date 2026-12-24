@@ -32,6 +32,7 @@ import {
   type PriceUpdateScheduleTarget,
 } from '../utils/countryMarketSettings';
 import { clearClientPriceLookupCache } from '../utils/sfdaPriceTracker';
+import { BarcodeAudioSettingsCard } from '../components/BarcodeAudioSettingsCard';
 
 interface SettingsViewProps {
   userLabel?: string;
@@ -595,6 +596,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </section>
+
+          <BarcodeAudioSettingsCard />
         </div>
       </div>
     </div>

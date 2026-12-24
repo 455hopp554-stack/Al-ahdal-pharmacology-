@@ -25,10 +25,23 @@ export function buildCategoryTree(
   categories: Category[],
   drugs: DrugFull[]
 ): CategoryTreeNode[] {
-  const directCountMap = new Map<string, number>();
+  const directDrugIdsMap = new Map<string, Set<string>>();
+  const addDirect = (catId: string, drugId: string) => {
+    let set = directDrugIdsMap.get(catId);
+    if (!set) {
+      set = new Set<string>();
+      directDrugIdsMap.set(catId, set);
+    }
+    set.add(drugId);
+  };
   for (const d of drugs) {
     if (d.categoryId) {
-      directCountMap.set(d.categoryId, (directCountMap.get(d.categoryId) || 0) + 1);
+      addDirect(d.categoryId, d.id);
+    }
+    if (Array.isArray(d.linkedCategoryIds)) {
+      for (const linkedId of d.linkedCategoryIds) {
+        if (linkedId) addDirect(linkedId, d.id);
+      }
     }
   }
 
@@ -43,36 +56,52 @@ export function buildCategoryTree(
     arr.sort(compareCategoriesByOrder);
   }
 
-  const buildNode = (cat: Category, depth: number, visited: Set<string>): CategoryTreeNode => {
+  const buildNode = (
+    cat: Category,
+    depth: number,
+    visited: Set<string>
+  ): { node: CategoryTreeNode; uniqueIds: Set<string> } => {
+    const directSet = directDrugIdsMap.get(cat.id);
+    const directDrugCount = directSet ? directSet.size : 0;
     if (visited.has(cat.id)) {
+      const uniqueIds = new Set<string>(directSet);
       return {
-        category: cat,
-        children: [],
-        directDrugCount: directCountMap.get(cat.id) || 0,
-        totalDrugCount: directCountMap.get(cat.id) || 0,
-        depth,
+        node: {
+          category: cat,
+          children: [],
+          directDrugCount,
+          totalDrugCount: uniqueIds.size,
+          depth,
+        },
+        uniqueIds,
       };
     }
     const nextVisited = new Set(visited);
     nextVisited.add(cat.id);
 
     const rawChildren = childrenByParent.get(cat.id) || [];
-    const children = rawChildren.map((child) => buildNode(child, depth + 1, nextVisited));
-    const directDrugCount = directCountMap.get(cat.id) || 0;
-    const totalDrugCount =
-      directDrugCount + children.reduce((sum, ch) => sum + ch.totalDrugCount, 0);
+    const uniqueIds = new Set<string>(directSet);
+    const children: CategoryTreeNode[] = [];
+    for (const child of rawChildren) {
+      const built = buildNode(child, depth + 1, nextVisited);
+      children.push(built.node);
+      for (const id of built.uniqueIds) uniqueIds.add(id);
+    }
 
     return {
-      category: cat,
-      children,
-      directDrugCount,
-      totalDrugCount,
-      depth,
+      node: {
+        category: cat,
+        children,
+        directDrugCount,
+        totalDrugCount: uniqueIds.size,
+        depth,
+      },
+      uniqueIds,
     };
   };
 
   const roots = childrenByParent.get(null) || [];
-  return roots.map((root) => buildNode(root, 0, new Set()));
+  return roots.map((root) => buildNode(root, 0, new Set()).node);
 }
 
 const categoryMapCache = new WeakMap<Category[], Map<string, Category>>();

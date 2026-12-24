@@ -85,8 +85,10 @@ export interface Drug {
   marketingCompany?: string;
   packagingCompany?: string;
   registrationNumber?: string;
-  // Optional internal reference grouping completely independent copies of the same drug across different categories.
+  // Optional internal reference grouping completely independent legacy copies of the same drug across different categories.
   categoryGroupId?: string;
+  // Additional secondary category IDs linked to this single drug record (zero data/image duplication).
+  linkedCategoryIds?: string[];
   createdAt: string;
   updatedAt: string;
 }

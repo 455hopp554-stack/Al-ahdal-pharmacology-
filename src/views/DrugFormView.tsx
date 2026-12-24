@@ -62,12 +62,12 @@ import {
 } from '../services/cloudSyncLazy';
 import {
   capitalizeFirstLetter,
-  cloneDrugToCategory,
   deleteDrugFieldTranslation,
   DrugConflictError,
   generateId,
   getDrugFieldTranslations,
   getPublicDrugFieldTranslations,
+  linkDrugToCategories,
   saveCategory,
   saveDrug,
   saveDrugFieldTranslation,
@@ -133,6 +133,7 @@ import { BlobImage } from '../components/BlobImage';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { CameraCaptureModal, type CameraCaptureEnhancedPayload } from '../components/CameraCaptureModal';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
+import { unlockScannerAudio } from '../utils/barcodeAudio';
 import { RealBarcodeDisplay } from '../components/RealBarcodeDisplay';
 import {
   DrugImageStudioModal,
@@ -3046,9 +3047,11 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
     setError('');
     const activeVer = conflictVerification;
     try {
-      const newDrugId = await cloneDrugToCategory(sourceDrugId, targetCatId);
+      if (targetCatId) {
+        await linkDrugToCategories(sourceDrugId, [targetCatId]);
+      }
       if (activeVer) {
-        void releaseServerIntakeLockClient(activeVer.lockToken, true, newDrugId);
+        void releaseServerIntakeLockClient(activeVer.lockToken, true, sourceDrugId);
       }
       setConflictModalOpen(false);
       setConflictVerification(null);
@@ -3057,10 +3060,10 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
       void clearDraftImages('form');
       onClearSmartDraft?.();
       await onDataChanged?.();
-      onSaved(newDrugId);
+      onSaved(sourceDrugId);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'تعذر نسخ ملف الدواء إلى التصنيف الجديد.'
+        err instanceof Error ? err.message : 'تعذر ربط الدواء بالتصنيف الجديد.'
       );
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
@@ -4207,6 +4210,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  unlockScannerAudio();
                   setBarcodeScannerTarget('primary');
                   setBarcodeModalOpen(true);
                 }}
@@ -4404,6 +4408,7 @@ export const DrugFormView: React.FC<DrugFormViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            unlockScannerAudio();
                             setBarcodeScannerTarget('extra');
                             setBarcodeModalOpen(true);
                           }}

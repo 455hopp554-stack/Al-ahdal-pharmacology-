@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Tag,
   Trash2,
@@ -42,10 +43,13 @@ import {
 import {
   createScanBeepGuard,
   isScannerSoundEnabled,
-  playCashierBeep,
+  notifyBarcodeScanError,
+  notifyBarcodeScanSuccess,
   setScannerSoundEnabled,
+  subscribeScannerAudioSettings,
   unlockScannerAudio,
 } from '../utils/barcodeAudio';
+import { BarcodeAudioSettingsCard } from './BarcodeAudioSettingsCard';
 import { RealBarcodeDisplay } from './RealBarcodeDisplay';
 
 export type BarcodeScannerMode =
@@ -153,7 +157,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const isUnmountedOrClosedRef = useRef(false);
   const cameraSessionIdRef = useRef(0);
   const engineStateRef = useRef(createBarcodeScannerEngineState());
-  const beepGuardRef = useRef(createScanBeepGuard(1900, 700));
+  const beepGuardRef = useRef(createScanBeepGuard(1800, 550));
   const flashTimerRef = useRef<number | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
@@ -165,6 +169,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [facingPreference, setFacingPreference] = useState<'environment' | 'user'>('environment');
 
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => isScannerSoundEnabled());
+  const [soundSettingsOpen, setSoundSettingsOpen] = useState(false);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
 
@@ -330,25 +335,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       const parsed = decodedMeta?.gs1 || parseGS1Barcode(trimmed);
       const cleanBarcode = parsed.primaryCode || trimmed;
 
-      // In continuous multi-scan mode, avoid double-processing the exact same barcode while held in frame
+      // Deduplicate continuous live-frame reads of the exact same barcode while allowing rapid next-barcode scans
       const isLiveFrame = Boolean(decodedMeta && !decodedMeta.pass.startsWith('image'));
-      if (continuousModeRef.current && mode === 'lookup' && isLiveFrame) {
-        if (!beepGuardRef.current.shouldBeep(cleanBarcode)) {
-          return;
-        }
-      } else if (decodedMeta) {
-        if (beepGuardRef.current.shouldBeep(cleanBarcode) && soundEnabledRef.current) {
-          playCashierBeep();
-        }
+      if (isLiveFrame && !beepGuardRef.current.shouldBeep(cleanBarcode)) {
+        return;
       }
 
+      // Fast synchronous in-memory match check for instant zero-lag audio feedback
+      const syncMatch = drugs.find(
+        (d) => d.id !== (mode === 'assign' ? editingDrugId : undefined) && doesDrugMatchBarcode(d, parsed)
+      );
+
       if (continuousModeRef.current && mode === 'lookup') {
-        if (!isLiveFrame && soundEnabledRef.current) {
-          playCashierBeep();
-        } else if (isLiveFrame && soundEnabledRef.current) {
-          // shouldBeep already returned true above and marked this scan timestamp
-          playCashierBeep();
-        }
         triggerDetectionFlash(decodedMeta?.detectedBox);
         setScannedCode(cleanBarcode);
         setManualCode(cleanBarcode);
@@ -369,7 +367,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           errorMessage: '',
         }));
 
-        const matched = await findLocalMatch(parsed);
+        const matched = syncMatch || (await findLocalMatch(parsed));
+        if (matched) {
+          notifyBarcodeScanSuccess();
+        } else {
+          notifyBarcodeScanError();
+        }
         setContinuousScans((prev) => [
           {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -414,44 +417,51 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       }));
 
       if (mode === 'batch') {
-        const matchedDrug = await findLocalMatch(parsed);
+        notifyBarcodeScanSuccess();
+        const matchedDrug = syncMatch || (await findLocalMatch(parsed));
         onScanBatchGS1?.(parsed, matchedDrug);
         onClose();
         return;
       }
 
       if (mode === 'assign') {
-        const dup = await findLocalMatch(parsed, editingDrugId);
+        const dup = syncMatch || (await findLocalMatch(parsed, editingDrugId));
         if (dup) {
+          notifyBarcodeScanError();
           setAssignDuplicateDrug(dup);
           scanLockedRef.current = false;
           return;
         }
+        notifyBarcodeScanSuccess();
         onAssignBarcode?.(cleanBarcode);
         onClose();
         return;
       }
 
-      const matched = await findLocalMatch(parsed);
+      const matched = syncMatch || (await findLocalMatch(parsed));
 
       if (mode === 'verify-or-lookup') {
         if (matched && currentDrugId && matched.id === currentDrugId) {
+          notifyBarcodeScanSuccess();
           setVerifyMatchedCurrent(true);
           scanLockedRef.current = false;
           return;
         }
         if (matched && onSelectDrug) {
+          notifyBarcodeScanSuccess();
           onSelectDrug(matched.id);
           onClose();
           return;
         }
+        notifyBarcodeScanError();
         void runSfdaPriceLookup(cleanBarcode);
         scanLockedRef.current = false;
         return;
       }
 
       if (mode === 'smart-lookup') {
-        const matchedDrug = await findLocalMatch(parsed);
+        notifyBarcodeScanSuccess();
+        const matchedDrug = matched;
         onSmartBarcodeDetected?.(cleanBarcode, parsed, matchedDrug);
         onClose();
         return;
@@ -459,16 +469,20 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
       // mode === 'lookup' (Single scan — display matched result clearly or navigate)
       if (matched) {
+        notifyBarcodeScanSuccess();
         scanLockedRef.current = false;
         return;
       }
+      notifyBarcodeScanError();
       void runSfdaPriceLookup(cleanBarcode);
       scanLockedRef.current = false;
     },
     [
       mode,
+      drugs,
       editingDrugId,
       currentDrugId,
+      doesDrugMatchBarcode,
       findLocalMatch,
       onAssignBarcode,
       onScanBatchGS1,
@@ -882,14 +896,28 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       }
     };
 
+    const handleGestureUnlock = () => {
+      unlockScannerAudio();
+    };
+    const unsubscribeAudio = subscribeScannerAudioSettings(() => {
+      setSoundEnabled(isScannerSoundEnabled());
+    });
+
     window.addEventListener('pagehide', handlePageExit);
+    window.addEventListener('pointerdown', handleGestureUnlock, { passive: true });
+    window.addEventListener('touchstart', handleGestureUnlock, { passive: true });
+    window.addEventListener('keydown', handleGestureUnlock, { passive: true });
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       isUnmountedOrClosedRef.current = true;
       cameraSessionIdRef.current += 1;
       window.cancelAnimationFrame(rafId);
+      unsubscribeAudio();
       window.removeEventListener('pagehide', handlePageExit);
+      window.removeEventListener('pointerdown', handleGestureUnlock);
+      window.removeEventListener('touchstart', handleGestureUnlock);
+      window.removeEventListener('keydown', handleGestureUnlock);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current);
@@ -946,12 +974,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     if (!file) return;
 
     setCameraError('');
+    unlockScannerAudio();
     setDecodingImage(true);
     try {
       const decoded = await decodeBarcodeFromImageFile(file);
       scanLockedRef.current = false;
       await handleResolvedBarcode(decoded.rawText, decoded);
     } catch (err) {
+      notifyBarcodeScanError();
       const msg =
         err instanceof Error && err.message
           ? `${err.message}. جرّب تقريب الصورة أو التأكد من الإضاءة وإعادة المحاولة.`
@@ -987,7 +1017,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setSoundEnabled(next);
     setScannerSoundEnabled(next);
     if (next) {
-      playCashierBeep(true);
+      notifyBarcodeScanSuccess({ force: true });
     }
   };
 
@@ -1101,6 +1131,24 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
             <button
               type="button"
+              onClick={() => {
+                unlockScannerAudio();
+                setSoundSettingsOpen((prev) => !prev);
+              }}
+              title="ضبط مستوى صوت الباركود وتجربته"
+              aria-expanded={soundSettingsOpen}
+              className={`p-1.5 sm:p-2 rounded-lg border transition-colors shrink-0 ${
+                soundSettingsOpen
+                  ? 'border-sky-400 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              aria-label="إعدادات صوت الباركود"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={handleClose}
               className="p-1.5 sm:p-2 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
               aria-label="إغلاق"
@@ -1109,6 +1157,13 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Collapsible quick barcode audio settings */}
+        {soundSettingsOpen && (
+          <div className="px-3.5 pt-3 sm:px-5 shrink-0">
+            <BarcodeAudioSettingsCard compact />
+          </div>
+        )}
 
         {/* Body */}
         <div className="p-3.5 sm:p-5 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
@@ -1458,6 +1513,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && manualCode.trim()) {
                     e.preventDefault();
+                    unlockScannerAudio();
                     void handleResolvedBarcode(manualCode);
                   }
                 }}
@@ -1467,7 +1523,10 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               <button
                 type="button"
                 disabled={!manualCode.trim()}
-                onClick={() => void handleResolvedBarcode(manualCode)}
+                onClick={() => {
+                  unlockScannerAudio();
+                  void handleResolvedBarcode(manualCode);
+                }}
                 className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold disabled:opacity-40 shrink-0"
               >
                 {mode === 'assign' ? 'اعتماد' : 'بحث'}

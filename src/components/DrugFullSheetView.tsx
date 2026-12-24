@@ -528,6 +528,10 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                   drug={drug}
                   allDrugs={allDrugs}
                   categories={categories}
+                  onOpenCategory={(catId) => {
+                    onClose();
+                    onOpenCategory(catId);
+                  }}
                   onOpenDrug={(id) => {
                     onClose();
                     onOpenDetail(id);
@@ -765,6 +769,10 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                       drug={drug}
                       allDrugs={allDrugs}
                       categories={categories}
+                      onOpenCategory={(catId) => {
+                        onClose();
+                        onOpenCategory(catId);
+                      }}
                       onOpenDrug={(id) => {
                         onClose();
                         onOpenDetail(id);

@@ -188,7 +188,7 @@ service cloud.firestore {
           'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
           'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
           'overdose', 'monitoringParameters', 'marketingCompany', 'packagingCompany', 'registrationNumber',
-          'categoryGroupId',
+          'categoryGroupId', 'linkedCategoryIds',
           'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
         ])
         && data.id == drugId
@@ -196,6 +196,15 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && (!('categoryId' in data) || isOptionalIdOrNull(data.categoryId))
         && (!('categoryGroupId' in data) || isOptionalIdOrNull(data.categoryGroupId))
+        && (
+          !('linkedCategoryIds' in data) ||
+          data.linkedCategoryIds == null ||
+          (
+            data.linkedCategoryIds is list
+            && data.linkedCategoryIds.size() <= 100
+            && (data.linkedCategoryIds.size() == 0 || isValidId(data.linkedCategoryIds[0]))
+          )
+        )
         && isValidDrugCoreFields(data)
         && isValidDrugDosingFields(data)
         && isValidDrugClinicalFields(data)
@@ -870,10 +879,12 @@ service cloud.firestore {
               'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
               'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
               'overdose', 'monitoringParameters', 'marketingCompany', 'packagingCompany', 'registrationNumber',
-              'categoryGroupId',
+              'categoryGroupId', 'linkedCategoryIds',
               'deleted', 'updatedAt', 'serverUpdatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedCategoryIds', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'linkedCategoryIds', 'updatedAt', 'serverUpdatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['categoryGroupId', 'updatedAt', 'serverUpdatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
           );

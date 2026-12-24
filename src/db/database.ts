@@ -67,6 +67,7 @@ import {
 import { isUndoSuspended, pushDbUndoEntry, withUndoSuspended } from '../utils/undoManager';
 import { hasRichTextContent } from '../utils/richText';
 import { compareCategoriesByOrder } from '../utils/categoriesTree';
+import { getAllDrugCategoryIds, normalizeLinkedCategoryIds } from '../utils/multiCategoryDrug';
 import { INITIAL_GP_SECTIONS, INITIAL_GP_TOPICS } from '../data/generalPharmacologySeed';
 import { formatEnglishMedicalText, formatRichHtmlEnglishText } from '../utils/englishAutoCap';
 import {
@@ -1394,9 +1395,33 @@ export async function deleteCategorySafely(
       .filter((c) => affectedCategoryIds.has(c.id))
       .map((c) => ({ ...c }));
     const allDrugs = await db.getAll('drugs');
-    const drugsToDelete = allDrugs.filter(
-      (d) => d.categoryId && affectedCategoryIds.has(d.categoryId)
-    );
+    // Only permanently delete drugs whose ALL categories live inside affectedCategoryIds.
+    // Drugs that are ALSO linked to categories outside affectedCategoryIds simply have the
+    // deleted category links stripped so they survive intact in their remaining categories!
+    const drugsToDelete: Drug[] = [];
+    const drugsToStripLinks: Array<{ before: Drug; after: Drug }> = [];
+    for (const d of allDrugs) {
+      const catIds = getAllDrugCategoryIds(d);
+      if (catIds.length === 0) continue;
+      const inAffected = catIds.filter((cid) => affectedCategoryIds.has(cid));
+      if (inAffected.length === 0) continue;
+      const outsideAffected = catIds.filter((cid) => !affectedCategoryIds.has(cid));
+      if (outsideAffected.length === 0) {
+        drugsToDelete.push(d);
+      } else {
+        const nextPrimary = outsideAffected[0];
+        const nextLinked = normalizeLinkedCategoryIds(nextPrimary, outsideAffected.slice(1));
+        drugsToStripLinks.push({
+          before: { ...d },
+          after: {
+            ...d,
+            categoryId: nextPrimary,
+            linkedCategoryIds: nextLinked.length > 0 ? nextLinked : undefined,
+            updatedAt: now,
+          },
+        });
+      }
+    }
     const drugSnapshots: FullDrugRestoreSnapshot[] = [];
     if (!isUndoSuspended()) {
       for (const d of drugsToDelete) {
@@ -1410,6 +1435,22 @@ export async function deleteCategorySafely(
         await deleteDrug(d.id, false);
       }
     });
+    if (drugsToStripLinks.length > 0) {
+      const stripTx = db.transaction('drugs', 'readwrite');
+      for (const item of drugsToStripLinks) {
+        await stripTx.store.put(item.after);
+      }
+      await stripTx.done;
+      await queueSyncEntries(
+        drugsToStripLinks.map((item) => ({
+          entityType: 'drugs' as const,
+          entityId: item.after.id,
+          action: 'upsert' as const,
+          updatedAt: now,
+          baseUpdatedAt: item.before.updatedAt,
+        }))
+      );
+    }
     const tx = db.transaction('categories', 'readwrite');
     for (const cid of affectedCategoryIds) {
       await tx.store.delete(cid);
@@ -1493,17 +1534,44 @@ export async function deleteCategorySafely(
   await catTx.store.delete(categoryId);
   await catTx.done;
 
-  // Move drugs directly inside categoryId to targetCatId
-  const drugsInCat = await db.getAllFromIndex('drugs', 'by-categoryId', categoryId);
+  // Move drugs referencing categoryId (primary OR linkedCategoryIds) safely
+  const allDrugsForMove = await db.getAll('drugs');
+  const drugsInCat = allDrugsForMove.filter(
+    (d) =>
+      d.categoryId === categoryId ||
+      (Array.isArray(d.linkedCategoryIds) && d.linkedCategoryIds.includes(categoryId))
+  );
   const drugsInCatBefore = drugsInCat.map((d) => ({ ...d }));
   if (drugsInCat.length > 0) {
     const drugTx = db.transaction('drugs', 'readwrite');
     for (const d of drugsInCat) {
-      await drugTx.store.put({
+      const remainingLinked = (d.linkedCategoryIds || []).filter((cid) => cid !== categoryId);
+      let nextPrimary: string | null = d.categoryId;
+      let nextLinkedPool: string[] = remainingLinked;
+      if (d.categoryId === categoryId) {
+        if (targetCatId) {
+          nextPrimary = targetCatId;
+        } else if (remainingLinked.length > 0) {
+          nextPrimary = remainingLinked[0];
+          nextLinkedPool = remainingLinked.slice(1);
+        } else {
+          nextPrimary = null;
+        }
+      } else if (targetCatId) {
+        nextLinkedPool = [...remainingLinked, targetCatId];
+      }
+      const normalizedNextLinked = normalizeLinkedCategoryIds(nextPrimary, nextLinkedPool);
+      const updatedRecord: Drug = {
         ...d,
-        categoryId: targetCatId,
+        categoryId: nextPrimary,
         updatedAt: now,
-      });
+      };
+      if (normalizedNextLinked.length > 0) {
+        updatedRecord.linkedCategoryIds = normalizedNextLinked;
+      } else {
+        delete updatedRecord.linkedCategoryIds;
+      }
+      await drugTx.store.put(updatedRecord);
     }
     await drugTx.done;
   }
@@ -1656,6 +1724,7 @@ export interface DrugSavePayload {
   packagingCompany?: string;
   registrationNumber?: string;
   categoryGroupId?: string;
+  linkedCategoryIds?: string[];
   ingredients: Array<{
     id?: string;
     name: string;
@@ -1773,6 +1842,7 @@ const DRUG_FIELD_LABELS: Record<keyof Drug, string> = {
   packagingCompany: 'الشركة المغلّفة',
   registrationNumber: 'رقم التسجيل الدوائي',
   categoryGroupId: 'معرّف مجموعة النسخ عبر التصنيفات',
+  linkedCategoryIds: 'التصنيفات المرتبطة الإضافية',
   createdAt: 'تاريخ الإضافة',
   updatedAt: 'تاريخ التحديث',
 };
@@ -2801,6 +2871,12 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
 
     const effectiveGroupId = (payload.categoryGroupId || existing?.categoryGroupId || '').trim() || undefined;
     const targetCatNorm = payload.categoryId || null;
+    const effectiveLinkedCategoryIds = normalizeLinkedCategoryIds(
+      targetCatNorm,
+      payload.linkedCategoryIds !== undefined
+        ? payload.linkedCategoryIds
+        : existing?.linkedCategoryIds
+    );
 
     // Guard: prevent moving an existing sibling copy into the exact same category as another copy of the same group
     if (existing && effectiveGroupId && (existing.categoryId || null) !== targetCatNorm) {
@@ -3109,6 +3185,7 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
     packagingCompany: fmtPlainOpt(payload.packagingCompany),
     registrationNumber: cleanOptionalText(payload.registrationNumber),
     ...(effectiveGroupId ? { categoryGroupId: effectiveGroupId } : {}),
+    ...(effectiveLinkedCategoryIds.length > 0 ? { linkedCategoryIds: effectiveLinkedCategoryIds } : {}),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -3417,12 +3494,214 @@ export async function saveDrug(payload: DrugSavePayload): Promise<string> {
 }
 
 /**
- * Creates a completely independent, full, lossless copy of an existing drug record inside a
- * different category. Every sub-record (ingredients, barcodes, raw uncompressed images/blobs,
- * interactions, alternatives, notes & note attachments, references, translations, and metadata)
- * receives fresh independent IDs so editing or deleting either copy NEVER affects the other.
- * Both records share only the immutable internal reference `categoryGroupId` so the blue
- * cross-category notice always reflects all categories containing copies of this drug.
+ * Links an existing single drug record to one or more additional categories
+ * WITHOUT creating any duplicate drug records, images, or attachments.
+ */
+export async function linkDrugToCategories(
+  drugId: string,
+  targetCategoryIds: string[]
+): Promise<{ linkedCount: number; alreadyLinkedCount: number; categoryIds: string[] }> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const drug = await db.get('drugs', drugId);
+    if (!drug) {
+      throw new Error('لم يتم العثور على ملف الدواء المطلوب ربطه.');
+    }
+
+    const cleanedTargets = Array.from(
+      new Set(
+        targetCategoryIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+    if (cleanedTargets.length === 0) {
+      throw new Error('يرجى اختيار تصنيف واحد على الأقل للربط.');
+    }
+
+    const allCategories = await db.getAll('categories');
+    const validCatMap = new Map(allCategories.map((c) => [c.id, c]));
+    for (const cid of cleanedTargets) {
+      if (!validCatMap.has(cid)) {
+        throw new Error('أحد التصنيفات المختارة لم يعد موجوداً.');
+      }
+    }
+
+    const existingCats = new Set(getAllDrugCategoryIds(drug));
+    const newlyAdded = cleanedTargets.filter((cid) => !existingCats.has(cid));
+    const alreadyLinkedCount = cleanedTargets.length - newlyAdded.length;
+
+    if (newlyAdded.length === 0) {
+      return {
+        linkedCount: 0,
+        alreadyLinkedCount,
+        categoryIds: Array.from(existingCats),
+      };
+    }
+
+    let nextPrimary = (drug.categoryId || '').trim() || null;
+    const pool = [...(drug.linkedCategoryIds || [])];
+    for (const cid of newlyAdded) {
+      if (!nextPrimary) {
+        nextPrimary = cid;
+      } else {
+        pool.push(cid);
+      }
+    }
+    const nextLinked = normalizeLinkedCategoryIds(nextPrimary, pool);
+    const now = new Date().toISOString();
+    const updated: Drug = {
+      ...drug,
+      categoryId: nextPrimary,
+      updatedAt: now,
+    };
+    if (nextLinked.length > 0) {
+      updated.linkedCategoryIds = nextLinked;
+    } else {
+      delete updated.linkedCategoryIds;
+    }
+
+    await db.put('drugs', updated);
+
+    const addedNames = newlyAdded
+      .map((cid) => {
+        const c = validCatMap.get(cid);
+        return (c?.nameAr || c?.nameEn || '').trim();
+      })
+      .filter(Boolean)
+      .join('، ');
+    const drugLabel = drug.brandName || drug.genericName || 'دواء';
+    const historyEntry: ChangeHistoryEntry = {
+      id: generateId(),
+      entityType: 'drug',
+      entityId: drug.id,
+      entityName: drugLabel,
+      action: 'link',
+      summary: `تم ربط الدواء «${drugLabel}» بتصنيفات إضافية (${newlyAdded.length}): ${addedNames || newlyAdded.join('، ')} دون تكرار البيانات أو الصور.`,
+      timestamp: now,
+    };
+    await db.put('changeHistory', historyEntry);
+
+    await queueSyncEntries([
+      {
+        entityType: 'drugs',
+        entityId: drug.id,
+        action: 'upsert',
+        updatedAt: now,
+        baseUpdatedAt: drug.updatedAt,
+      },
+      {
+        entityType: 'changeHistory',
+        entityId: historyEntry.id,
+        action: 'upsert',
+        updatedAt: now,
+        baseUpdatedAt: null,
+      },
+    ]);
+
+    return {
+      linkedCount: newlyAdded.length,
+      alreadyLinkedCount,
+      categoryIds: getAllDrugCategoryIds(updated),
+    };
+  });
+}
+
+/**
+ * Unlinks a drug from ONE specific category only.
+ * NEVER deletes the drug, its images, or its other category links.
+ * If removing the primary category, promotes the first remaining linked category to primary.
+ * If removing the last remaining category, leaves the drug unassigned (`categoryId: null`).
+ */
+export async function unlinkDrugFromCategory(
+  drugId: string,
+  categoryId: string
+): Promise<{ remainingCategoryIds: string[]; nextPrimaryCategoryId: string | null }> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const drug = await db.get('drugs', drugId);
+    if (!drug) {
+      throw new Error('لم يتم العثور على ملف الدواء.');
+    }
+
+    const targetId = (categoryId || '').trim();
+    if (!targetId) {
+      return {
+        remainingCategoryIds: getAllDrugCategoryIds(drug),
+        nextPrimaryCategoryId: drug.categoryId || null,
+      };
+    }
+
+    const allCats = getAllDrugCategoryIds(drug);
+    if (!allCats.includes(targetId)) {
+      return {
+        remainingCategoryIds: allCats,
+        nextPrimaryCategoryId: drug.categoryId || null,
+      };
+    }
+
+    const remaining = allCats.filter((cid) => cid !== targetId);
+    const nextPrimary = remaining.length > 0 ? remaining[0] : null;
+    const nextLinked = normalizeLinkedCategoryIds(nextPrimary, remaining.slice(1));
+    const now = new Date().toISOString();
+
+    const updated: Drug = {
+      ...drug,
+      categoryId: nextPrimary,
+      updatedAt: now,
+    };
+    if (nextLinked.length > 0) {
+      updated.linkedCategoryIds = nextLinked;
+    } else {
+      delete updated.linkedCategoryIds;
+    }
+
+    await db.put('drugs', updated);
+
+    const catRecord = await db.get('categories', targetId);
+    const catLabel = (catRecord?.nameAr || catRecord?.nameEn || targetId).trim();
+    const drugLabel = drug.brandName || drug.genericName || 'دواء';
+    const historyEntry: ChangeHistoryEntry = {
+      id: generateId(),
+      entityType: 'drug',
+      entityId: drug.id,
+      entityName: drugLabel,
+      action: 'unlink',
+      summary:
+        remaining.length === 0
+          ? `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» وأصبح غير مصنف دون حذف ملفه أو صوره.`
+          : `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» فقط مع إبقائه مرتبطاً بـ ${remaining.length} تصنيف آخر.`,
+      timestamp: now,
+    };
+    await db.put('changeHistory', historyEntry);
+
+    await queueSyncEntries([
+      {
+        entityType: 'drugs',
+        entityId: drug.id,
+        action: 'upsert',
+        updatedAt: now,
+        baseUpdatedAt: drug.updatedAt,
+      },
+      {
+        entityType: 'changeHistory',
+        entityId: historyEntry.id,
+        action: 'upsert',
+        updatedAt: now,
+        baseUpdatedAt: null,
+      },
+    ]);
+
+    return {
+      remainingCategoryIds: remaining,
+      nextPrimaryCategoryId: nextPrimary,
+    };
+  });
+}
+
+/**
+ * Legacy helper: creates a completely independent, full, lossless copy of an existing drug record inside a
+ * different category. Retained for backward compatibility; new UI actions use `linkDrugToCategories`.
  */
 export async function cloneDrugToCategory(
   sourceDrugId: string,
@@ -5641,6 +5920,25 @@ export async function mergeAndCleanupDuplicateDrugs(
       if (dupId === primary.id) continue;
       const dup = await db.get('drugs', dupId);
       if (!dup) continue;
+
+      // Preserve ALL unique categories (primary + linkedCategoryIds) from the merged duplicate!
+      const mergedCatSet = new Set<string>([
+        ...getAllDrugCategoryIds(updatedPrimary),
+        ...getAllDrugCategoryIds(dup),
+      ]);
+      const nextPrimaryCat = updatedPrimary.categoryId || (Array.from(mergedCatSet)[0] ?? null);
+      const nextLinkedCats = normalizeLinkedCategoryIds(nextPrimaryCat, Array.from(mergedCatSet));
+      const prevLinkedSig = JSON.stringify(normalizeLinkedCategoryIds(updatedPrimary.categoryId, updatedPrimary.linkedCategoryIds));
+      const nextLinkedSig = JSON.stringify(nextLinkedCats);
+      if (nextPrimaryCat !== updatedPrimary.categoryId || prevLinkedSig !== nextLinkedSig) {
+        updatedPrimary.categoryId = nextPrimaryCat;
+        if (nextLinkedCats.length > 0) {
+          updatedPrimary.linkedCategoryIds = nextLinkedCats;
+        } else {
+          delete updatedPrimary.linkedCategoryIds;
+        }
+        primaryChanged = true;
+      }
 
       // Fill missing text metadata on primary from duplicate
       const fillKeys: Array<keyof Drug> = [

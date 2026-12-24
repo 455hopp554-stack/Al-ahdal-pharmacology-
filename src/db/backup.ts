@@ -853,12 +853,27 @@ export async function restoreDatabaseBackup(
 
   for (const d of drugs) {
     const mappedCategoryId = d.categoryId ? (catIdMap.get(d.categoryId) ?? d.categoryId) : null;
+    const mappedLinkedIds = Array.isArray(d.linkedCategoryIds)
+      ? Array.from(
+          new Set(
+            d.linkedCategoryIds
+              .map((cid) => (typeof cid === 'string' ? (catIdMap.get(cid.trim()) ?? cid.trim()) : ''))
+              .filter((cid) => cid && cid !== mappedCategoryId)
+          )
+        )
+      : undefined;
     const candidateDrug: Drug = {
       ...d,
       brandName: capitalizeFirstLetter(d.brandName || ''),
       genericName: capitalizeFirstLetter(d.genericName || ''),
       categoryId: mappedCategoryId,
+      ...(mappedLinkedIds && mappedLinkedIds.length > 0
+        ? { linkedCategoryIds: mappedLinkedIds }
+        : {}),
     };
+    if (!mappedLinkedIds || mappedLinkedIds.length === 0) {
+      delete candidateDrug.linkedCategoryIds;
+    }
     const dupInfo = isDuplicateDrugForRestore(
       candidateDrug,
       workingDrugs,
@@ -1756,7 +1771,14 @@ export function exportDrugsCsv(drugs: DrugFull[], categories: Category[]): void 
       stripRichTextFormatting(drug.fullComposition || ''),
       stripRichTextFormatting(drug.excipients || ''),
       drug.packSize || '',
-      drug.categoryId ? catMap.get(drug.categoryId) || '' : '',
+      [
+        drug.categoryId ? catMap.get(drug.categoryId) || '' : '',
+        ...(Array.isArray(drug.linkedCategoryIds)
+          ? drug.linkedCategoryIds.map((cid) => catMap.get(cid) || '').filter(Boolean)
+          : []),
+      ]
+        .filter(Boolean)
+        .join(' | '),
       drug.dosageForm,
       drug.strength,
       drug.administration,

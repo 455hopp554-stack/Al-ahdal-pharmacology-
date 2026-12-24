@@ -67,6 +67,7 @@ import {
   getMedicalAbbreviationsCount,
   subscribeMedicalAbbreviationsChange,
 } from './db/medicalAbbreviationsDb';
+import { unlockScannerAudio } from './utils/barcodeAudio';
 import {
   formatLocalDeviceTimestamps,
   generateId,
@@ -240,6 +241,9 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
 
 const CategoryModal = lazyWithRetry(() =>
   import('./components/CategoryModal').then((m) => ({ default: m.CategoryModal }))
+);
+const CopyCategoryModal = lazyWithRetry(() =>
+  import('./components/CopyCategoryModal').then((m) => ({ default: m.CopyCategoryModal }))
 );
 const BarcodeScannerModal = lazyWithRetry(() =>
   import('./components/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
@@ -658,6 +662,7 @@ export default function App() {
   const [compareIds, setCompareIds] = useState<string[]>([]);
 
   const [categoryModal, setCategoryModal] = useState<CategoryModalState>(null);
+  const [copyCategoryTarget, setCopyCategoryTarget] = useState<Category | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   // Keep transient smart-entry modal closed on cold startup so a modal never traps launch;
   // any in-progress smart draft remains safely stored and auto-restores when reopened.
@@ -2159,7 +2164,10 @@ export default function App() {
   );
   const handleOpenDrugFormRoot = useCallback(() => openDrugForm(), [openDrugForm]);
   const handleOpenSmartEntryRoot = useCallback(() => openSmartEntryModal(false), [openSmartEntryModal]);
-  const handleOpenScannerRoot = useCallback(() => setScannerOpen(true), []);
+  const handleOpenScannerRoot = useCallback(() => {
+    unlockScannerAudio();
+    setScannerOpen(true);
+  }, []);
   const handleOpenBackupView = useCallback(() => navigateToView('backup'), [navigateToView]);
   const handleOpenCategoriesView = useCallback(
     (catId?: string) => {
@@ -2219,6 +2227,10 @@ export default function App() {
   );
   const handleMoveCategory = useCallback(
     (category: Category) => setCategoryModal({ mode: 'move', category }),
+    []
+  );
+  const handleCopyCategory = useCallback(
+    (category: Category) => setCopyCategoryTarget(category),
     []
   );
   const handleDeleteCategory = useCallback(
@@ -2424,6 +2436,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            unlockScannerAudio();
             setScannerOpen(true);
             setMobileMenuOpen(false);
           }}
@@ -2537,7 +2550,10 @@ export default function App() {
                   />
                   <button
                     type="button"
-                    onClick={() => setScannerOpen(true)}
+                    onClick={() => {
+                      unlockScannerAudio();
+                      setScannerOpen(true);
+                    }}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 dark:hover:text-sky-400"
                     title="البحث بالباركود"
                     aria-label="البحث بالباركود"
@@ -2977,6 +2993,7 @@ export default function App() {
                   onCreateCategory={handleCreateCategoryInTree}
                   onEditCategory={handleEditCategory}
                   onMoveCategory={handleMoveCategory}
+                  onCopyCategory={handleCopyCategory}
                   onDeleteCategory={handleDeleteCategory}
                   onReorderCategory={handleReorderCategory}
                   onAddDrugInCategory={handleAddDrugInCategory}
@@ -3375,6 +3392,26 @@ export default function App() {
               drugs={snapshot.drugs}
               onClose={() => setCategoryModal(null)}
               onSuccess={refreshData}
+            />
+          </Suspense>
+        </LazyModalBoundary>
+      )}
+
+      {copyCategoryTarget && (
+        <LazyModalBoundary onClose={() => setCopyCategoryTarget(null)}>
+          <Suspense fallback={<ModalLoadingFallback onClose={() => setCopyCategoryTarget(null)} />}>
+            <CopyCategoryModal
+              open={Boolean(copyCategoryTarget)}
+              sourceCategory={copyCategoryTarget}
+              categories={snapshot.categories}
+              onClose={() => setCopyCategoryTarget(null)}
+              onCopied={async (result) => {
+                await refreshData();
+                setSelectedCategoryId(result.newRootCategoryId);
+                setUndoToast(
+                  `تم ربط التصنيف بنجاح دون تكرار الأدوية أو الصور (${result.copiedCategoriesCount} تصنيف · ${result.copiedDrugsCount} دواء مرتبط)`
+                );
+              }}
             />
           </Suspense>
         </LazyModalBoundary>

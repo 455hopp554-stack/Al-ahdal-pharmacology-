@@ -13,6 +13,7 @@ import {
 import type { Category, DrugFull } from '../types/pharmacology';
 import { BlobImage } from './BlobImage';
 import { CategoryHierarchyBadges } from './CategoryHierarchyBadges';
+import { CrossCategoryNotice } from './CrossCategoryNotice';
 import { openDrugImageLightbox } from '../utils/drugLightboxBridge';
 
 interface DrugCardProps {
@@ -28,6 +29,9 @@ interface DrugCardProps {
   isBulkSelected?: boolean;
   onToggleBulkSelect?: (drugId: string) => void;
   otherCategoriesCount?: number;
+  allDrugs?: DrugFull[];
+  currentCategoryId?: string | null;
+  onOpenCategory?: (categoryId: string) => void;
 }
 
 const DrugCardInner: React.FC<DrugCardProps> = ({
@@ -43,6 +47,9 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
   isBulkSelected = false,
   onToggleBulkSelect,
   otherCategoriesCount = 0,
+  allDrugs,
+  currentCategoryId,
+  onOpenCategory,
 }) => {
   const images = useMemo(() => (Array.isArray(drug.images) ? drug.images : []), [drug.images]);
   const ingredients = useMemo(
@@ -149,17 +156,35 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
       <div className="p-4 flex-1 flex flex-col gap-3">
         {/* Top Row: Category hierarchy + open file / bulk controls */}
         <div className="flex items-start justify-between gap-2 min-w-0">
-          <div className="min-w-0 flex-1 space-y-1">
-            <CategoryHierarchyBadges categoryId={drug.categoryId} categories={categories} compact />
-            {otherCategoriesCount > 0 && (
-              <div className="flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 leading-tight">
-                <Info className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span className="tabular-nums">
-                  {otherCategoriesCount === 1
-                    ? 'مصنف أيضاً في تصنيف آخر'
-                    : `مصنف أيضاً في ${otherCategoriesCount} تصنيفات أخرى`}
-                </span>
-              </div>
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <CategoryHierarchyBadges
+              categoryId={currentCategoryId !== undefined && currentCategoryId ? currentCategoryId : drug.categoryId}
+              categories={categories}
+              onSelectCategory={onOpenCategory}
+              compact
+            />
+            {Array.isArray(allDrugs) ||
+            (Array.isArray(drug.linkedCategoryIds) && drug.linkedCategoryIds.length > 0) ? (
+              <CrossCategoryNotice
+                drug={drug}
+                allDrugs={allDrugs || []}
+                categories={categories}
+                currentCategoryId={currentCategoryId}
+                onOpenCategory={onOpenCategory}
+                onOpenDrug={onOpen}
+                compact
+              />
+            ) : (
+              otherCategoriesCount > 0 && (
+                <div className="flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 leading-tight">
+                  <Info className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="tabular-nums">
+                    {otherCategoriesCount === 1
+                      ? 'موجود أيضاً في تصنيف آخر'
+                      : `موجود أيضاً في ${otherCategoriesCount} تصنيفات أخرى`}
+                  </span>
+                </div>
+              )
             )}
           </div>
 

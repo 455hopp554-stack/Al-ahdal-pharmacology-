@@ -164,8 +164,12 @@ function scoreDrugCompleteness(drug: DrugFull): number {
   return score;
 }
 
-export function findExistingDuplicateDrugGroups(drugs: DrugFull[]): DuplicateDrugGroup[] {
+export function findExistingDuplicateDrugGroups(
+  drugs: DrugFull[],
+  options: { includeCrossCategory?: boolean } = {}
+): DuplicateDrugGroup[] {
   if (drugs.length < 2) return [];
+  const includeCrossCategory = Boolean(options.includeCrossCategory);
 
   // Build lossless candidate buckets matching every condition that can ever produce `confirmed_duplicate`:
   // (1) overlapping barcode variants, (2) identical canonical active ingredient set,
@@ -237,10 +241,12 @@ export function findExistingDuplicateDrugGroups(drugs: DrugFull[]): DuplicateDru
       const other = drugs[j];
       if (consumed.has(other.id)) continue;
 
-      // Cross-category copies are allowed and independent; only flag duplicates inside the same category
-      const baseCat = base.categoryId || null;
-      const otherCat = other.categoryId || null;
-      if (baseCat !== otherCat) continue;
+      if (!includeCrossCategory) {
+        // Legacy default: only flag duplicates inside the same category
+        const baseCat = base.categoryId || null;
+        const otherCat = other.categoryId || null;
+        if (baseCat !== otherCat) continue;
+      }
 
       const evaluation = evaluateDrugConflict(other, [base]);
       if (evaluation.status === 'confirmed_duplicate') {

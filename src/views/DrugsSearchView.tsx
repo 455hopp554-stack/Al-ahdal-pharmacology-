@@ -38,13 +38,18 @@ import {
   type PreparedBilingualSearchEntry,
 } from '../utils/bilingualSearch';
 import { compareDrugsMarketAvailabilityFirst } from '../utils/drugSorting';
-import { buildOtherCategoryCopyCountMap } from '../utils/multiCategoryDrug';
+import {
+  buildOtherCategoryCopyCountMap,
+  getAllDrugCategoryIds,
+  isDrugInCategorySet,
+} from '../utils/multiCategoryDrug';
 import { stripRichTextFormatting } from '../utils/richText';
 import { DrugCard } from '../components/DrugCard';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { BatchSfdaPriceModal } from '../components/BatchSfdaPriceModal';
 import { VoiceSearchButton } from '../components/VoiceSearchButton';
 import { DrugConflictLogModal } from '../components/DrugConflictLogModal';
+import { DuplicateDrugsReviewModal } from '../components/DuplicateDrugsReviewModal';
 import { getCountryMarketByCode, normalizeCountryCode } from '../../shared/countryMarkets';
 import {
   getActiveCountryMarketSettings,
@@ -110,6 +115,7 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
     normalizeCountryCode(getActiveCountryMarketSettings().countryCode)
   );
   const [conflictLogOpen, setConflictLogOpen] = useState(false);
+  const [duplicateReviewOpen, setDuplicateReviewOpen] = useState(false);
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateDrugGroup[]>([]);
   const [visibleLimit, setVisibleLimit] = useState(RESULTS_PAGE_SIZE);
   const [, startTransition] = useTransition();
@@ -158,7 +164,7 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
     let cancelled = false;
     const compute = () => {
       if (cancelled) return;
-      const groups = findExistingDuplicateDrugGroups(drugs);
+      const groups = findExistingDuplicateDrugGroups(drugs, { includeCrossCategory: true });
       if (!cancelled) {
         setDuplicateGroups(groups);
       }
@@ -322,8 +328,8 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
       if (marketFilter === 'available' && !drug.isMarketAvailable) continue;
       if (marketFilter === 'unavailable' && drug.isMarketAvailable) continue;
 
-      if (filters.categoryId === 'uncategorized' && drug.categoryId) continue;
-      if (categoryScope && (!drug.categoryId || !categoryScope.has(drug.categoryId))) continue;
+      if (filters.categoryId === 'uncategorized' && getAllDrugCategoryIds(drug).length > 0) continue;
+      if (categoryScope && !isDrugInCategorySet(drug, categoryScope)) continue;
 
       if (normFormFilter && item.normForm !== normFormFilter) continue;
       if (normRouteFilter && item.normRoute !== normRouteFilter) continue;
@@ -524,28 +530,35 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
             <button
               type="button"
               disabled={mergingDuplicates}
-              onClick={async () => {
-                setMergingDuplicates(true);
-                try {
-                  await mergeAndCleanupDuplicateDrugs(
-                    duplicateGroups.map((g) => ({
-                      primaryId: g.primary.id,
-                      duplicateIds: g.duplicates.map((d) => d.id),
-                      displayName: g.primary.brandName || g.primary.genericName || 'دواء',
-                    }))
-                  );
-                  await onDataChanged();
-                } finally {
-                  setMergingDuplicates(false);
-                }
-              }}
+              onClick={() => setDuplicateReviewOpen(true)}
               className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 disabled:opacity-50"
             >
-              {mergingDuplicates ? 'جاري الدمج...' : 'دمج التكرارات تلقائياً'}
+              مراجعة ومقارنة التكرارات
             </button>
           )}
         </div>
       )}
+
+      <DuplicateDrugsReviewModal
+        open={duplicateReviewOpen}
+        groups={duplicateGroups}
+        categories={categories}
+        busy={mergingDuplicates}
+        onClose={() => {
+          if (!mergingDuplicates) setDuplicateReviewOpen(false);
+        }}
+        onApproveMerge={async (selectedGroups) => {
+          if (!onDataChanged) return;
+          setMergingDuplicates(true);
+          try {
+            await mergeAndCleanupDuplicateDrugs(selectedGroups);
+            setDuplicateReviewOpen(false);
+            await onDataChanged();
+          } finally {
+            setMergingDuplicates(false);
+          }
+        }}
+      />
 
       {/* Filter Panel */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
@@ -1029,6 +1042,8 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
                 bulkSelectMode={bulkMode}
                 isBulkSelected={selectedIds.has(drug.id)}
                 onToggleBulkSelect={handleToggleBulkSelect}
+                allDrugs={drugs}
+                onOpenCategory={(catId) => onChangeFilters({ ...filters, categoryId: catId })}
                 otherCategoriesCount={otherCopyCountMap.get(drug.id) || 0}
               />
             ))}

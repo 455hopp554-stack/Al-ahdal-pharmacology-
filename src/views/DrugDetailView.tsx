@@ -63,7 +63,6 @@ import {
 import {
   addDrugBarcode,
   addEnhancedDrugImage,
-  cloneDrugToCategory,
   deleteDrug,
   deleteDrugBarcode,
   deleteDrugFieldTranslation,
@@ -72,9 +71,11 @@ import {
   getDrugFieldTranslations,
   getPublicDrugFieldTranslations,
   linkAlternatives,
+  linkDrugToCategories,
   saveDrugFieldTranslation,
   saveNote,
   unlinkAlternatives,
+  unlinkDrugFromCategory,
   updateDrugBarcode,
   updateDrugPriceOnly,
   type BarcodeConflictInfo,
@@ -116,16 +117,18 @@ import {
 } from '../utils/categoriesTree';
 import {
   buildCategoryPathLabel,
+  getAllDrugCategoryIds,
   getOccupiedCategoryIdsForDrug,
 } from '../utils/multiCategoryDrug';
 import { getDaysUntilExpiry, getExpiryTier, getExpiryTierMeta } from '../utils/batchExpiry';
 import { BlobImage } from '../components/BlobImage';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
+import { unlockScannerAudio } from '../utils/barcodeAudio';
 import { BarcodeSvgVector, RealBarcodeDisplay } from '../components/RealBarcodeDisplay';
 import { generateBarcodeSpec } from '../utils/barcodeGenerator';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { CrossCategoryNotice } from '../components/CrossCategoryNotice';
-import { CloneCategorySearchSelect } from '../components/CloneCategorySearchSelect';
+import { LinkDrugToCategoryModal } from '../components/LinkDrugToCategoryModal';
 import {
   DrugImageStudioModal,
   type StudioSavePayload,
@@ -261,47 +264,69 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   const [bcPanelOpen, setBcPanelOpen] = useState(false);
   const [bcFormOpen, setBcFormOpen] = useState(false);
   const [bcEditTarget, setBcEditTarget] = useState<DrugBarcode | null>(null);
-  const [cloneModalOpen, setCloneModalOpen] = useState(false);
-  const [cloneTargetCategoryId, setCloneTargetCategoryId] = useState<string>('');
-  const [cloningCopy, setCloningCopy] = useState(false);
-  const [cloneError, setCloneError] = useState('');
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [linkingBusy, setLinkingBusy] = useState(false);
+  const [linkError, setLinkError] = useState('');
+  const [linkFeedback, setLinkFeedback] = useState('');
+
+  const allLinkedCategoryIds = useMemo(
+    () => getAllDrugCategoryIds(drug),
+    [drug]
+  );
 
   const occupiedCategoryIds = useMemo(
     () => getOccupiedCategoryIdsForDrug(drug, allDrugs),
     [drug, allDrugs]
   );
 
-  const availableCloneCategories = useMemo(() => {
-    const flat = flattenCategoryTree(buildCategoryTree(categories, allDrugs));
-    return flat.filter((item) => !occupiedCategoryIds.has(item.category.id));
-  }, [categories, allDrugs, occupiedCategoryIds]);
-
-  const handleOpenCloneModal = () => {
-    setCloneError('');
-    setCloneTargetCategoryId(availableCloneCategories[0]?.category.id || '');
-    setCloneModalOpen(true);
+  const handleOpenLinkModal = () => {
+    setLinkError('');
+    setLinkFeedback('');
+    setLinkModalOpen(true);
   };
 
-  const handleConfirmCloneToCategory = async () => {
-    if (cloningCopy) return;
-    if (!cloneTargetCategoryId) {
-      setCloneError('يرجى اختيار تصنيف جديد غير مستخدم لهذا الدواء.');
-      return;
-    }
-    setCloningCopy(true);
-    setCloneError('');
+  const handleConfirmLinkToCategories = async (targetCategoryIds: string[]) => {
+    if (linkingBusy) return;
+    setLinkingBusy(true);
+    setLinkError('');
     try {
-      const newDrugId = await cloneDrugToCategory(drug.id, cloneTargetCategoryId);
-      setCloneModalOpen(false);
+      const result = await linkDrugToCategories(drug.id, targetCategoryIds);
+      setLinkModalOpen(false);
       await onDataChanged();
-      onOpenDrug(newDrugId);
+      if (result.linkedCount > 0) {
+        setLinkFeedback(
+          result.linkedCount === 1
+            ? 'تم ربط الدواء بالتصنيف المختار دون تكرار بياناته أو صوره.'
+            : `تم ربط الدواء بـ ${result.linkedCount} تصنيفات إضافية دون تكرار بياناته أو صوره.`
+        );
+      }
     } catch (err) {
-      setCloneError(
-        err instanceof Error ? err.message : 'تعذر نسخ ملف الدواء إلى التصنيف الجديد.'
+      setLinkError(
+        err instanceof Error ? err.message : 'تعذر ربط الدواء بالتصنيفات المختارة.'
       );
     } finally {
-      setCloningCopy(false);
+      setLinkingBusy(false);
     }
+  };
+
+  const handleUnlinkCategory = async (categoryIdToRemove: string, label?: string) => {
+    const targetLabel = label || buildCategoryPathLabel(categoryIdToRemove, categories);
+    const remainingCount = Math.max(0, allLinkedCategoryIds.length - 1);
+    await requestDelete({
+      itemName: `${displayBrand} — من «${targetLabel}»`,
+      itemType: 'رابط تصنيف فقط',
+      impactNote:
+        remainingCount === 0
+          ? 'سيصبح الدواء «غير مصنف» مع بقاء ملفه وجميع بياناته وصوره وملاحظاته محفوظة بالكامل.'
+          : `سيبقى الدواء مرتبطاً بـ ${remainingCount} تصنيف آخر ولن يُحذف ملفه أو صوره.`,
+      outcomeNote: 'هذا الإجراء يزيل الدواء من هذا التصنيف فقط ولا يحذف الدواء من التطبيق.',
+      recoverable: true,
+      onConfirm: async () => {
+        await unlinkDrugFromCategory(drug.id, categoryIdToRemove);
+        await onDataChanged();
+        setLinkFeedback(`تمت إزالة الدواء من تصنيف «${targetLabel}» فقط.`);
+      },
+    });
   };
   const [bcCode, setBcCode] = useState('');
   const [bcDesc, setBcDesc] = useState('الباركود الجديد');
@@ -766,16 +791,26 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
     if (imgCount > 0) impacts.push(`${imgCount} صورة`);
     if (notesCount > 0) impacts.push(`${notesCount} ملاحظة`);
     if (interactionsCount > 0) impacts.push(`${interactionsCount} تداخل دوائي`);
-    const linkedOtherCopiesCount = Math.max(0, occupiedCategoryIds.size - 1);
-    if (linkedOtherCopiesCount > 0) {
-      impacts.push(`توجد ${linkedOtherCopiesCount} نسخة مستقلة أخرى في تصنيفات أخرى لن تتأثر بالحذف`);
+
+    const linkedPaths = allLinkedCategoryIds.map((cid) =>
+      buildCategoryPathLabel(cid, categories)
+    );
+    if (linkedPaths.length > 1) {
+      impacts.push(
+        `تحذير: سيُحذف هذا الدواء نهائياً من جميع التصنيفات المرتبطة به (${linkedPaths.length}): ${linkedPaths.join(' • ')}`
+      );
+    } else if (linkedPaths.length === 1) {
+      impacts.push(`التصنيف المتأثر: ${linkedPaths[0]}`);
     }
 
     await requestDelete({
       itemName: displayBrand,
-      itemType: 'دواء',
+      itemType: 'دواء (حذف نهائي من كل التصنيفات)',
       impactNote: impacts.length > 0 ? impacts.join(' · ') : undefined,
-      outcomeNote: 'سيُحذف هذا الدواء مع ملفاته المرفقة. يمكنك التراجع عن الحذف عبر سجل العمليات خلال الجلسة.',
+      outcomeNote:
+        linkedPaths.length > 1
+          ? 'هذا حذف نهائي للدواء الواحد من كل التصنيفات المرتبطة به. لإزالته من تصنيف واحد فقط استخدم خيار «إزالة من هذا التصنيف فقط».'
+          : 'سيُحذف هذا الدواء نهائياً مع ملفاته المرفقة. يمكنك التراجع عن الحذف عبر سجل العمليات خلال الجلسة.',
       recoverable: true,
       onConfirm: async () => {
         await deleteDrug(drug.id);
@@ -830,7 +865,25 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
               allDrugs={allDrugs}
               categories={categories}
               onOpenDrug={onOpenDrug}
+              onOpenCategory={onOpenCategory}
+              onUnlinkCategory={(cid, pathLabel) => void handleUnlinkCategory(cid, pathLabel)}
             />
+            {linkFeedback && (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/90 dark:bg-emerald-950/40 px-3 py-1.5 text-xs text-emerald-800 dark:text-emerald-200"
+              >
+                <span>{linkFeedback}</span>
+                <button
+                  type="button"
+                  onClick={() => setLinkFeedback('')}
+                  className="p-0.5 rounded hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+                  aria-label="إغلاق الإشعار"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -931,13 +984,25 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
 
           <button
             type="button"
-            onClick={handleOpenCloneModal}
+            onClick={handleOpenLinkModal}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/35 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-xs font-semibold transition-colors"
-            title="إنشاء نسخة كاملة ومستقلة من هذا الدواء في تصنيف آخر"
+            title="ربط هذا الدواء بتصنيف إضافي دون تكرار بياناته أو صوره"
           >
-            <Copy className="w-4 h-4" />
-            <span>نسخ لتصنيف</span>
+            <Link2 className="w-4 h-4" />
+            <span>ربط بتصنيف</span>
           </button>
+
+          {drug.categoryId && (
+            <button
+              type="button"
+              onClick={() => void handleUnlinkCategory(drug.categoryId!)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-semibold transition-colors"
+              title="إزالة الدواء من هذا التصنيف فقط دون حذف ملفه أو صوره أو روابطه الأخرى"
+            >
+              <Unlink className="w-3.5 h-3.5" />
+              <span>إزالة من هذا التصنيف فقط</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -952,8 +1017,12 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
             type="button"
             onClick={() => void handleConfirmDelete()}
             className="p-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-            title="حذف الدواء"
-            aria-label="حذف الدواء"
+            title={
+              allLinkedCategoryIds.length > 1
+                ? 'حذف الدواء نهائياً من جميع التصنيفات المرتبطة'
+                : 'حذف الدواء نهائياً'
+            }
+            aria-label="حذف الدواء نهائياً"
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -1066,6 +1135,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    unlockScannerAudio();
                     setScannerMode('verify-or-lookup');
                     setScannerOpen(true);
                   }}
@@ -1476,6 +1546,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                         setBcExceptionReason('');
                         setBcError('');
                         setBcFormOpen(true);
+                        unlockScannerAudio();
                         setScannerMode('assign');
                         setScannerOpen(true);
                       }}
@@ -1585,6 +1656,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                unlockScannerAudio();
                                 setScannerMode('assign');
                                 setScannerOpen(true);
                               }}
@@ -2847,111 +2919,18 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
 
       {/* Delete handled by unified DoubleConfirmDeleteProvider */}
 
-      {cloneModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-4 pt-6 sm:pt-4 overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          dir="rtl"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !cloningCopy) {
-              setCloneModalOpen(false);
-            }
-          }}
-        >
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl my-auto">
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Copy className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                  <span>نسخ الدواء إلى تصنيف جديد</span>
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {displayBrand}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={cloningCopy}
-                onClick={() => setCloneModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-50"
-                aria-label="إغلاق"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/75 dark:bg-sky-950/35 p-3 text-xs text-sky-950 dark:text-sky-100 leading-relaxed space-y-1">
-              <p>
-                <strong>التصنيف الحالي:</strong>{' '}
-                {buildCategoryPathLabel(drug.categoryId, categories)}
-              </p>
-              <p>
-                سيتم إنشاء <strong>نسخة كاملة ومستقلة تماماً</strong> بجميع البيانات والصور الأصلية والباركود والملاحظات والمراجع والترجمات والبدائل. لن يؤثر تعديل أو حذف أي نسخة على الأخرى.
-              </p>
-            </div>
-
-            {availableCloneCategories.length === 0 ? (
-              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200">
-                هذا الدواء مضاف بالفعل في جميع التصنيفات المتاحة حالياً. أنشئ تصنيفاً جديداً أولاً لإضافة نسخة إضافية.
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="clone-target-category"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                >
-                  اختر التصنيف الجديد
-                </label>
-                <CloneCategorySearchSelect
-                  id="clone-target-category"
-                  availableCategories={availableCloneCategories}
-                  allCategories={categories}
-                  value={cloneTargetCategoryId}
-                  disabled={cloningCopy}
-                  onChange={(nextCategoryId) => {
-                    setCloneTargetCategoryId(nextCategoryId);
-                    setCloneError('');
-                  }}
-                />
-              </div>
-            )}
-
-            {cloneError && (
-              <div
-                role="alert"
-                className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/35 p-2.5 text-xs text-rose-700 dark:text-rose-300"
-              >
-                {cloneError}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={cloningCopy}
-                onClick={() => setCloneModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-              >
-                إلغاء العملية
-              </button>
-              <button
-                type="button"
-                disabled={cloningCopy || availableCloneCategories.length === 0 || !cloneTargetCategoryId}
-                onClick={handleConfirmCloneToCategory}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold"
-              >
-                {cloningCopy ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{cloningCopy ? 'جاري النسخ...' : 'نسخ كامل ومستقل'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <LinkDrugToCategoryModal
+        open={linkModalOpen}
+        drug={drug}
+        categories={categories}
+        alreadyOccupiedCategoryIds={occupiedCategoryIds}
+        busy={linkingBusy}
+        error={linkError}
+        onClose={() => {
+          if (!linkingBusy) setLinkModalOpen(false);
+        }}
+        onConfirmLink={handleConfirmLinkToCategories}
+      />
 
       <ImageLightboxModal
         images={drug.images}

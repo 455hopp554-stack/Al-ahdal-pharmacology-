@@ -953,6 +953,15 @@ function buildCreateDocPayload(
         packagingCompany: clampStr(r.packagingCompany, 500),
         registrationNumber: clampStr(r.registrationNumber, 300),
         categoryGroupId: optId(r.categoryGroupId),
+        linkedCategoryIds: Array.isArray(r.linkedCategoryIds)
+          ? Array.from(
+              new Set(
+                r.linkedCategoryIds
+                  .map((id) => (typeof id === 'string' ? id.trim() : ''))
+                  .filter((id) => id && id !== (optId(r.categoryId) || '') && /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+              )
+            ).slice(0, 100)
+          : [],
         deleted: false,
         createdAt: clampStr(typeof r.createdAt === 'string' && r.createdAt.trim() ? r.createdAt : now, 64),
         updatedAt: clampStr(typeof r.updatedAt === 'string' && r.updatedAt.trim() ? r.updatedAt : now, 64),
@@ -1542,7 +1551,7 @@ const ALLOWED_REMOTE_KEYS_BY_ENTITY: Partial<Record<SyncEntityType, Set<string>>
     'administrationInstructions', 'overdoseManagement', 'pharmacodynamics',
     'pharmacokinetics', 'warningsAndPrecautions', 'adverseReactions', 'pregnancy',
     'lactation', 'pediatricUse', 'geriatricUse', 'renalImpairment', 'hepaticImpairment',
-    'overdose', 'monitoringParameters', 'marketingCompany', 'packagingCompany', 'registrationNumber', 'categoryGroupId',
+    'overdose', 'monitoringParameters', 'marketingCompany', 'packagingCompany', 'registrationNumber', 'categoryGroupId', 'linkedCategoryIds',
     'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt',
   ]),
   drugBarcodes: new Set([
@@ -2605,6 +2614,17 @@ function mapFirestoreDocToLocal(
       ...(d.packagingCompany ? { packagingCompany: String(d.packagingCompany) } : {}),
       ...(d.registrationNumber ? { registrationNumber: String(d.registrationNumber) } : {}),
       ...(d.categoryGroupId ? { categoryGroupId: String(d.categoryGroupId) } : {}),
+      ...(Array.isArray(d.linkedCategoryIds) && d.linkedCategoryIds.length > 0
+        ? {
+            linkedCategoryIds: Array.from(
+              new Set(
+                d.linkedCategoryIds
+                  .map((id) => (typeof id === 'string' ? id.trim() : ''))
+                  .filter((id) => id && id !== String(d.categoryId || '') && /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+              )
+            ).slice(0, 100),
+          }
+        : {}),
       createdAt: String(d.createdAt || d.updatedAt || new Date().toISOString()),
       updatedAt: String(d.updatedAt || new Date().toISOString()),
     };

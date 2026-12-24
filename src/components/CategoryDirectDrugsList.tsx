@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { FileText, Image as ImageIcon } from 'lucide-react';
 import type { DrugFull } from '../types/pharmacology';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
+import { isDrugInCategory } from '../utils/multiCategoryDrug';
 import { BlobImage } from './BlobImage';
 import { openDrugImageLightbox } from '../utils/drugLightboxBridge';
 
@@ -167,7 +168,7 @@ const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
     const seenIds = new Set<string>();
     const filtered: DrugFull[] = [];
     for (const drug of drugs) {
-      if (drug.categoryId !== categoryId) continue;
+      if (!isDrugInCategory(drug, categoryId)) continue;
       if (seenIds.has(drug.id)) continue;
       seenIds.add(drug.id);
       filtered.push(drug);

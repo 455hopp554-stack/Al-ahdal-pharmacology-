@@ -24,6 +24,7 @@ import {
   Search,
   ShoppingBag,
   ShoppingCart,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Volume2,
@@ -62,10 +63,13 @@ import {
 import {
   createScanBeepGuard,
   isScannerSoundEnabled,
-  playCashierBeep,
+  notifyBarcodeScanError,
+  notifyBarcodeScanSuccess,
   setScannerSoundEnabled,
+  subscribeScannerAudioSettings,
   unlockScannerAudio,
 } from '../utils/barcodeAudio';
+import { BarcodeAudioSettingsCard } from '../components/BarcodeAudioSettingsCard';
 import { validateEmergencyBarcode } from '../utils/barcodeGenerator';
 import { lookupSfdaPriceByBarcodeOrDrug } from '../utils/sfdaPriceTracker';
 import { RealBarcodeDisplay } from '../components/RealBarcodeDisplay';
@@ -137,6 +141,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
   const [barcodeInput, setBarcodeInput] = useState('');
   const [dbSearchQuery, setDbSearchQuery] = useState('');
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => isScannerSoundEnabled());
+  const [soundSettingsOpen, setSoundSettingsOpen] = useState(false);
   const [liveClock, setLiveClock] = useState(() => formatLocalDeviceTimestamps());
 
   // Secondary actions dropdown & per-item collapsible details (UI presentation only)
@@ -240,7 +245,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const engineStateRef = useRef(createBarcodeScannerEngineState());
-  const beepGuardRef = useRef(createScanBeepGuard(1700, 650));
+  const beepGuardRef = useRef(createScanBeepGuard(1800, 550));
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   const drugsRef = useRef(drugs);
@@ -282,6 +287,13 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
+  // Keep cashier sound preference synchronized with BarcodeScannerModal & SettingsView
+  useEffect(() => {
+    const sync = () => setSoundEnabled(isScannerSoundEnabled());
+    sync();
+    return subscribeScannerAudioSettings(sync);
+  }, []);
+
   const flashBanner = useCallback((text: string, tone: 'success' | 'info' | 'warning' = 'success') => {
     setLastScannedBanner({ text, tone });
   }, []);
@@ -291,7 +303,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
     const next = !soundEnabled;
     setSoundEnabled(next);
     setScannerSoundEnabled(next);
-    if (next) playCashierBeep(true);
+    if (next) notifyBarcodeScanSuccess({ force: true });
   };
 
   const toggleItemExpanded = (tempId: string) => {
@@ -312,9 +324,8 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
       const code = rawInput.trim();
       if (!code) return;
 
-      if (!fromScanner && soundEnabled) {
+      if (!fromScanner) {
         unlockScannerAudio();
-        playCashierBeep(false);
       }
 
       try {
@@ -344,6 +355,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
             barcodeWarning: res.validation.warningAr,
           });
           flashBanner(msg, 'info');
+          notifyBarcodeScanSuccess();
         } else if (res.status === 'duplicate_catalog' && res.catalogItem) {
           const existingName = getEmergencyItemDisplayName(res.catalogItem);
           const msg = `الباركود (${res.catalogItem.barcode}) مكرر وموجود مسبقاً في أصناف الطوارئ: "${existingName}" — تم عرض السجل المحفوظ دون تكرار.`;
@@ -356,6 +368,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
             barcodeWarning: res.catalogItem.barcodeWarning,
           });
           flashBanner(msg, 'info');
+          notifyBarcodeScanSuccess();
         } else if (res.status === 'created' && res.catalogItem) {
           await onDataChanged();
           const msg = res.validation.valid
@@ -370,6 +383,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
             barcodeWarning: res.validation.warningAr,
           });
           flashBanner(msg, res.validation.valid ? 'success' : 'warning');
+          notifyBarcodeScanSuccess();
           setCodingDraft({
             brandName: '',
             genericName: '',
@@ -380,6 +394,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
           });
         }
       } catch (err) {
+        notifyBarcodeScanError();
         flashBanner(
           err instanceof Error ? err.message : 'تعذر حفظ كود الصنف محلياً.',
           'warning'
@@ -388,7 +403,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
         window.setTimeout(() => barcodeInputRef.current?.focus(), 40);
       }
     },
-    [actorName, actorUid, codingDraft, flashBanner, onDataChanged, soundEnabled]
+    [actorName, actorUid, codingDraft, flashBanner, onDataChanged]
   );
 
   // Add or increment barcode item (POS Sale OR Quick Coding based on posMode)
@@ -405,9 +420,8 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
       setSavedReceipt(null);
       setSaveError('');
 
-      if (!fromScanner && soundEnabled) {
+      if (!fromScanner) {
         unlockScannerAudio();
-        playCashierBeep(false);
       }
 
       // Check if same barcode already exists in current cart -> auto increment quantity
@@ -415,6 +429,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
         (item) => item.hasBarcode && item.barcode.trim() === code
       );
       if (existingIdx >= 0) {
+        notifyBarcodeScanSuccess();
         const target = cart[existingIdx];
         const nextName = getEmergencyItemDisplayName(target);
         setCart((prev) =>
@@ -435,6 +450,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
           (item) => item.drugId === drug.id && item.barcode.trim() === code
         );
         if (existingDrugCartIdx >= 0) {
+          notifyBarcodeScanSuccess();
           const target = cart[existingDrugCartIdx];
           setCart((prev) =>
             prev.map((it, idx) =>
@@ -469,6 +485,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
             optionalPrice !== null ? `السعر المحفوظ في قاعدة البيانات (${drug.price})` : undefined,
           itemNotes: '',
         };
+        notifyBarcodeScanSuccess();
         setCart((prev) => [newItem, ...prev]);
         flashBanner(
           `تمت إضافة "${getEmergencyItemDisplayName(newItem)}"`,
@@ -506,6 +523,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
           priceCheckedAt: catalogItem.priceCheckedAt,
           itemNotes: catalogItem.notes || '',
         };
+        notifyBarcodeScanSuccess();
         setCart((prev) => [newItem, ...prev]);
         const disp = getEmergencyItemDisplayName(newItem);
         flashBanner(
@@ -516,7 +534,8 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
         return;
       }
 
-      // Unknown barcode -> open non-blocking quick card (Name & Price BOTH optional)
+      // Unknown barcode -> distinct error/not-found tone + open non-blocking quick card
+      notifyBarcodeScanError();
       setUnknownDraft({
         barcode: code,
         barcodeValid: validation.valid,
@@ -547,7 +566,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
       );
       setBarcodeInput('');
     },
-    [cart, flashBanner, handleCatalogBarcodeCaptured, soundEnabled]
+    [cart, flashBanner, handleCatalogBarcodeCaptured]
   );
 
   // Ref wrapper for camera loop so latest handleBarcodeCaptured runs cleanly
@@ -609,7 +628,6 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
                 const candidate =
                   hit.gs1?.isGS1 && hit.gs1.primaryCode ? hit.gs1.primaryCode : hit.rawText.trim();
                 if (beepGuardRef.current.shouldBeep(candidate, Date.now())) {
-                  playCashierBeep(false);
                   handleBarcodeRef.current(candidate, true);
                 }
               } else {
@@ -655,10 +673,13 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
       const hit = await decodeBarcodeFromImageFile(file);
       const code = hit.gs1?.isGS1 && hit.gs1.primaryCode ? hit.gs1.primaryCode : hit.rawText.trim();
       if (code) {
-        playCashierBeep(false);
         handleBarcodeCaptured(code, true);
+      } else {
+        notifyBarcodeScanError();
+        flashBanner('لم يتمكن قارئ الباركود من قراءة الصورة. جرّب صورة أوضح أو أدخل الرقم يدوياً.', 'warning');
       }
     } catch {
+      notifyBarcodeScanError();
       flashBanner('لم يتمكن قارئ الباركود من قراءة الصورة. جرّب صورة أوضح أو أدخل الرقم يدوياً.', 'warning');
     }
   };
@@ -694,7 +715,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
 
   const addDatabaseDrugToCart = (drug: DrugFull) => {
     unlockScannerAudio();
-    playCashierBeep(false);
+    notifyBarcodeScanSuccess();
     setSavedReceipt(null);
     setSaveError('');
 
@@ -747,7 +768,7 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
 
   const addCatalogItemToCart = (cat: EmergencyCatalogItem) => {
     unlockScannerAudio();
-    playCashierBeep(false);
+    notifyBarcodeScanSuccess();
     setSavedReceipt(null);
     setSaveError('');
     setPosMode('sale');
@@ -1330,6 +1351,30 @@ export const EmergencyPosView: React.FC<EmergencyPosViewProps> = ({
                     {soundEnabled ? 'مفعّل' : 'مكتوم'}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    unlockScannerAudio();
+                    setSoundSettingsOpen((v) => !v);
+                  }}
+                  className="w-full px-4 py-2.5 text-right flex items-center justify-between gap-2 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                >
+                  <span className="inline-flex items-center gap-2.5 font-semibold">
+                    <SlidersHorizontal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                    ضبط صوت الباركود
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {soundSettingsOpen ? 'إخفاء' : 'فتح'}
+                  </span>
+                </button>
+
+                {soundSettingsOpen && (
+                  <div className="px-3 py-2">
+                    <BarcodeAudioSettingsCard compact />
+                  </div>
+                )}
 
                 {posMode === 'sale' && (
                   <button

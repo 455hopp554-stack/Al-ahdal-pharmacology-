@@ -8,6 +8,7 @@ import {
   FolderInput,
   FolderPlus,
   FolderTree,
+  Link2,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -28,7 +29,12 @@ import { CategoryIcon } from '../components/CategoryIcon';
 import { CategoryDirectDrugsList } from '../components/CategoryDirectDrugsList';
 import { FormattedText } from '../components/FormattedText';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
-import { buildOtherCategoryCopyCountMap } from '../utils/multiCategoryDrug';
+import {
+  buildOtherCategoryCopyCountMap,
+  getAllDrugCategoryIds,
+  isDrugInCategory,
+  isDrugInCategorySet,
+} from '../utils/multiCategoryDrug';
 import { hasRichTextContent } from '../utils/richText';
 
 function resolveCategoryDisplayNames(cat: Pick<Category, 'nameEn' | 'nameAr'>) {
@@ -49,6 +55,7 @@ interface CategoriesViewProps {
   onCreateCategory: (parentId: string | null, levelMode?: CategoryLevelMode) => void;
   onEditCategory: (category: Category) => void;
   onMoveCategory: (category: Category) => void;
+  onCopyCategory?: (category: Category) => void;
   onDeleteCategory: (category: Category) => void;
   onReorderCategory: (categoryId: string, direction: 'up' | 'down') => void | Promise<void>;
   onAddDrugInCategory: (categoryId: string | null) => void;
@@ -70,6 +77,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   onCreateCategory,
   onEditCategory,
   onMoveCategory,
+  onCopyCategory,
   onDeleteCategory,
   onReorderCategory,
   onAddDrugInCategory,
@@ -114,7 +122,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
     return map;
   }, [tree]);
   const unassignedDrugCount = useMemo(
-    () => drugs.reduce((acc, d) => (d.categoryId ? acc : acc + 1), 0),
+    () => drugs.reduce((acc, d) => (getAllDrugCategoryIds(d).length > 0 ? acc : acc + 1), 0),
     [drugs]
   );
   const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
@@ -172,17 +180,19 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
 
   const filteredDrugs = useMemo(() => {
     if (!selectedCategoryId) {
-      return sortDrugsMarketAvailableFirst(drugs.filter((d) => !d.categoryId));
+      return sortDrugsMarketAvailableFirst(
+        drugs.filter((d) => getAllDrugCategoryIds(d).length === 0)
+      );
     }
     if (!includeSubcategories) {
       return sortDrugsMarketAvailableFirst(
-        drugs.filter((d) => d.categoryId === selectedCategoryId)
+        drugs.filter((d) => isDrugInCategory(d, selectedCategoryId))
       );
     }
     const desc = getDescendantCategoryIds(selectedCategoryId, categories);
     desc.add(selectedCategoryId);
     return sortDrugsMarketAvailableFirst(
-      drugs.filter((d) => d.categoryId && desc.has(d.categoryId))
+      drugs.filter((d) => isDrugInCategorySet(d, desc))
     );
   }, [drugs, selectedCategoryId, includeSubcategories, categories]);
 
@@ -361,6 +371,20 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
               >
                 <ArrowDown className="w-3.5 h-3.5" />
               </button>
+              {onCopyCategory && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCopyCategory(node.category);
+                  }}
+                  className="p-0.5 rounded text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
+                  title="ربط بتصنيف"
+                  aria-label={`ربط بتصنيف — ${resolveCategoryDisplayNames(node.category).primary}`}
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
             <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 min-w-[1.25rem] text-center">
               {node.totalDrugCount}
@@ -632,6 +656,16 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                       <FolderInput className="w-3.5 h-3.5" />
                       <span>نقل</span>
                     </button>
+                    {onCopyCategory && (
+                      <button
+                        type="button"
+                        onClick={() => onCopyCategory(selectedCategory)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-xs font-semibold"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>ربط بتصنيف</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onDeleteCategory(selectedCategory)}
@@ -800,6 +834,17 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                           >
                             <FolderInput className="w-3.5 h-3.5" />
                           </button>
+                          {onCopyCategory && (
+                            <button
+                              type="button"
+                              onClick={() => onCopyCategory(cat)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-[11px] font-semibold shrink-0 whitespace-nowrap"
+                              title="ربط بتصنيف"
+                            >
+                              <Link2 className="w-3 h-3" />
+                              <span>ربط بتصنيف</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onDeleteCategory(cat)}
@@ -874,6 +919,9 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                       onToggleCompare={onToggleCompare}
                       onToggleMarketAvailable={onToggleMarketAvailable}
                       otherCategoriesCount={otherCopyCountMap.get(drug.id) || 0}
+                      allDrugs={drugs}
+                      currentCategoryId={selectedCategoryId}
+                      onOpenCategory={onSelectCategory}
                     />
                   ))}
                 </div>

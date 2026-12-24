@@ -79,6 +79,7 @@ import { extractPdfForAiAnalysis } from '../utils/pdfExtractor';
 import { SmartBatchImportReview } from './SmartBatchImportReview';
 import { evaluateDrugProfileCompleteness } from '../utils/drugProfileCompleteness';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { unlockScannerAudio } from '../utils/barcodeAudio';
 import { CameraCaptureModal, type CameraCaptureEnhancedPayload } from './CameraCaptureModal';
 import {
   DrugImageStudioModal,
@@ -2469,7 +2470,10 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                   {/* Option 1: Barcode Scan */}
                   <button
                     type="button"
-                    onClick={() => setBarcodeScannerOpen(true)}
+                    onClick={() => {
+                      unlockScannerAudio();
+                      setBarcodeScannerOpen(true);
+                    }}
                     className="text-right p-3.5 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500 dark:hover:border-emerald-500/70 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/20 transition-colors flex items-start gap-3 sm:gap-3.5"
                   >
                     <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -3071,6 +3075,7 @@ export const SmartDrugEntryModal: React.FC<SmartDrugEntryModalProps> = ({
                     type="button"
                     onClick={() => {
                       setDuplicateDrug(null);
+                      unlockScannerAudio();
                       setBarcodeScannerOpen(true);
                     }}
                     className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
