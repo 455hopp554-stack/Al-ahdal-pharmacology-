@@ -103,7 +103,7 @@ service cloud.firestore {
 
     function isValidCategory(data, categoryId, userId) {
       return data.keys().hasAll(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'linkGroupId', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
         && data.id == categoryId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
@@ -113,6 +113,7 @@ service cloud.firestore {
         && (data.get('fullDescChunkCount', null) == null || (data.fullDescChunkCount is number && data.fullDescChunkCount >= 0 && data.fullDescChunkCount <= 40))
         && isOptString(data.get('icon', null), 64)
         && isOptionalIdOrNull(data.get('parentId', null))
+        && (!('linkGroupId' in data) || isOptionalIdOrNull(data.linkGroupId))
         && data.order is number && data.order >= 0
         && data.deleted is bool
         && data.createdAt is string && data.createdAt.size() <= 64
@@ -849,7 +850,8 @@ service cloud.firestore {
           && hasValidServerTimestampsOnUpdate(incoming(), existing())
           && hasWorkspaceMasterGate(userId)
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'linkGroupId', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkGroupId', 'updatedAt', 'serverUpdatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
           );
         allow delete: if isOwner(userId) && isValidId(categoryId) && hasWorkspaceMasterGate(userId);

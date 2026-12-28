@@ -21,6 +21,7 @@ import {
 } from '../utils/categoriesTree';
 import { CATEGORY_ICON_OPTIONS } from './CategoryIcon';
 import { RichTextEditor } from './RichTextEditor';
+import { buildCategoryPathLabel, getLinkedSiblingCategories } from '../utils/multiCategoryDrug';
 
 export type CategoryLevelMode = 'main' | 'sub' | 'deep' | 'fine' | 'detail';
 
@@ -345,15 +346,35 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
           ? { mode: 'move-to-category', targetCategoryId: deleteTargetCatId }
           : { mode: 'delete-all' };
 
+    const linkedSiblings = getLinkedSiblingCategories(state.category.id, categories, false);
+    const linkedPaths = linkedSiblings.map((s) => buildCategoryPathLabel(s.id, categories));
+
     const impactNote =
       deleteMode === 'delete-all'
-        ? `سيُحذف ${affectedCounts.subCategories} تصنيف فرعي و${affectedCounts.totalDrugs} دواء مرتبط نهائياً.`
+        ? linkedSiblings.length > 0
+          ? `سيُحذف التصنيف مع ${affectedCounts.subCategories} تصنيف فرعي نهائياً. الأدوية غير المرتبطة بتصنيف آخر ستُحذف نهائياً (${affectedCounts.totalDrugs} دواء متأثر إجمالاً)، بينما الأدوية المرتبطة باستمرار مع تصنيفات باقية لن تُحذف وستبقى محفوظة فيها.`
+          : `سيُحذف ${affectedCounts.subCategories} تصنيف فرعي و${affectedCounts.totalDrugs} دواء مرتبط نهائياً مع جميع صورهم وملاحظاتهم.`
         : `سيتم الحفاظ على ${affectedCounts.subCategories} تصنيف فرعي و${affectedCounts.totalDrugs} دواء ونقلها بأمان قبل حذف التصنيف.`;
 
     await requestDelete({
       itemName: catLabel,
       itemType: state.category.parentId ? 'تصنيف فرعي' : 'تصنيف رئيسي',
+      firstTitle: 'طلب حذف التصنيف',
+      firstCancelLabel: 'إلغاء',
+      firstContinueLabel: 'متابعة الحذف',
+      firstWarning:
+        'لم يتم حذف التصنيف بعد — راجع تفاصيل الأثر أدناه بعناية قبل المتابعة إلى التأكيد النهائي.',
+      finalTitle: 'تأكيد حذف التصنيف نهائياً؟',
+      finalCancelLabel: 'تراجع',
+      finalConfirmLabel: 'نعم، حذف التصنيف',
       impactNote,
+      detailsList:
+        linkedPaths.length > 0
+          ? {
+              title: 'التصنيفات المرتبطة بشكل مستمر بهذا التصنيف (لن تُحذف):',
+              items: linkedPaths,
+            }
+          : undefined,
       bulkSummary:
         deleteMode === 'delete-all' && affectedCounts.totalDrugs > 0
           ? { count: affectedCounts.totalDrugs + affectedCounts.subCategories + 1 }

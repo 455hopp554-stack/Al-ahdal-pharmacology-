@@ -29,6 +29,8 @@ export interface Category {
   icon?: string;
   parentId: string | null;
   order: number;
+  // Optional shared group ID linking multiple independent categories so their drug contents stay continuously synced with zero duplication.
+  linkGroupId?: string;
   createdAt: string;
   updatedAt: string;
 }

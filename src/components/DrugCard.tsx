@@ -326,6 +326,8 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
             >
               <BlobImage
                 blob={primaryImage?.blob}
+                thumbnailKey={primaryImage?.id}
+                maxThumbSize={320}
                 alt={scientificTitle}
                 lazy
                 hideFallback

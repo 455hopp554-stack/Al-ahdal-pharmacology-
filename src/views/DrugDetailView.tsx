@@ -117,7 +117,8 @@ import {
 } from '../utils/categoriesTree';
 import {
   buildCategoryPathLabel,
-  getAllDrugCategoryIds,
+  getEffectiveDrugCategoryIds,
+  getLinkedSiblingCategories,
   getOccupiedCategoryIdsForDrug,
 } from '../utils/multiCategoryDrug';
 import { getDaysUntilExpiry, getExpiryTier, getExpiryTierMeta } from '../utils/batchExpiry';
@@ -151,6 +152,8 @@ interface DrugDetailViewProps {
   categories: Category[];
   allDrugs: DrugFull[];
   allAlternatives: AlternativeLink[];
+  /** Optional category context when opened from a specific (possibly linked) category. */
+  currentCategoryId?: string | null;
   notes: PharmacistNote[];
   history: ChangeHistoryEntry[];
   batches?: DrugBatch[];
@@ -237,6 +240,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   categories,
   allDrugs,
   allAlternatives,
+  currentCategoryId,
   notes,
   history,
   batches = [],
@@ -269,14 +273,16 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
   const [linkError, setLinkError] = useState('');
   const [linkFeedback, setLinkFeedback] = useState('');
 
+  const effectiveCategoryId = currentCategoryId ?? drug.categoryId;
+
   const allLinkedCategoryIds = useMemo(
-    () => getAllDrugCategoryIds(drug),
-    [drug]
+    () => getEffectiveDrugCategoryIds(drug, categories),
+    [drug, categories]
   );
 
   const occupiedCategoryIds = useMemo(
-    () => getOccupiedCategoryIdsForDrug(drug, allDrugs),
-    [drug, allDrugs]
+    () => getOccupiedCategoryIdsForDrug(drug, allDrugs, categories),
+    [drug, allDrugs, categories]
   );
 
   const handleOpenLinkModal = () => {
@@ -311,20 +317,58 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
 
   const handleUnlinkCategory = async (categoryIdToRemove: string, label?: string) => {
     const targetLabel = label || buildCategoryPathLabel(categoryIdToRemove, categories);
-    const remainingCount = Math.max(0, allLinkedCategoryIds.length - 1);
+    const siblingsInGroup = getLinkedSiblingCategories(categoryIdToRemove, categories, false);
+    const groupIdsToRemove = new Set<string>([
+      categoryIdToRemove,
+      ...siblingsInGroup.map((s) => s.id),
+    ]);
+    const remainingOutsideGroup = allLinkedCategoryIds.filter((cid) => !groupIdsToRemove.has(cid));
+    const remainingCount = remainingOutsideGroup.length;
+    const isGroupRemoval = siblingsInGroup.length > 0;
+    const siblingPathList = siblingsInGroup
+      .map((s) => `«${buildCategoryPathLabel(s.id, categories)}»`)
+      .join('، ');
+
     await requestDelete({
-      itemName: `${displayBrand} — من «${targetLabel}»`,
-      itemType: 'رابط تصنيف فقط',
-      impactNote:
-        remainingCount === 0
+      variant: 'unlink',
+      itemName: isGroupRemoval
+        ? `${displayBrand} — من مجموعة الربط المستمر («${targetLabel}»)`
+        : `${displayBrand} — من «${targetLabel}»`,
+      itemType: isGroupRemoval ? 'إزالة من مجموعة ربط مستمر' : 'رابط تصنيف فقط',
+      firstTitle: isGroupRemoval ? 'طلب إزالة الدواء من مجموعة الربط' : 'طلب إزالة الدواء من هذا التصنيف',
+      firstCancelLabel: 'إلغاء',
+      firstContinueLabel: 'متابعة الإزالة',
+      finalTitle: 'تأكيد الإزالة نهائياً؟',
+      finalCancelLabel: 'تراجع',
+      finalConfirmLabel: 'نعم، إزالة الدواء',
+      impactLabel: 'أثر الإزالة',
+      impactNote: isGroupRemoval
+        ? `لأن هذا التصنيف مرتبط بشكل مستمر مع ${siblingPathList}، ستتم إزالة الدواء من جميع التصنيفات في هذه المجموعة معاً (${groupIdsToRemove.size} تصنيفات). ${
+            remainingCount === 0
+              ? 'سيصبح الدواء «غير مصنف» مع بقاء ملفه وجميع صوره وملاحظاته محفوظة بالكامل.'
+              : `ستبقى الروابط الأخرى خارج هذه المجموعة (${remainingCount}) كما هي دون تغيير.`
+          }`
+        : remainingCount === 0
           ? 'سيصبح الدواء «غير مصنف» مع بقاء ملفه وجميع بياناته وصوره وملاحظاته محفوظة بالكامل.'
           : `سيبقى الدواء مرتبطاً بـ ${remainingCount} تصنيف آخر ولن يُحذف ملفه أو صوره.`,
-      outcomeNote: 'هذا الإجراء يزيل الدواء من هذا التصنيف فقط ولا يحذف الدواء من التطبيق.',
+      detailsList: isGroupRemoval
+        ? {
+            title: 'التصنيفات المرتبطة المشمولة بهذه الإزالة:',
+            items: [targetLabel, ...siblingsInGroup.map((s) => buildCategoryPathLabel(s.id, categories))],
+          }
+        : undefined,
+      outcomeNote: isGroupRemoval
+        ? 'هذا الإجراء لا يحذف ملف الدواء ولا يؤثر على أي روابط خارج هذه المجموعة.'
+        : 'هذا الإجراء يزيل الدواء من هذا التصنيف فقط ولا يحذف الدواء من التطبيق.',
       recoverable: true,
       onConfirm: async () => {
         await unlinkDrugFromCategory(drug.id, categoryIdToRemove);
         await onDataChanged();
-        setLinkFeedback(`تمت إزالة الدواء من تصنيف «${targetLabel}» فقط.`);
+        setLinkFeedback(
+          isGroupRemoval
+            ? `تمت إزالة الدواء من مجموعة الربط المستمر (${groupIdsToRemove.size} تصنيفات) دون حذف ملفه.`
+            : `تمت إزالة الدواء من تصنيف «${targetLabel}» فقط.`
+        );
       },
     });
   };
@@ -806,10 +850,25 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
     await requestDelete({
       itemName: displayBrand,
       itemType: 'دواء (حذف نهائي من كل التصنيفات)',
+      firstTitle: 'طلب حذف ملف الدواء نهائياً',
+      firstCancelLabel: 'إلغاء',
+      firstContinueLabel: 'متابعة الحذف',
+      firstWarning:
+        'لم يتم حذف ملف الدواء بعد — راجع البيانات والتصنيفات المرتبطة التي ستتأثر أدناه قبل الانتقال للتأكيد النهائي.',
+      finalTitle: 'تأكيد حذف ملف الدواء نهائياً؟',
+      finalCancelLabel: 'تراجع',
+      finalConfirmLabel: 'نعم، حذف الدواء نهائياً',
       impactNote: impacts.length > 0 ? impacts.join(' · ') : undefined,
+      detailsList:
+        linkedPaths.length > 1
+          ? {
+              title: `سيُحذف هذا الدواء نهائياً من جميع هذه التصنيفات (${linkedPaths.length}):`,
+              items: linkedPaths,
+            }
+          : undefined,
       outcomeNote:
         linkedPaths.length > 1
-          ? 'هذا حذف نهائي للدواء الواحد من كل التصنيفات المرتبطة به. لإزالته من تصنيف واحد فقط استخدم خيار «إزالة من هذا التصنيف فقط».'
+          ? 'هذا حذف نهائي للدواء الواحد من كل التصنيفات المرتبطة به. لإزالته من تصنيف واحد فقط استخدم خيار «إزالة من مجموعة الربط».'
           : 'سيُحذف هذا الدواء نهائياً مع ملفاته المرفقة. يمكنك التراجع عن الحذف عبر سجل العمليات خلال الجلسة.',
       recoverable: true,
       onConfirm: async () => {
@@ -856,7 +915,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
 
           <div className="min-w-0 flex-1 space-y-2">
             <CategoryHierarchyBadges
-              categoryId={drug.categoryId}
+              categoryId={effectiveCategoryId}
               categories={categories}
               onSelectCategory={onOpenCategory}
             />
@@ -864,6 +923,7 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
               drug={drug}
               allDrugs={allDrugs}
               categories={categories}
+              currentCategoryId={effectiveCategoryId}
               onOpenDrug={onOpenDrug}
               onOpenCategory={onOpenCategory}
               onUnlinkCategory={(cid, pathLabel) => void handleUnlinkCategory(cid, pathLabel)}
@@ -992,17 +1052,25 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
             <span>ربط بتصنيف</span>
           </button>
 
-          {drug.categoryId && (
-            <button
-              type="button"
-              onClick={() => void handleUnlinkCategory(drug.categoryId!)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-semibold transition-colors"
-              title="إزالة الدواء من هذا التصنيف فقط دون حذف ملفه أو صوره أو روابطه الأخرى"
-            >
-              <Unlink className="w-3.5 h-3.5" />
-              <span>إزالة من هذا التصنيف فقط</span>
-            </button>
-          )}
+          {effectiveCategoryId && (() => {
+            const inLinkedGroup =
+              getLinkedSiblingCategories(effectiveCategoryId, categories, false).length > 0;
+            return (
+              <button
+                type="button"
+                onClick={() => void handleUnlinkCategory(effectiveCategoryId)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-semibold transition-colors"
+                title={
+                  inLinkedGroup
+                    ? 'إزالة الدواء من جميع التصنيفات داخل هذه المجموعة المرتبطة دون حذف ملفه أو الروابط خارجها'
+                    : 'إزالة الدواء من هذا التصنيف فقط دون حذف ملفه أو صوره أو روابطه الأخرى'
+                }
+              >
+                <Unlink className="w-3.5 h-3.5" />
+                <span>{inLinkedGroup ? 'إزالة من مجموعة الربط' : 'إزالة من هذا التصنيف فقط'}</span>
+              </button>
+            );
+          })()}
 
           <button
             type="button"
@@ -1083,7 +1151,13 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                           : 'border-slate-200 dark:border-slate-700 opacity-75 hover:opacity-100'
                       }`}
                     >
-                      <BlobImage blob={img.blob} alt={img.caption || IMAGE_CATEGORY_LABELS[img.category] || 'صورة'} />
+                      <BlobImage
+                        blob={img.blob}
+                        thumbnailKey={img.id}
+                        maxThumbSize={180}
+                        lazy
+                        alt={img.caption || IMAGE_CATEGORY_LABELS[img.category] || 'صورة'}
+                      />
                     </button>
                   ))}
                 </div>

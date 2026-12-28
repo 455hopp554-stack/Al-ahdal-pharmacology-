@@ -329,7 +329,7 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
       if (marketFilter === 'unavailable' && drug.isMarketAvailable) continue;
 
       if (filters.categoryId === 'uncategorized' && getAllDrugCategoryIds(drug).length > 0) continue;
-      if (categoryScope && !isDrugInCategorySet(drug, categoryScope)) continue;
+      if (categoryScope && !isDrugInCategorySet(drug, categoryScope, categories)) continue;
 
       if (normFormFilter && item.normForm !== normFormFilter) continue;
       if (normRouteFilter && item.normRoute !== normRouteFilter) continue;
@@ -388,7 +388,10 @@ const DrugsSearchViewInner: React.FC<DrugsSearchViewProps> = ({
   ]);
 
   const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
-  const otherCopyCountMap = useMemo(() => buildOtherCategoryCopyCountMap(drugs), [drugs]);
+  const otherCopyCountMap = useMemo(
+    () => buildOtherCategoryCopyCountMap(drugs, categories),
+    [drugs, categories]
+  );
   const validDrugIdSet = useMemo(() => new Set(drugs.map((d) => d.id)), [drugs]);
   const activeSelectedIds = useMemo(
     () => Array.from(selectedIds).filter((id) => validDrugIdSet.has(id)),

@@ -58,7 +58,7 @@ import {
   evaluateDrugConflict,
   type DrugConflictEvaluationResult,
 } from '../../shared/drugConflictEngine';
-import { barcodesMatch, parseGS1Barcode } from '../utils/gs1Parser';
+import { barcodesMatch, buildBarcodeIndexCandidates, parseGS1Barcode } from '../utils/gs1Parser';
 import {
   inferBarcodeSymbology,
   validateEmergencyBarcode,
@@ -67,7 +67,15 @@ import {
 import { isUndoSuspended, pushDbUndoEntry, withUndoSuspended } from '../utils/undoManager';
 import { hasRichTextContent } from '../utils/richText';
 import { compareCategoriesByOrder } from '../utils/categoriesTree';
-import { getAllDrugCategoryIds, normalizeLinkedCategoryIds } from '../utils/multiCategoryDrug';
+import {
+  computeUnlinkCategorySnapshot,
+  getAllDrugCategoryIds,
+  getEffectiveDrugCategoryIds,
+  getLinkedGroupCategoryIds,
+  getLinkedSiblingCategories,
+  normalizeLinkedCategoryIds,
+  scanExistingLinkedCategories,
+} from '../utils/multiCategoryDrug';
 import { INITIAL_GP_SECTIONS, INITIAL_GP_TOPICS } from '../data/generalPharmacologySeed';
 import { formatEnglishMedicalText, formatRichHtmlEnglishText } from '../utils/englishAutoCap';
 import {
@@ -1011,6 +1019,13 @@ export async function loadFullSnapshot(): Promise<SnapshotData> {
   return inFlightFullSnapshotPromise;
 }
 
+export async function getDrugImageBlobById(imageId: string): Promise<Blob | null> {
+  if (!imageId) return null;
+  const db = await getDB();
+  const row = await db.get('drugImages', imageId);
+  return row?.blob || null;
+}
+
 export async function loadSingleDrugById(drugId: string): Promise<{
   drug: DrugFull | null;
   alternatives: AlternativeLink[];
@@ -1024,7 +1039,8 @@ export async function loadSingleDrugById(drugId: string): Promise<{
     interactions,
     favRecord,
     marketRecord,
-    alternatives,
+    altsAsSource,
+    altsAsTarget,
   ] = await Promise.all([
     db.get('drugs', drugId),
     db.getAllFromIndex('activeIngredients', 'by-drugId', drugId),
@@ -1033,8 +1049,13 @@ export async function loadSingleDrugById(drugId: string): Promise<{
     db.getAllFromIndex('drugInteractions', 'by-drugId', drugId),
     db.get('favorites', drugId),
     db.get('marketAvailability', drugId),
-    db.getAll('alternatives'),
+    db.getAllFromIndex('alternatives', 'by-drugId', drugId),
+    db.getAllFromIndex('alternatives', 'by-alternativeDrugId', drugId),
   ]);
+
+  const altMap = new Map<string, AlternativeLink>();
+  for (const a of altsAsSource) altMap.set(a.id, a);
+  for (const a of altsAsTarget) altMap.set(a.id, a);
 
   return {
     drug: rawDrug
@@ -1048,7 +1069,7 @@ export async function loadSingleDrugById(drugId: string): Promise<{
           Boolean(marketRecord)
         )
       : null,
-    alternatives,
+    alternatives: Array.from(altMap.values()),
   };
 }
 
@@ -1079,6 +1100,7 @@ export async function saveCategory(input: {
     icon: input.icon || existing?.icon || 'folder',
     parentId: input.parentId,
     order: existing ? existing.order : nextSiblingOrder,
+    ...(existing?.linkGroupId ? { linkGroupId: existing.linkGroupId } : {}),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -1401,14 +1423,16 @@ export async function deleteCategorySafely(
     const drugsToDelete: Drug[] = [];
     const drugsToStripLinks: Array<{ before: Drug; after: Drug }> = [];
     for (const d of allDrugs) {
-      const catIds = getAllDrugCategoryIds(d);
-      if (catIds.length === 0) continue;
-      const inAffected = catIds.filter((cid) => affectedCategoryIds.has(cid));
-      if (inAffected.length === 0) continue;
-      const outsideAffected = catIds.filter((cid) => !affectedCategoryIds.has(cid));
+      const directCatIds = getAllDrugCategoryIds(d);
+      const effectiveCatIds = getEffectiveDrugCategoryIds(d, allCategories);
+      if (effectiveCatIds.length === 0) continue;
+      const inAffectedDirect = directCatIds.filter((cid) => affectedCategoryIds.has(cid));
+      const inAffectedEffective = effectiveCatIds.filter((cid) => affectedCategoryIds.has(cid));
+      if (inAffectedEffective.length === 0) continue;
+      const outsideAffected = effectiveCatIds.filter((cid) => !affectedCategoryIds.has(cid));
       if (outsideAffected.length === 0) {
         drugsToDelete.push(d);
-      } else {
+      } else if (inAffectedDirect.length > 0) {
         const nextPrimary = outsideAffected[0];
         const nextLinked = normalizeLinkedCategoryIds(nextPrimary, outsideAffected.slice(1));
         drugsToStripLinks.push({
@@ -1451,9 +1475,30 @@ export async function deleteCategorySafely(
         }))
       );
     }
+    const singletonClears: Array<{ before: Category; after: Category }> = [];
+    const remainingByGroup = new Map<string, Category[]>();
+    for (const c of allCategories) {
+      if (affectedCategoryIds.has(c.id)) continue;
+      const gid = (c.linkGroupId || '').trim();
+      if (!gid) continue;
+      const list = remainingByGroup.get(gid) || [];
+      list.push(c);
+      remainingByGroup.set(gid, list);
+    }
+    for (const members of remainingByGroup.values()) {
+      if (members.length === 1) {
+        const cleaned: Category = { ...members[0], updatedAt: now };
+        delete cleaned.linkGroupId;
+        singletonClears.push({ before: { ...members[0] }, after: cleaned });
+      }
+    }
+
     const tx = db.transaction('categories', 'readwrite');
     for (const cid of affectedCategoryIds) {
       await tx.store.delete(cid);
+    }
+    for (const s of singletonClears) {
+      await tx.store.put(s.after);
     }
     await tx.done;
 
@@ -1474,6 +1519,13 @@ export async function deleteCategorySafely(
         entityId: cid,
         action: 'delete' as const,
         updatedAt: now,
+      })),
+      ...singletonClears.map((s) => ({
+        entityType: 'categories' as const,
+        entityId: s.after.id,
+        action: 'upsert' as const,
+        updatedAt: now,
+        baseUpdatedAt: s.before.updatedAt,
       })),
       {
         entityType: 'changeHistory',
@@ -1520,6 +1572,18 @@ export async function deleteCategorySafely(
     strategy.mode === 'move-to-parent' ? category.parentId : strategy.targetCategoryId;
 
   const deletedCategorySnapshot = { ...category };
+  const deletedGroupId = (category.linkGroupId || '').trim();
+  const singletonAfterMove: Category[] = [];
+  if (deletedGroupId) {
+    const othersInGroup = allCategories.filter(
+      (c) => c.id !== categoryId && (c.linkGroupId || '').trim() === deletedGroupId
+    );
+    if (othersInGroup.length === 1) {
+      const cleaned: Category = { ...othersInGroup[0], updatedAt: now };
+      delete cleaned.linkGroupId;
+      singletonAfterMove.push(cleaned);
+    }
+  }
   // Move direct child categories to targetCatId
   const directChildren = allCategories.filter((c) => c.parentId === categoryId);
   const directChildrenBefore = directChildren.map((c) => ({ ...c }));
@@ -1530,6 +1594,9 @@ export async function deleteCategorySafely(
       parentId: targetCatId,
       updatedAt: now,
     });
+  }
+  for (const single of singletonAfterMove) {
+    await catTx.store.put(single);
   }
   await catTx.store.delete(categoryId);
   await catTx.done;
@@ -1600,6 +1667,12 @@ export async function deleteCategorySafely(
       action: 'upsert' as const,
       updatedAt: now,
       baseUpdatedAt: child.updatedAt,
+    })),
+    ...singletonAfterMove.map((single) => ({
+      entityType: 'categories' as const,
+      entityId: single.id,
+      action: 'upsert' as const,
+      updatedAt: now,
     })),
     ...drugsInCat.map((d) => ({
       entityType: 'drugs' as const,
@@ -1862,35 +1935,45 @@ export async function findDrugByBarcode(
   if (!parsed.primaryCode) return undefined;
   const db = await getDB();
 
-  // O(1) indexed lookup fast-path for exact primary/code matches
-  const [indexedDrugs, indexedBarcodes] = await Promise.all([
-    db.getAllFromIndex('drugs', 'by-barcode', parsed.primaryCode),
-    db.getAllFromIndex('drugBarcodes', 'by-code', parsed.primaryCode),
-  ]);
-  const fastDirect = indexedDrugs.find((d) => d.id !== excludeDrugId);
-  if (fastDirect) return fastDirect;
-  const fastLink = indexedBarcodes.find((bc) => bc.drugId !== excludeDrugId);
-  if (fastLink) {
-    const owner = await db.get('drugs', fastLink.drugId);
-    if (owner) return owner;
+  // O(1) indexed lookup across exact and GTIN-14 / EAN-13 / UPC-12 equivalent keys
+  const candidates = buildBarcodeIndexCandidates(parsed);
+  for (const candidate of candidates) {
+    const [indexedDrugs, indexedBarcodes] = await Promise.all([
+      db.getAllFromIndex('drugs', 'by-barcode', candidate),
+      db.getAllFromIndex('drugBarcodes', 'by-code', candidate),
+    ]);
+    const fastDirect = indexedDrugs.find((d) => d.id !== excludeDrugId);
+    if (fastDirect) return fastDirect;
+    for (const bc of indexedBarcodes) {
+      if (bc.drugId === excludeDrugId) continue;
+      const owner = await db.get('drugs', bc.drugId);
+      if (owner) return owner;
+    }
   }
 
-  // Fallback full check for GTIN-14 / GS1 variants with prefixes/padding
-  const [allDrugs, allBarcodes] = await Promise.all([
-    db.getAll('drugs'),
-    db.getAll('drugBarcodes'),
-  ]);
+  // Rare fallback for unusual whitespace/mixed-case stored records:
+  // stream via IndexedDB cursors so we stop at the first match without allocating full arrays.
+  const tx = db.transaction(['drugs', 'drugBarcodes'], 'readonly');
+  let drugCursor = await tx.objectStore('drugs').openCursor();
+  while (drugCursor) {
+    const d = drugCursor.value;
+    if (d.id !== excludeDrugId && d.barcode && barcodesMatch(d.barcode, parsed)) {
+      return d;
+    }
+    drugCursor = await drugCursor.continue();
+  }
 
-  const directDrug = allDrugs.find(
-    (d) => d.id !== excludeDrugId && d.barcode && barcodesMatch(d.barcode, parsed)
-  );
-  if (directDrug) return directDrug;
+  let bcCursor = await tx.objectStore('drugBarcodes').openCursor();
+  while (bcCursor) {
+    const bc = bcCursor.value;
+    if (bc.drugId !== excludeDrugId && bc.code && barcodesMatch(bc.code, parsed)) {
+      const owner = await tx.objectStore('drugs').get(bc.drugId);
+      if (owner) return owner;
+    }
+    bcCursor = await bcCursor.continue();
+  }
 
-  const matchedLink = allBarcodes.find(
-    (bc) => bc.drugId !== excludeDrugId && bc.code && barcodesMatch(bc.code, parsed)
-  );
-  if (!matchedLink) return undefined;
-  return allDrugs.find((d) => d.id === matchedLink.drugId);
+  return undefined;
 }
 
 export interface BarcodeConflictInfo {
@@ -1916,43 +1999,22 @@ export async function findBarcodeConflict(
     return (owner.categoryId || null) !== (options.targetCategoryId || null);
   };
 
-  // O(1) indexed fast-path check first
-  const [indexedBarcodes, indexedDrugs] = await Promise.all([
-    db.getAllFromIndex('drugBarcodes', 'by-code', parsed.primaryCode),
-    db.getAllFromIndex('drugs', 'by-barcode', parsed.primaryCode),
-  ]);
-  for (const bc of indexedBarcodes) {
-    if (excludeBarcodeId && bc.id === excludeBarcodeId) continue;
-    const owner = await db.get('drugs', bc.drugId);
-    if (owner) {
-      if (owner.id !== excludeDrugId && isAllowedSiblingCopy(owner)) continue;
-      return {
-        type: owner.id === excludeDrugId ? 'same-drug' : 'other-drug',
-        drug: owner,
-        existingBarcode: bc,
-      };
-    }
-  }
-  for (const d of indexedDrugs) {
-    if (d.id === excludeDrugId && excludeBarcodeId) continue;
-    if (d.id !== excludeDrugId && isAllowedSiblingCopy(d)) continue;
-    return {
-      type: d.id === excludeDrugId ? 'same-drug' : 'other-drug',
-      drug: d,
-    };
-  }
+  // O(1) indexed lookup across exact and GTIN-14 / EAN-13 / UPC-12 equivalent keys
+  const candidates = buildBarcodeIndexCandidates(parsed);
+  const seenBarcodeIds = new Set<string>();
+  const seenDrugIds = new Set<string>();
 
-  const [allDrugs, allBarcodes] = await Promise.all([
-    db.getAll('drugs'),
-    db.getAll('drugBarcodes'),
-  ]);
-  const drugMap = new Map(allDrugs.map((d) => [d.id, d]));
+  for (const candidate of candidates) {
+    const [indexedBarcodes, indexedDrugs] = await Promise.all([
+      db.getAllFromIndex('drugBarcodes', 'by-code', candidate),
+      db.getAllFromIndex('drugs', 'by-barcode', candidate),
+    ]);
 
-  // Check drugBarcodes store first
-  for (const bc of allBarcodes) {
-    if (excludeBarcodeId && bc.id === excludeBarcodeId) continue;
-    if (bc.code && barcodesMatch(bc.code, parsed)) {
-      const owner = drugMap.get(bc.drugId);
+    for (const bc of indexedBarcodes) {
+      if (seenBarcodeIds.has(bc.id)) continue;
+      seenBarcodeIds.add(bc.id);
+      if (excludeBarcodeId && bc.id === excludeBarcodeId) continue;
+      const owner = await db.get('drugs', bc.drugId);
       if (owner) {
         if (owner.id !== excludeDrugId && isAllowedSiblingCopy(owner)) continue;
         return {
@@ -1962,11 +2024,10 @@ export async function findBarcodeConflict(
         };
       }
     }
-  }
 
-  // Fallback check on drugs.barcode
-  for (const d of allDrugs) {
-    if (d.barcode && barcodesMatch(d.barcode, parsed)) {
+    for (const d of indexedDrugs) {
+      if (seenDrugIds.has(d.id)) continue;
+      seenDrugIds.add(d.id);
       if (d.id === excludeDrugId && excludeBarcodeId) continue;
       if (d.id !== excludeDrugId && isAllowedSiblingCopy(d)) continue;
       return {
@@ -1974,6 +2035,45 @@ export async function findBarcodeConflict(
         drug: d,
       };
     }
+  }
+
+  // Rare fallback for unusual whitespace/mixed-case stored records:
+  // stream via IndexedDB cursors stopping at the first conflict without loading whole stores.
+  const tx = db.transaction(['drugs', 'drugBarcodes'], 'readonly');
+  let bcCursor = await tx.objectStore('drugBarcodes').openCursor();
+  while (bcCursor) {
+    const bc = bcCursor.value;
+    if (!seenBarcodeIds.has(bc.id) && !(excludeBarcodeId && bc.id === excludeBarcodeId)) {
+      if (bc.code && barcodesMatch(bc.code, parsed)) {
+        const owner = await tx.objectStore('drugs').get(bc.drugId);
+        if (owner) {
+          if (!(owner.id !== excludeDrugId && isAllowedSiblingCopy(owner))) {
+            return {
+              type: owner.id === excludeDrugId ? 'same-drug' : 'other-drug',
+              drug: owner,
+              existingBarcode: bc,
+            };
+          }
+        }
+      }
+    }
+    bcCursor = await bcCursor.continue();
+  }
+
+  let drugCursor = await tx.objectStore('drugs').openCursor();
+  while (drugCursor) {
+    const d = drugCursor.value;
+    if (!seenDrugIds.has(d.id) && d.barcode && barcodesMatch(d.barcode, parsed)) {
+      if (!(d.id === excludeDrugId && excludeBarcodeId)) {
+        if (!(d.id !== excludeDrugId && isAllowedSiblingCopy(d))) {
+          return {
+            type: d.id === excludeDrugId ? 'same-drug' : 'other-drug',
+            drug: d,
+          };
+        }
+      }
+    }
+    drugCursor = await drugCursor.continue();
   }
 
   return null;
@@ -3608,15 +3708,20 @@ export async function linkDrugToCategories(
 }
 
 /**
- * Unlinks a drug from ONE specific category only.
- * NEVER deletes the drug, its images, or its other category links.
- * If removing the primary category, promotes the first remaining linked category to primary.
+ * Unlinks a drug from the given category AND any other categories sharing the SAME
+ * continuous category `linkGroupId` (so the drug cleanly disappears from the linked group).
+ * NEVER deletes the drug, its images, or its links in categories OUTSIDE this link group.
+ * If removing the primary category, promotes the first remaining category to primary.
  * If removing the last remaining category, leaves the drug unassigned (`categoryId: null`).
  */
 export async function unlinkDrugFromCategory(
   drugId: string,
   categoryId: string
-): Promise<{ remainingCategoryIds: string[]; nextPrimaryCategoryId: string | null }> {
+): Promise<{
+  remainingCategoryIds: string[];
+  nextPrimaryCategoryId: string | null;
+  removedCategoryIds: string[];
+}> {
   return withDrugSaveMutex(async () => {
     const db = await getDB();
     const drug = await db.get('drugs', drugId);
@@ -3629,18 +3734,23 @@ export async function unlinkDrugFromCategory(
       return {
         remainingCategoryIds: getAllDrugCategoryIds(drug),
         nextPrimaryCategoryId: drug.categoryId || null,
+        removedCategoryIds: [],
       };
     }
 
-    const allCats = getAllDrugCategoryIds(drug);
-    if (!allCats.includes(targetId)) {
+    const allCategories = await db.getAll('categories');
+    const groupIdsToRemove = new Set(getLinkedGroupCategoryIds(targetId, allCategories));
+    const directCats = getAllDrugCategoryIds(drug);
+    const removedDirect = directCats.filter((cid) => groupIdsToRemove.has(cid));
+    if (removedDirect.length === 0) {
       return {
-        remainingCategoryIds: allCats,
+        remainingCategoryIds: directCats,
         nextPrimaryCategoryId: drug.categoryId || null,
+        removedCategoryIds: [],
       };
     }
 
-    const remaining = allCats.filter((cid) => cid !== targetId);
+    const remaining = directCats.filter((cid) => !groupIdsToRemove.has(cid));
     const nextPrimary = remaining.length > 0 ? remaining[0] : null;
     const nextLinked = normalizeLinkedCategoryIds(nextPrimary, remaining.slice(1));
     const now = new Date().toISOString();
@@ -3658,8 +3768,15 @@ export async function unlinkDrugFromCategory(
 
     await db.put('drugs', updated);
 
-    const catRecord = await db.get('categories', targetId);
-    const catLabel = (catRecord?.nameAr || catRecord?.nameEn || targetId).trim();
+    const catById = new Map(allCategories.map((c) => [c.id, c]));
+    const removedLabels = Array.from(groupIdsToRemove)
+      .map((cid) => {
+        const c = catById.get(cid);
+        return (c?.nameAr || c?.nameEn || '').trim();
+      })
+      .filter(Boolean);
+    const catLabel = removedLabels.join('، ') || targetId;
+    const siblingCount = groupIdsToRemove.size;
     const drugLabel = drug.brandName || drug.genericName || 'دواء';
     const historyEntry: ChangeHistoryEntry = {
       id: generateId(),
@@ -3669,8 +3786,12 @@ export async function unlinkDrugFromCategory(
       action: 'unlink',
       summary:
         remaining.length === 0
-          ? `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» وأصبح غير مصنف دون حذف ملفه أو صوره.`
-          : `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» فقط مع إبقائه مرتبطاً بـ ${remaining.length} تصنيف آخر.`,
+          ? siblingCount > 1
+            ? `تمت إزالة الدواء «${drugLabel}» من مجموعة التصنيفات المرتبطة (${catLabel}) وأصبح غير مصنف دون حذف ملفه أو صوره.`
+            : `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» وأصبح غير مصنف دون حذف ملفه أو صوره.`
+          : siblingCount > 1
+            ? `تمت إزالة الدواء «${drugLabel}» من مجموعة التصنيفات المرتبطة (${catLabel}) مع إبقائه مرتبطاً بـ ${remaining.length} تصنيف خارج هذه المجموعة.`
+            : `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» فقط مع إبقائه مرتبطاً بـ ${remaining.length} تصنيف آخر.`,
       timestamp: now,
     };
     await db.put('changeHistory', historyEntry);
@@ -3695,8 +3816,347 @@ export async function unlinkDrugFromCategory(
     return {
       remainingCategoryIds: remaining,
       nextPrimaryCategoryId: nextPrimary,
+      removedCategoryIds: Array.from(groupIdsToRemove),
     };
   });
+}
+
+/**
+ * Links two EXISTING independent categories continuously via a shared `linkGroupId`.
+ * Merges their groups transitively if either already belongs to a link group (supports A↔B↔C).
+ * Zero drug duplication, zero metadata syncing (names/descriptions/order stay independent),
+ * zero automatic linking of subcategories.
+ */
+export async function linkExistingCategories(
+  sourceCategoryId: string,
+  targetCategoryId: string
+): Promise<{ linkGroupId: string; memberCategoryIds: string[]; updatedCount: number }> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const allCategories = await db.getAll('categories');
+    const source = allCategories.find((c) => c.id === sourceCategoryId);
+    const target = allCategories.find((c) => c.id === targetCategoryId);
+    if (!source || !target) {
+      throw new Error('أحد التصنيفين المختارين غير موجود.');
+    }
+    if (source.id === target.id) {
+      throw new Error('لا يمكن ربط التصنيف بنفسه.');
+    }
+
+    const srcGroup = (source.linkGroupId || '').trim();
+    const dstGroup = (target.linkGroupId || '').trim();
+    const canonicalGroupId = srcGroup || dstGroup || `clnk-${generateId()}`;
+
+    const affected = new Set<string>([
+      ...getLinkedGroupCategoryIds(source.id, allCategories),
+      ...getLinkedGroupCategoryIds(target.id, allCategories),
+    ]);
+    // Also catch any other categories carrying srcGroup or dstGroup
+    for (const c of allCategories) {
+      const g = (c.linkGroupId || '').trim();
+      if ((srcGroup && g === srcGroup) || (dstGroup && g === dstGroup)) {
+        affected.add(c.id);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const updates: Array<{ before: Category; after: Category }> = [];
+    for (const c of allCategories) {
+      if (!affected.has(c.id)) continue;
+      if ((c.linkGroupId || '').trim() === canonicalGroupId) continue;
+      updates.push({
+        before: { ...c },
+        after: {
+          ...c,
+          linkGroupId: canonicalGroupId,
+          updatedAt: now,
+        },
+      });
+    }
+
+    if (updates.length > 0) {
+      const tx = db.transaction('categories', 'readwrite');
+      for (const u of updates) {
+        await tx.store.put(u.after);
+      }
+      await tx.done;
+
+      const srcLabel = (source.nameAr || source.nameEn || source.id).trim();
+      const dstLabel = (target.nameAr || target.nameEn || target.id).trim();
+      const historyEntry: ChangeHistoryEntry = {
+        id: generateId(),
+        entityType: 'category',
+        entityId: source.id,
+        entityName: srcLabel,
+        action: 'link',
+        summary: `تم تفعيل ربط مستمر بين «${srcLabel}» و«${dstLabel}» (${affected.size} تصنيف في نفس المجموعة) دون تكرار الأدوية أو الصور.`,
+        timestamp: now,
+      };
+      await db.put('changeHistory', historyEntry);
+
+      await queueSyncEntries([
+        ...updates.map((u) => ({
+          entityType: 'categories' as const,
+          entityId: u.after.id,
+          action: 'upsert' as const,
+          updatedAt: now,
+          baseUpdatedAt: u.before.updatedAt,
+        })),
+        {
+          entityType: 'changeHistory',
+          entityId: historyEntry.id,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        },
+      ]);
+    }
+
+    return {
+      linkGroupId: canonicalGroupId,
+      memberCategoryIds: Array.from(affected),
+      updatedCount: updates.length,
+    };
+  });
+}
+
+/**
+ * Disconnects a single category from its continuous `linkGroupId`.
+ * If only one sibling remains in that group, clears the singleton `linkGroupId` on it too.
+ * NEVER deletes any drug or image.
+ */
+export async function unlinkCategoryFromLinkGroup(
+  categoryId: string
+): Promise<{
+  unlinked: boolean;
+  remainingSiblingCount: number;
+  preservedDrugsCount: number;
+  updatedDrugIds: string[];
+}> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const [allCategories, allDrugs] = await Promise.all([
+      db.getAll('categories'),
+      db.getAll('drugs'),
+    ]);
+    const target = allCategories.find((c) => c.id === categoryId);
+    if (!target) {
+      return {
+        unlinked: false,
+        remainingSiblingCount: 0,
+        preservedDrugsCount: 0,
+        updatedDrugIds: [],
+      };
+    }
+
+    const now = new Date().toISOString();
+    const snapshot = computeUnlinkCategorySnapshot(categoryId, allCategories, allDrugs, now);
+    if (!snapshot.unlinked) {
+      return {
+        unlinked: false,
+        remainingSiblingCount: 0,
+        preservedDrugsCount: 0,
+        updatedDrugIds: [],
+      };
+    }
+
+    const stampedDrugs = snapshot.updatedDrugs.map((u) => ({
+      before: u.before,
+      after: {
+        ...u.after,
+        updatedAt: now,
+      },
+    }));
+
+    const targetLabel = (target.nameAr || target.nameEn || target.id).trim();
+    const preservedCount = stampedDrugs.length;
+    const historyEntry: ChangeHistoryEntry = {
+      id: generateId(),
+      entityType: 'category',
+      entityId: target.id,
+      entityName: targetLabel,
+      action: 'unlink',
+      summary:
+        preservedCount > 0
+          ? `تم فك الربط المستمر عن التصنيف «${targetLabel}» مع الاحتفاظ بجميع الأدوية الحالية ظاهرة (${preservedCount} دواء محدّث دون تكرار أو حذف) وإيقاف المزامنة المستقبلية فقط.`
+          : `تم فك الربط المستمر عن التصنيف «${targetLabel}» دون حذف أي دواء أو صورة وإيقاف المزامنة المستقبلية فقط.`,
+      timestamp: now,
+    };
+
+    const tx = db.transaction(['categories', 'drugs', 'changeHistory'], 'readwrite');
+    for (const u of snapshot.updatedCategories) {
+      await tx.objectStore('categories').put(u.after);
+    }
+    for (const u of stampedDrugs) {
+      await tx.objectStore('drugs').put(u.after);
+    }
+    await tx.objectStore('changeHistory').put(historyEntry);
+    await tx.done;
+
+    await queueSyncEntries([
+      ...snapshot.updatedCategories.map((u) => ({
+        entityType: 'categories' as const,
+        entityId: u.after.id,
+        action: 'upsert' as const,
+        updatedAt: now,
+        baseUpdatedAt: u.before.updatedAt,
+      })),
+      ...stampedDrugs.map((u) => ({
+        entityType: 'drugs' as const,
+        entityId: u.after.id,
+        action: 'upsert' as const,
+        updatedAt: now,
+        baseUpdatedAt: u.before.updatedAt,
+      })),
+      {
+        entityType: 'changeHistory',
+        entityId: historyEntry.id,
+        action: 'upsert',
+        updatedAt: now,
+        baseUpdatedAt: null,
+      },
+    ]);
+
+    return {
+      unlinked: true,
+      remainingSiblingCount: snapshot.remainingSiblingIds.length,
+      preservedDrugsCount: preservedCount,
+      updatedDrugIds: stampedDrugs.map((u) => u.after.id),
+    };
+  });
+}
+
+/**
+ * Activates continuous `linkGroupId` on one or more approved legacy linked category groups.
+ * NEVER modifies or deletes any drug record, image, or attachment.
+ */
+export async function activateLegacyCategoryLinks(
+  groups: Array<{ categoryIds: string[]; linkGroupId?: string | null }>
+): Promise<{ activatedGroupsCount: number; updatedCategoriesCount: number }> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const allCategories = await db.getAll('categories');
+    const byId = new Map(allCategories.map((c) => [c.id, c]));
+    const now = new Date().toISOString();
+
+    const updatesMap = new Map<string, { before: Category; after: Category }>();
+    let activatedGroupsCount = 0;
+
+    for (const grp of groups) {
+      const validIds = Array.from(new Set(grp.categoryIds.filter((id) => byId.has(id))));
+      if (validIds.length < 2) continue;
+      // Preserve an existing group ID from any member if present, else reuse provided or create fresh
+      const existingGids = validIds
+        .map((id) => (byId.get(id)?.linkGroupId || '').trim())
+        .filter(Boolean);
+      const canonicalGid =
+        existingGids[0] || (grp.linkGroupId || '').trim() || `clnk-${generateId()}`;
+
+      // Include any existing siblings of those group IDs so linking stays transitive
+      const expanded = new Set<string>(validIds);
+      for (const c of allCategories) {
+        const g = (c.linkGroupId || '').trim();
+        if (g && existingGids.includes(g)) expanded.add(c.id);
+      }
+
+      let groupChanged = false;
+      for (const id of expanded) {
+        const cat = byId.get(id);
+        if (!cat) continue;
+        if ((cat.linkGroupId || '').trim() === canonicalGid) continue;
+        const prev = updatesMap.get(id);
+        const before = prev ? prev.before : { ...cat };
+        const after: Category = { ...cat, linkGroupId: canonicalGid, updatedAt: now };
+        updatesMap.set(id, { before, after });
+        byId.set(id, after);
+        groupChanged = true;
+      }
+      if (groupChanged) activatedGroupsCount += 1;
+    }
+
+    const updates = Array.from(updatesMap.values());
+    if (updates.length === 0) {
+      return { activatedGroupsCount: 0, updatedCategoriesCount: 0 };
+    }
+
+    const tx = db.transaction('categories', 'readwrite');
+    for (const u of updates) {
+      await tx.store.put(u.after);
+    }
+    await tx.done;
+
+    const historyEntry: ChangeHistoryEntry = {
+      id: generateId(),
+      entityType: 'category',
+      entityId: updates[0].after.id,
+      entityName: 'الروابط المستمرة للتصنيفات',
+      action: 'link',
+      summary: `تم تفعيل التحديث المستمر لـ ${activatedGroupsCount} مجموعة تصنيفات مرتبطة (${updates.length} تصنيف) دون حذف أو تكرار أي دواء.`,
+      timestamp: now,
+    };
+    await db.put('changeHistory', historyEntry);
+
+    await queueSyncEntries([
+      ...updates.map((u) => ({
+        entityType: 'categories' as const,
+        entityId: u.after.id,
+        action: 'upsert' as const,
+        updatedAt: now,
+        baseUpdatedAt: u.before.updatedAt,
+      })),
+      {
+        entityType: 'changeHistory',
+        entityId: historyEntry.id,
+        action: 'upsert',
+        updatedAt: now,
+        baseUpdatedAt: null,
+      },
+    ]);
+
+    return { activatedGroupsCount, updatedCategoriesCount: updates.length };
+  });
+}
+
+/**
+ * Lightweight, safe auto-upgrade for legacy linked category pairs whose drug sets are
+ * already 100% IDENTICAL (`legacy_exact`). Pairs with content differences are NEVER
+ * modified silently — they are returned for explicit user preview & approval.
+ */
+export async function autoUpgradeExactLegacyCategoryLinks(): Promise<number> {
+  try {
+    const db = await getDB();
+    const [categories, drugs, history] = await Promise.all([
+      db.getAll('categories'),
+      db.getAll('drugs'),
+      db.getAll('changeHistory'),
+    ]);
+    if (categories.length < 2) return 0;
+
+    // Lightweight DrugFull stubs (zero image/blob/ingredient reads!)
+    const lightDrugs = drugs.map((d) => ({
+      ...d,
+      ingredients: [],
+      images: [],
+      interactions: [],
+      barcodes: [],
+      isFavorite: false,
+      isMarketAvailable: false,
+    }));
+
+    const audits = scanExistingLinkedCategories(categories, lightDrugs, history);
+    const exactLegacy = audits.filter((a) => a.status === 'legacy_exact');
+    if (exactLegacy.length === 0) return 0;
+
+    const result = await activateLegacyCategoryLinks(
+      exactLegacy.map((g) => ({
+        categoryIds: g.categories.map((c) => c.id),
+        linkGroupId: g.groupId,
+      }))
+    );
+    return result.activatedGroupsCount;
+  } catch {
+    return 0;
+  }
 }
 
 /**

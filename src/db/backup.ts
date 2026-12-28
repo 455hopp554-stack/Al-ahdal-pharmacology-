@@ -63,6 +63,7 @@ import {
   exportAllMedicalAbbreviationsForBackup,
   restoreMedicalAbbreviationsFromBackup,
 } from './medicalAbbreviationsDb';
+import { getEffectiveDrugCategoryIds } from '../utils/multiCategoryDrug';
 
 export interface SerializedDrugImage {
   id: string;
@@ -789,8 +790,39 @@ export async function restoreDatabaseBackup(
   const workingCategories: Category[] = [...curCategories];
   const catIdSet = new Set(curCategories.map((c) => c.id));
   const catIdMap = new Map<string, string>();
+  const linkGroupIdMap = new Map<string, string>();
+  const existingLinkGroupIds = new Set(
+    curCategories
+      .map((c) => (typeof c.linkGroupId === 'string' ? c.linkGroupId.trim() : ''))
+      .filter(Boolean)
+  );
   const catsToPut: Category[] = [];
   let skippedCategories = 0;
+
+  // Pre-seed linkGroupIdMap for backup categories that match an existing local category with a linkGroupId
+  for (const cat of categories) {
+    const rawGroup = typeof cat.linkGroupId === 'string' ? cat.linkGroupId.trim() : '';
+    if (!rawGroup) continue;
+    if (catIdSet.has(cat.id)) {
+      const existing = curCategories.find((c) => c.id === cat.id);
+      const existingGroup = typeof existing?.linkGroupId === 'string' ? existing.linkGroupId.trim() : '';
+      if (existingGroup) {
+        linkGroupIdMap.set(rawGroup, existingGroup);
+      }
+    }
+  }
+
+  const resolveMergedLinkGroupId = (raw?: string): string | undefined => {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed) return undefined;
+    const mapped = linkGroupIdMap.get(trimmed);
+    if (mapped) return mapped;
+    // Avoid colliding with unrelated local link groups in this account
+    const safeId = existingLinkGroupIds.has(trimmed) ? `clnk-${generateId()}` : trimmed;
+    linkGroupIdMap.set(trimmed, safeId);
+    existingLinkGroupIds.add(safeId);
+    return safeId;
+  };
 
   for (const cat of orderCategoriesTopDown(categories)) {
     const mappedParentId = cat.parentId ? (catIdMap.get(cat.parentId) ?? cat.parentId) : null;
@@ -807,14 +839,22 @@ export async function restoreDatabaseBackup(
     );
     if (dupCat) {
       catIdMap.set(cat.id, dupCat.id);
+      const rawGroup = typeof cat.linkGroupId === 'string' ? cat.linkGroupId.trim() : '';
+      const dupGroup = typeof dupCat.linkGroupId === 'string' ? dupCat.linkGroupId.trim() : '';
+      if (rawGroup && dupGroup && !linkGroupIdMap.has(rawGroup)) {
+        linkGroupIdMap.set(rawGroup, dupGroup);
+      }
       skippedCategories++;
       continue;
     }
+    const mappedLinkGroupId = resolveMergedLinkGroupId(cat.linkGroupId);
+    const { linkGroupId: _origLinkGroupId, ...restCat } = cat;
     const cleanCat: Category = {
-      ...cat,
+      ...restCat,
       nameAr: capitalizeFirstLetter(cat.nameAr || ''),
       nameEn: capitalizeFirstLetter(cat.nameEn || ''),
       parentId: mappedParentId,
+      ...(mappedLinkGroupId ? { linkGroupId: mappedLinkGroupId } : {}),
     };
     workingCategories.push(cleanCat);
     catIdSet.add(cleanCat.id);
@@ -1771,12 +1811,8 @@ export function exportDrugsCsv(drugs: DrugFull[], categories: Category[]): void 
       stripRichTextFormatting(drug.fullComposition || ''),
       stripRichTextFormatting(drug.excipients || ''),
       drug.packSize || '',
-      [
-        drug.categoryId ? catMap.get(drug.categoryId) || '' : '',
-        ...(Array.isArray(drug.linkedCategoryIds)
-          ? drug.linkedCategoryIds.map((cid) => catMap.get(cid) || '').filter(Boolean)
-          : []),
-      ]
+      getEffectiveDrugCategoryIds(drug, categories)
+        .map((cid) => catMap.get(cid) || '')
         .filter(Boolean)
         .join(' | '),
       drug.dosageForm,

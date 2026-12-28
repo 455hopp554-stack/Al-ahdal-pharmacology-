@@ -895,6 +895,7 @@ function buildCreateDocPayload(
         description: getCategoryDescPreview(fullDesc),
         icon: optStr(r.icon, 64),
         parentId: optId(r.parentId),
+        linkGroupId: optId(r.linkGroupId),
         order: Number.isFinite(Number(r.order)) ? Math.max(0, Number(r.order)) : 0,
         deleted: false,
         createdAt: clampStr(r.createdAt || now, 64),
@@ -1538,7 +1539,7 @@ function buildUpdateDocPayload(
 
 const ALLOWED_REMOTE_KEYS_BY_ENTITY: Partial<Record<SyncEntityType, Set<string>>> = {
   categories: new Set([
-    'id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order',
+    'id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'linkGroupId', 'order',
     'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt',
   ]),
   drugs: new Set([
@@ -2557,6 +2558,7 @@ function mapFirestoreDocToLocal(
       description: String(d.description || ''),
       ...(d.icon ? { icon: String(d.icon) } : {}),
       parentId: d.parentId ? String(d.parentId) : null,
+      ...(d.linkGroupId ? { linkGroupId: String(d.linkGroupId) } : {}),
       order: Number(d.order || 0),
       createdAt: String(d.createdAt || d.updatedAt || new Date().toISOString()),
       updatedAt: String(d.updatedAt || new Date().toISOString()),

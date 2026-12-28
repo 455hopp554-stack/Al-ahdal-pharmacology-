@@ -1,38 +1,56 @@
 /**
- * Shared LRU Blob ObjectURL cache & shared IntersectionObserver pool.
- * Prevents creating 100s of redundant IntersectionObservers and avoids
- * revoking & re-creating Blob URLs when navigating between views.
+ * Shared byte-budgeted LRU Blob ObjectURL cache & shared IntersectionObserver pool.
+ *
+ * Improvements for large (multi-GB) medical image libraries:
+ * - Tracks BOTH entry count AND estimated byte size so 140 full-res 5MB photos can NEVER
+ *   pin 700MB+ of live Blob references in browser RAM.
+ * - Uses O(1) Map recency reordering and evicts only unused entries (refs === 0).
+ * - Automatically trims unused URLs when the tab goes hidden (visibilitychange).
+ * - Shares one IntersectionObserver across all lazy thumbnails on screen.
  */
 
-const MAX_CACHED_BLOB_URLS = 140;
+export const MAX_CACHED_BLOB_URLS = 160;
+export const MAX_CACHED_BLOB_BYTES = 48 * 1024 * 1024; // 48 MB soft cap for unused + cached URLs
 
-interface CachedBlobEntry {
+export interface CachedBlobEntry {
   url: string;
   refs: number;
+  size: number;
   lastUsed: number;
 }
 
+export interface BlobCacheStats {
+  count: number;
+  activeCount: number;
+  totalBytes: number;
+}
+
 const blobUrlCache = new Map<Blob, CachedBlobEntry>();
+let totalTrackedBytes = 0;
+
+function safeRevoke(url: string): void {
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // ignore
+  }
+}
 
 function evictOldestUnusedEntries(): void {
-  if (blobUrlCache.size <= MAX_CACHED_BLOB_URLS) return;
-  const unused: Array<[Blob, CachedBlobEntry]> = [];
-  for (const entry of blobUrlCache.entries()) {
-    if (entry[1].refs <= 0) {
-      unused.push(entry);
-    }
+  if (blobUrlCache.size <= MAX_CACHED_BLOB_URLS && totalTrackedBytes <= MAX_CACHED_BLOB_BYTES) {
+    return;
   }
-  if (unused.length === 0) return;
-  unused.sort((a, b) => a[1].lastUsed - b[1].lastUsed);
-  const removeCount = Math.max(1, blobUrlCache.size - MAX_CACHED_BLOB_URLS);
-  for (let i = 0; i < removeCount && i < unused.length; i++) {
-    const [blob, meta] = unused[i];
-    blobUrlCache.delete(blob);
-    try {
-      URL.revokeObjectURL(meta.url);
-    } catch {
-      // ignore
+
+  // Because Map iteration order is LRU-oldest -> newest, scan once and evict oldest unused
+  // entries until both entry count and tracked byte budget are back within limits.
+  for (const [blob, meta] of blobUrlCache.entries()) {
+    if (blobUrlCache.size <= MAX_CACHED_BLOB_URLS && totalTrackedBytes <= MAX_CACHED_BLOB_BYTES) {
+      break;
     }
+    if (meta.refs > 0) continue;
+    blobUrlCache.delete(blob);
+    totalTrackedBytes = Math.max(0, totalTrackedBytes - meta.size);
+    safeRevoke(meta.url);
   }
 }
 
@@ -41,18 +59,21 @@ export function acquireBlobObjectUrl(blob: Blob): string {
   if (existing) {
     existing.refs += 1;
     existing.lastUsed = Date.now();
-    // Move to end for O(1) recency tracking
+    // Move to end for O(1) LRU recency tracking
     blobUrlCache.delete(blob);
     blobUrlCache.set(blob, existing);
     return existing.url;
   }
 
+  const size = typeof blob.size === 'number' && blob.size > 0 ? blob.size : 0;
   const url = URL.createObjectURL(blob);
   blobUrlCache.set(blob, {
     url,
     refs: 1,
+    size,
     lastUsed: Date.now(),
   });
+  totalTrackedBytes += size;
   evictOldestUnusedEntries();
   return url;
 }
@@ -69,13 +90,52 @@ export function clearUnusedBlobObjectUrls(): void {
   for (const [blob, meta] of blobUrlCache.entries()) {
     if (meta.refs <= 0) {
       blobUrlCache.delete(blob);
-      try {
-        URL.revokeObjectURL(meta.url);
-      } catch {
-        // ignore
-      }
+      totalTrackedBytes = Math.max(0, totalTrackedBytes - meta.size);
+      safeRevoke(meta.url);
     }
   }
+}
+
+export function getBlobUrlCacheStats(): BlobCacheStats {
+  let activeCount = 0;
+  for (const meta of blobUrlCache.values()) {
+    if (meta.refs > 0) activeCount += 1;
+  }
+  return {
+    count: blobUrlCache.size,
+    activeCount,
+    totalBytes: totalTrackedBytes,
+  };
+}
+
+/**
+ * Pure byte-budget eviction simulator (exported for unit tests).
+ */
+export function selectEntriesForEviction(
+  entries: Array<{ key: string; refs: number; size: number }>,
+  maxCount: number,
+  maxBytes: number
+): string[] {
+  const evicted: string[] = [];
+  let count = entries.length;
+  let bytes = entries.reduce((sum, e) => sum + e.size, 0);
+  for (const entry of entries) {
+    if (count <= maxCount && bytes <= maxBytes) break;
+    if (entry.refs > 0) continue;
+    evicted.push(entry.key);
+    count -= 1;
+    bytes = Math.max(0, bytes - entry.size);
+  }
+  return evicted;
+}
+
+// Release unused object URLs automatically when tab moves to background
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      clearUnusedBlobObjectUrls();
+    }
+  });
 }
 
 // Shared IntersectionObserver singleton for lazy-loading thumbnails cleanly

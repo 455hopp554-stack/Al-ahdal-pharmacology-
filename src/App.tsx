@@ -69,8 +69,10 @@ import {
 } from './db/medicalAbbreviationsDb';
 import { unlockScannerAudio } from './utils/barcodeAudio';
 import {
+  autoUpgradeExactLegacyCategoryLinks,
   formatLocalDeviceTimestamps,
   generateId,
+  getDB,
   getSyncMeta,
   loadCoreSnapshot,
   loadDeferredSnapshotDetails,
@@ -618,8 +620,9 @@ export default function App() {
   );
   const [selectedCompanyKey, setSelectedCompanyKey] = useState<string | null>(null);
   const [drugDetailReturnView, setDrugDetailReturnView] = useState<
-    'drugs' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs' | 'antidotes'
+    'drugs' | 'categories' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs' | 'antidotes'
   >('drugs');
+  const [drugDetailCategoryId, setDrugDetailCategoryId] = useState<string | null>(null);
 
   const [filters, setFilters] = useState<DrugSearchFilters>(() => {
     const f = initialNav?.filters;
@@ -954,6 +957,7 @@ export default function App() {
     try {
       await seedInitialGeneralPharmacologyIfNeeded().catch(() => false);
       await runEnglishAutoCapMigrationIfNeeded().catch(() => null);
+      await autoUpgradeExactLegacyCategoryLinks().catch(() => 0);
       const data = await loadCoreSnapshot();
       if (gen !== refreshGenerationRef.current) return;
 
@@ -1022,7 +1026,12 @@ export default function App() {
         return {
           ...prev,
           drugs: nextDrugs,
-          alternatives,
+          alternatives: [
+            ...prev.alternatives.filter(
+              (a) => a.drugId !== drugId && a.alternativeDrugId !== drugId
+            ),
+            ...alternatives,
+          ],
           favorites: nextFavorites,
           marketAvailability: nextMarket,
         };
@@ -1038,6 +1047,50 @@ export default function App() {
       await refreshData();
     }
   }, [ensureDeferredLoaded, refreshData]);
+
+  // Lightweight refresh for category link/unlink changes — reads ONLY categories store
+  // (plus raw metadata rows for any updatedDrugIds) without reloading all drugs or images
+  const refreshCategoriesOnly = useCallback(async (updatedDrugIds?: string[]) => {
+    try {
+      const db = await getDB();
+      const ids = Array.isArray(updatedDrugIds) ? updatedDrugIds.filter(Boolean) : [];
+      if (ids.length === 0) {
+        const nextCategories = await db.getAll('categories');
+        setSnapshot((prev) => ({
+          ...prev,
+          categories: nextCategories,
+        }));
+        return;
+      }
+      const [nextCategories, refreshedDrugRows] = await Promise.all([
+        db.getAll('categories'),
+        Promise.all(ids.map((id) => db.get('drugs', id))),
+      ]);
+      const updatedMap = new Map<string, NonNullable<(typeof refreshedDrugRows)[number]>>();
+      for (const row of refreshedDrugRows) {
+        if (row) updatedMap.set(row.id, row);
+      }
+      setSnapshot((prev) => ({
+        ...prev,
+        categories: nextCategories,
+        drugs:
+          updatedMap.size === 0
+            ? prev.drugs
+            : prev.drugs.map((d) => {
+                const updated = updatedMap.get(d.id);
+                if (!updated) return d;
+                return {
+                  ...d,
+                  categoryId: updated.categoryId,
+                  linkedCategoryIds: updated.linkedCategoryIds,
+                  updatedAt: updated.updatedAt,
+                };
+              }),
+      }));
+    } catch {
+      await refreshData();
+    }
+  }, [refreshData]);
 
   // Hydrate heavy deferred stores when navigating to secondary detail views or during browser idle
   useEffect(() => {
@@ -1344,12 +1397,20 @@ export default function App() {
   const openDrugDetail = useCallback(
     (
       drugId: string,
-      returnView: 'drugs' | 'companies' | 'pregnancy-drugs' | 'pediatric-drugs' | 'antidotes' = 'drugs'
+      returnView:
+        | 'drugs'
+        | 'categories'
+        | 'companies'
+        | 'pregnancy-drugs'
+        | 'pediatric-drugs'
+        | 'antidotes' = 'drugs',
+      categoryContextId: string | null = null
     ) => {
       setSheetDrugId(null);
       setSearchFocused(false);
       setMobileMenuOpen(false);
       setDrugDetailReturnView(returnView);
+      setDrugDetailCategoryId(categoryContextId);
       startTransition(() => {
         setActiveDrugId(drugId);
         setView('drug-detail');
@@ -1825,32 +1886,32 @@ export default function App() {
     setUndoToast(`تمت الإعادة: ${res.label}`);
   };
 
-  // Pre-indexed global suggestion entries so typing in header search is O(N) fast literal/lazy check
-  const globalDrugSuggestionIndex = useMemo(
-    () =>
-      snapshot.drugs.map((d) => {
-        const catNames = getCategoryPath(d.categoryId, snapshot.categories)
-          .map((c) => `${c.nameAr} ${c.nameEn}`)
-          .join(' ');
-        const ings = d.ingredients.map((i) => i.name).join(' ');
-        const extraBarcodes = (d.barcodes || []).map((b) => b.code).join(' ');
-        const hay = `${d.brandName} ${d.genericName} ${ings} ${d.manufacturer} ${catNames} ${stripRichTextFormatting(d.indications)} ${d.barcode} ${extraBarcodes}`;
-        return {
-          drug: d,
-          prepared: prepareBilingualSearchEntry(hay),
-        };
-      }),
-    [snapshot.drugs, snapshot.categories]
-  );
+  // Lazy global search index — only built when the user actually focuses/types in global search,
+  // avoiding full-DB bilingual tokenization on startup and after every drug edit.
+  const globalSearchActive = searchFocused || debouncedGlobalQuery.trim().length > 0;
+  const globalDrugSuggestionIndex = useMemo(() => {
+    if (!globalSearchActive) return [];
+    return snapshot.drugs.map((d) => {
+      const catNames = getCategoryPath(d.categoryId, snapshot.categories)
+        .map((c) => `${c.nameAr} ${c.nameEn}`)
+        .join(' ');
+      const ings = d.ingredients.map((i) => i.name).join(' ');
+      const extraBarcodes = (d.barcodes || []).map((b) => b.code).join(' ');
+      const hay = `${d.brandName} ${d.genericName} ${ings} ${d.manufacturer} ${catNames} ${stripRichTextFormatting(d.indications)} ${d.barcode} ${extraBarcodes}`;
+      return {
+        drug: d,
+        prepared: prepareBilingualSearchEntry(hay),
+      };
+    });
+  }, [globalSearchActive, snapshot.drugs, snapshot.categories]);
 
-  const globalCategorySuggestionIndex = useMemo(
-    () =>
-      snapshot.categories.map((c) => ({
-        cat: c,
-        prepared: prepareBilingualSearchEntry(`${c.nameAr} ${c.nameEn}`),
-      })),
-    [snapshot.categories]
-  );
+  const globalCategorySuggestionIndex = useMemo(() => {
+    if (!globalSearchActive) return [];
+    return snapshot.categories.map((c) => ({
+      cat: c,
+      prepared: prepareBilingualSearchEntry(`${c.nameAr} ${c.nameEn}`),
+    }));
+  }, [globalSearchActive, snapshot.categories]);
 
   // Global live search suggestions (debounced)
   const searchSuggestions = useMemo(() => {
@@ -1976,26 +2037,74 @@ export default function App() {
     void reconcileAndPersistPendingAntidotes(snapshot.drugs).catch(() => {});
   }, [drugsIdentitySig, snapshot.drugs]);
 
-  const uniqueCompaniesCount = useMemo(() => {
-    const decisions = loadCompanyDecisions(syncStats.userUid);
-    return countUniqueManufacturerCompanies(snapshot.drugs, decisions);
+  // Deferred sidebar badge counts computed strictly during browser idle so opening icons,
+  // launching the app, and editing drugs never wait on full clinical text scans.
+  const [sidebarBadgeCounts, setSidebarBadgeCounts] = useState({
+    companies: 0,
+    pregnancy: 0,
+    pediatric: 0,
+  });
+
+  useEffect(() => {
+    if (snapshot.drugs.length === 0) {
+      setSidebarBadgeCounts((prev) =>
+        prev.companies === 0 && prev.pregnancy === 0 && prev.pediatric === 0
+          ? prev
+          : { companies: 0, pregnancy: 0, pediatric: 0 }
+      );
+      return;
+    }
+
+    let cancelled = false;
+    const compute = () => {
+      if (cancelled) return;
+      const decisions = loadCompanyDecisions(syncStats.userUid);
+      const companies = countUniqueManufacturerCompanies(snapshot.drugs, decisions);
+      const pregnancy = buildTherapeuticPopulationIndex(
+        snapshot.drugs,
+        snapshot.categories,
+        'pregnancy'
+      ).uniqueCounts.eligible;
+      const pediatric = buildTherapeuticPopulationIndex(
+        snapshot.drugs,
+        snapshot.categories,
+        'pediatric'
+      ).uniqueCounts.eligible;
+      if (cancelled) return;
+      setSidebarBadgeCounts((prev) =>
+        prev.companies === companies && prev.pregnancy === pregnancy && prev.pediatric === pediatric
+          ? prev
+          : { companies, pregnancy, pediatric }
+      );
+    };
+
+    const w =
+      typeof window !== 'undefined'
+        ? (window as Window & {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+
+    if (w && typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(compute, { timeout: 2200 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+
+    const timer = window.setTimeout(compute, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
     // companyDecisionsTick triggers recalculation after merge/split/alias edits
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.drugs, syncStats.userUid, companyDecisionsTick]);
+  }, [snapshot.drugs, snapshot.categories, syncStats.userUid, companyDecisionsTick]);
 
-  const pregnancyEligibleCount = useMemo(
-    () =>
-      buildTherapeuticPopulationIndex(snapshot.drugs, snapshot.categories, 'pregnancy')
-        .uniqueCounts.eligible,
-    [snapshot.drugs, snapshot.categories]
-  );
-
-  const pediatricEligibleCount = useMemo(
-    () =>
-      buildTherapeuticPopulationIndex(snapshot.drugs, snapshot.categories, 'pediatric')
-        .uniqueCounts.eligible,
-    [snapshot.drugs, snapshot.categories]
-  );
+  const uniqueCompaniesCount = sidebarBadgeCounts.companies;
+  const pregnancyEligibleCount = sidebarBadgeCounts.pregnancy;
+  const pediatricEligibleCount = sidebarBadgeCounts.pediatric;
 
   const navItems = useMemo<
     Array<{
@@ -2203,6 +2312,11 @@ export default function App() {
   );
   const handleOpenDrugFromAntidotes = useCallback(
     (drugId: string) => openDrugDetail(drugId, 'antidotes'),
+    [openDrugDetail]
+  );
+  const handleOpenDrugFromCategory = useCallback(
+    (drugId: string, categoryContextId?: string | null) =>
+      openDrugDetail(drugId, 'categories', categoryContextId ?? null),
     [openDrugDetail]
   );
   const handleOpenAlternativesView = useCallback(() => navigateToView('alternatives'), [navigateToView]);
@@ -2987,6 +3101,7 @@ export default function App() {
                 <CategoriesView
                   categories={snapshot.categories}
                   drugs={snapshot.drugs}
+                  changeHistory={snapshot.changeHistory}
                   selectedCategoryId={selectedCategoryId}
                   compareIds={compareIds}
                   onSelectCategory={setSelectedCategoryId}
@@ -2997,11 +3112,12 @@ export default function App() {
                   onDeleteCategory={handleDeleteCategory}
                   onReorderCategory={handleReorderCategory}
                   onAddDrugInCategory={handleAddDrugInCategory}
-                  onOpenDrug={openDrugDetail}
+                  onOpenDrug={handleOpenDrugFromCategory}
                   onOpenFullSheet={openDrugSheet}
                   onToggleFavorite={handleToggleFavorite}
                   onToggleCompare={handleToggleCompare}
                   onToggleMarketAvailable={handleToggleMarketAvailability}
+                  onLinksChanged={refreshCategoriesOnly}
                 />
               )}
 
@@ -3118,6 +3234,7 @@ export default function App() {
                   categories={snapshot.categories}
                   allDrugs={snapshot.drugs}
                   allAlternatives={snapshot.alternatives}
+                  currentCategoryId={drugDetailCategoryId}
                   notes={snapshot.notes}
                   history={snapshot.changeHistory}
                   batches={snapshot.batches}
@@ -3404,12 +3521,21 @@ export default function App() {
               open={Boolean(copyCategoryTarget)}
               sourceCategory={copyCategoryTarget}
               categories={snapshot.categories}
+              drugs={snapshot.drugs}
               onClose={() => setCopyCategoryTarget(null)}
               onCopied={async (result) => {
-                await refreshData();
+                await refreshCategoriesOnly();
                 setSelectedCategoryId(result.newRootCategoryId);
                 setUndoToast(
-                  `تم ربط التصنيف بنجاح دون تكرار الأدوية أو الصور (${result.copiedCategoriesCount} تصنيف · ${result.copiedDrugsCount} دواء مرتبط)`
+                  result.copiedCategoriesCount > 1
+                    ? `تم إنشاء وربط ${result.copiedCategoriesCount} تصنيفات بشكل مستمر دون تكرار الأدوية أو الصور.`
+                    : 'تم إنشاء التصنيف المرتبط بنجاح — أي دواء يُضاف لأي منهما سيظهر تلقائياً في الآخر.'
+                );
+              }}
+              onLinkedExisting={async (memberIds) => {
+                await refreshCategoriesOnly();
+                setUndoToast(
+                  `تم تفعيل الربط المستمر بين ${memberIds.length} تصنيفات بنجاح دون حذف أو تكرار أي أدوية أو صور.`
                 );
               }}
             />

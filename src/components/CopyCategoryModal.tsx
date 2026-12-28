@@ -5,20 +5,25 @@ import {
   Ban,
   Check,
   Folder,
+  FolderPlus,
   FolderTree,
   Link2,
   Loader2,
   Search,
   X,
 } from 'lucide-react';
-import type { Category } from '../types/pharmacology';
+import type { Category, DrugFull } from '../types/pharmacology';
 import {
   buildCloneCategorySearchItems,
   filterAndRankCloneCategories,
   type HighlightSegment,
 } from '../utils/cloneCategorySearch';
 import { flattenCategoryTree, buildCategoryTree } from '../utils/categoriesTree';
-import { buildCategoryPathLabel } from '../utils/multiCategoryDrug';
+import {
+  buildCategoryPathLabel,
+  getCategoryLinkGroupId,
+  previewCategoryLinkDiff,
+} from '../utils/multiCategoryDrug';
 import {
   buildSuggestedCopyNames,
   collectOrderedCategorySubtree,
@@ -30,9 +35,12 @@ import {
   type CopyCategoryProgress,
   type CopyCategoryResult,
 } from '../db/categoryCopy';
+import { linkExistingCategories } from '../db/database';
 import { CategoryIcon } from './CategoryIcon';
 
 const ROOT_SENTINEL = '__ROOT__';
+
+type LinkModalMode = 'create-new' | 'link-existing';
 
 const HighlightedText: React.FC<{ segments: HighlightSegment[] }> = ({ segments }) => (
   <>
@@ -51,32 +59,49 @@ const HighlightedText: React.FC<{ segments: HighlightSegment[] }> = ({ segments 
   </>
 );
 
+function formatDrugDiffLabel(drug: DrugFull): string {
+  const generic = (drug.genericName || '').trim();
+  const brand = (drug.brandName || '').trim();
+  const strength = (drug.strength || '').trim();
+  const main =
+    generic && brand && brand.toLowerCase() !== generic.toLowerCase()
+      ? `${generic} (${brand})`
+      : generic || brand || 'دواء بدون اسم';
+  return strength ? `${main} · ${strength}` : main;
+}
+
 interface CopyCategoryModalProps {
   open: boolean;
   sourceCategory: Category | null;
   categories: Category[];
+  drugs?: DrugFull[];
   onClose: () => void;
   onCopied: (result: CopyCategoryResult) => Promise<void> | void;
+  onLinkedExisting?: (memberCategoryIds: string[]) => Promise<void> | void;
 }
 
 /**
- * Dedicated modal titled «نسخ التصنيف إلى تصنيف جديد» that reuses the exact
- * Arabic/English live search and yellow highlighting engine from drug copying,
- * while displaying the full category tree when the search box is empty,
- * blocking circular copies, handling name conflicts with inline rename,
- * and executing progressive lossless copying with live progress feedback.
+ * Unified modal for continuous bidirectional category linking:
+ * 1. «إنشاء تصنيف مرتبط جديد»: creates a new category inside a destination and shares `linkGroupId`
+ *    (subcategories are NOT auto-linked unless the user explicitly checks the box).
+ * 2. «ربط بتصنيف موجود حالياً»: links the source category directly to an existing category with
+ *    a full read-only preview of drugs that will appear in each category (zero deletions/duplications).
  */
 export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
   open,
   sourceCategory,
   categories,
+  drugs = [],
   onClose,
   onCopied,
+  onLinkedExisting,
 }) => {
+  const [mode, setMode] = useState<LinkModalMode>('create-new');
   const [query, setQuery] = useState('');
   const [selectedDest, setSelectedDest] = useState<string>('');
   const [customNameAr, setCustomNameAr] = useState('');
   const [customNameEn, setCustomNameEn] = useState('');
+  const [includeSubcategories, setIncludeSubcategories] = useState(false);
   const [copying, setCopying] = useState(false);
   const [progress, setProgress] = useState<CopyCategoryProgress | null>(null);
   const [error, setError] = useState('');
@@ -87,21 +112,36 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
   // Reset transient modal state whenever opened for a new category
   useEffect(() => {
     if (!open || !sourceCategory) return;
+    setMode('create-new');
     setQuery('');
     setSelectedDest('');
     setCustomNameAr(sourceCategory.nameAr || '');
     setCustomNameEn(sourceCategory.nameEn || '');
+    setIncludeSubcategories(false);
     setCopying(false);
     setProgress(null);
     setError('');
     copyLockRef.current = false;
   }, [open, sourceCategory]);
 
-  // Precompute forbidden destinations (self + all descendants) to block circular copies
-  const forbiddenIds = useMemo(() => {
+  // Clear selection when switching tabs to avoid accidentally mixing root sentinel
+  const handleSwitchMode = (nextMode: LinkModalMode) => {
+    if (copying || nextMode === mode) return;
+    setMode(nextMode);
+    setSelectedDest('');
+    setError('');
+  };
+
+  // Precompute forbidden destinations for create-new mode (self + descendants)
+  const forbiddenCreateIds = useMemo(() => {
     if (!sourceCategory) return new Set<string>();
     return getForbiddenDestinationCategoryIds(sourceCategory.id, categories);
   }, [sourceCategory, categories]);
+
+  const sourceLinkGroupId = useMemo(
+    () => (sourceCategory ? getCategoryLinkGroupId(sourceCategory.id, categories) : null),
+    [sourceCategory, categories]
+  );
 
   const subtreeStats = useMemo(() => {
     if (!sourceCategory) return { totalCategories: 0, subcategoriesCount: 0 };
@@ -147,26 +187,25 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
     }
   }, [query, open]);
 
-  // Resolve target parentId (null when root sentinel selected)
+  // Resolve target parentId (create-new mode)
   const hasDestinationSelected = selectedDest !== '';
-  const targetParentId =
-    selectedDest === ROOT_SENTINEL ? null : selectedDest || null;
+  const targetParentId = selectedDest === ROOT_SENTINEL ? null : selectedDest || null;
 
-  // Detect name collision in the selected destination using ORIGINAL source name first
+  // Detect name collision in the selected destination (create-new mode)
   const originalSourceConflict = useMemo(() => {
-    if (!sourceCategory || !hasDestinationSelected) return null;
-    if (targetParentId && forbiddenIds.has(targetParentId)) return null;
+    if (mode !== 'create-new' || !sourceCategory || !hasDestinationSelected) return null;
+    if (targetParentId && forbiddenCreateIds.has(targetParentId)) return null;
     return findSiblingNameConflict(
       targetParentId,
       sourceCategory.nameAr || '',
       sourceCategory.nameEn || '',
       categories
     );
-  }, [sourceCategory, hasDestinationSelected, targetParentId, forbiddenIds, categories]);
+  }, [mode, sourceCategory, hasDestinationSelected, targetParentId, forbiddenCreateIds, categories]);
 
-  // Auto-suggest non-conflicting copy names when user picks a destination that collides
+  // Auto-suggest non-conflicting names when user picks a colliding destination
   useEffect(() => {
-    if (!sourceCategory || !hasDestinationSelected) return;
+    if (mode !== 'create-new' || !sourceCategory || !hasDestinationSelected) return;
     if (originalSourceConflict) {
       const suggested = buildSuggestedCopyNames(sourceCategory, targetParentId, categories);
       setCustomNameAr(suggested.nameAr);
@@ -175,16 +214,24 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
       setCustomNameAr(sourceCategory.nameAr || '');
       setCustomNameEn(sourceCategory.nameEn || '');
     }
-  }, [sourceCategory, hasDestinationSelected, targetParentId, originalSourceConflict, categories]);
+  }, [mode, sourceCategory, hasDestinationSelected, targetParentId, originalSourceConflict, categories]);
 
   // Re-check whether the user's current edited name still conflicts
   const activeNameConflict = useMemo(() => {
-    if (!sourceCategory || !hasDestinationSelected) return null;
-    if (targetParentId && forbiddenIds.has(targetParentId)) return null;
+    if (mode !== 'create-new' || !sourceCategory || !hasDestinationSelected) return null;
+    if (targetParentId && forbiddenCreateIds.has(targetParentId)) return null;
     return findSiblingNameConflict(targetParentId, customNameAr, customNameEn, categories);
-  }, [sourceCategory, hasDestinationSelected, targetParentId, forbiddenIds, customNameAr, customNameEn, categories]);
+  }, [mode, sourceCategory, hasDestinationSelected, targetParentId, forbiddenCreateIds, customNameAr, customNameEn, categories]);
 
-  // Escape key closes modal when not actively copying
+  // Live diff preview for link-existing mode
+  const existingLinkPreview = useMemo(() => {
+    if (mode !== 'link-existing' || !sourceCategory || !selectedDest || selectedDest === ROOT_SENTINEL) {
+      return null;
+    }
+    return previewCategoryLinkDiff(sourceCategory.id, selectedDest, categories, drugs);
+  }, [mode, sourceCategory, selectedDest, categories, drugs]);
+
+  // Escape key closes modal when not actively busy
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -207,33 +254,86 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
         : '';
 
   const hasQuery = query.trim().length > 0;
-  const isInvalidDest = Boolean(targetParentId && forbiddenIds.has(targetParentId));
-  const isNameEmpty = !customNameAr.trim() && !customNameEn.trim();
+  const isItemDisabled = (categoryId: string): { disabled: boolean; reason: string } => {
+    if (mode === 'create-new') {
+      if (forbiddenCreateIds.has(categoryId)) {
+        return {
+          disabled: true,
+          reason:
+            categoryId === sourceCategory.id
+              ? 'التصنيف الأصلي نفسه (غير مسموح)'
+              : 'تفرع داخل التصنيف الأصلي (غير مسموح)',
+        };
+      }
+      return { disabled: false, reason: '' };
+    }
+    // link-existing mode
+    if (categoryId === sourceCategory.id) {
+      return { disabled: true, reason: 'التصنيف الأصلي نفسه' };
+    }
+    const targetGroupId = getCategoryLinkGroupId(categoryId, categories);
+    if (sourceLinkGroupId && targetGroupId && sourceLinkGroupId === targetGroupId) {
+      return { disabled: true, reason: 'مرتبط بهذا التصنيف بالفعل' };
+    }
+    return { disabled: false, reason: '' };
+  };
+
+  const isInvalidDest =
+    mode === 'create-new'
+      ? Boolean(targetParentId && forbiddenCreateIds.has(targetParentId))
+      : !selectedDest ||
+        selectedDest === ROOT_SENTINEL ||
+        isItemDisabled(selectedDest).disabled ||
+        Boolean(existingLinkPreview?.alreadySameGroup);
+
+  const isNameEmpty = mode === 'create-new' && !customNameAr.trim() && !customNameEn.trim();
   const canConfirm =
-    hasDestinationSelected && !isInvalidDest && !isNameEmpty && !activeNameConflict && !copying;
+    hasDestinationSelected &&
+    !isInvalidDest &&
+    !isNameEmpty &&
+    (mode === 'link-existing' || !activeNameConflict) &&
+    !copying;
 
   const handleClearQuery = () => {
     setQuery('');
     searchInputRef.current?.focus();
   };
 
-  const handleConfirmCopy = async () => {
+  const handleConfirm = async () => {
     if (!canConfirm || copyLockRef.current) return;
     copyLockRef.current = true;
     setCopying(true);
     setError('');
     try {
-      const result = await linkCategorySubtreeToDestination(
-        sourceCategory.id,
-        targetParentId,
-        {
-          newRootNameAr: customNameAr.trim(),
-          newRootNameEn: customNameEn.trim(),
-          onProgress: (p) => setProgress(p),
+      if (mode === 'create-new') {
+        const result = await linkCategorySubtreeToDestination(
+          sourceCategory.id,
+          targetParentId,
+          {
+            newRootNameAr: customNameAr.trim(),
+            newRootNameEn: customNameEn.trim(),
+            includeSubcategories,
+            onProgress: (p) => setProgress(p),
+          }
+        );
+        await onCopied(result);
+        onClose();
+      } else {
+        const res = await linkExistingCategories(sourceCategory.id, selectedDest);
+        if (onLinkedExisting) {
+          await onLinkedExisting(res.memberCategoryIds);
+        } else {
+          await onCopied({
+            newRootCategoryId: selectedDest,
+            copiedCategoriesCount: res.updatedCount,
+            copiedDrugsCount: 0,
+            copiedImagesCount: 0,
+            copiedAttachmentsCount: 0,
+            copiedAlternativesCount: 0,
+          });
         }
-      );
-      await onCopied(result);
-      onClose();
+        onClose();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إتمام ربط التصنيف.');
     } finally {
@@ -269,7 +369,7 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug break-words">
                 المصدر: <span className="font-semibold text-slate-700 dark:text-slate-200">{sourcePathLabel}</span>
-                {subtreeStats.subcategoriesCount > 0 && (
+                {mode === 'create-new' && subtreeStats.subcategoriesCount > 0 && includeSubcategories && (
                   <span> · يتضمن {subtreeStats.subcategoriesCount} تفرعاً داخلياً</span>
                 )}
               </p>
@@ -287,11 +387,71 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
           </button>
         </div>
 
+        {/* Mode Tabs */}
+        <div className="px-4 pt-3 sm:px-5 shrink-0">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70">
+            <button
+              type="button"
+              disabled={copying}
+              onClick={() => handleSwitchMode('create-new')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                mode === 'create-new'
+                  ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">إنشاء تصنيف مرتبط جديد</span>
+            </button>
+            <button
+              type="button"
+              disabled={copying}
+              onClick={() => handleSwitchMode('link-existing')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                mode === 'link-existing'
+                  ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">ربط بتصنيف موجود حالياً</span>
+            </button>
+          </div>
+        </div>
+
         {/* Scrollable Content */}
         <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto overscroll-contain flex-1 min-h-0">
           <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/75 dark:bg-sky-950/35 p-3 text-xs text-sky-950 dark:text-sky-100 leading-relaxed">
-            سيتم إنشاء <strong>مجلدات تصنيف مستقلة</strong> بنفس التسلسل والتفرعات والترتيب، مع <strong>ربط الأدوية الموجودة بملفاتها الأصلية فقط</strong> دون تكرار ملفات الأدوية أو الصور أو المرفقات. أي تعديل على الدواء من أي تصنيف ينعكس تلقائياً في الجميع.
+            {mode === 'create-new' ? (
+              <>
+                سيتم إنشاء <strong>تصنيف مستقل بالاسم والوصف والأيقونة والترتيب</strong> مع تفعيل{' '}
+                <strong>ربط مستمر ومتبادل للمحتوى</strong>. عند إضافة أي دواء جديد إلى أي من التصنيفين سيظهر تلقائياً في الآخر فوراً بملف دواء واحد دون تكرار بيانات أو صور.
+              </>
+            ) : (
+              <>
+                سيتم تفعيل <strong>ربط مستمر ومتبادل للمحتوى</strong> بين التصنيفين المختارين (ويدعم ربط أكثر من تصنيفين في نفس المجموعة). ستبقى أسماء التصنيفات ووصفها وأيقوناتها وترتيبها مستقلة تماماً، ولن تُحذف أو تُكرر أي أدوية أو صور.
+              </>
+            )}
           </div>
+
+          {/* Explicit opt-in for subcategories in create-new mode (unchecked by default) */}
+          {mode === 'create-new' && subtreeStats.subcategoriesCount > 0 && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 px-3 py-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={copying}
+                checked={includeSubcategories}
+                onChange={(e) => setIncludeSubcategories(e.target.checked)}
+                className="mt-0.5 accent-sky-600 shrink-0"
+              />
+              <span className="leading-relaxed">
+                <strong>تضمين التصنيفات الفرعية داخل الربط المستمر</strong>{' '}
+                <span className="text-slate-500 dark:text-slate-400">
+                  ({subtreeStats.subcategoriesCount} تصنيف فرعي — غير مفعّل تلقائياً)
+                </span>
+              </span>
+            </label>
+          )}
 
           {/* Search box + tree / live results */}
           <div className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden">
@@ -347,7 +507,11 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
               ) : (
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 px-1">
                   <FolderTree className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                  <span>اختر الوجهة من شجرة التصنيفات أو ابدأ الكتابة للبحث الفوري</span>
+                  <span>
+                    {mode === 'create-new'
+                      ? 'اختر مكان إنشاء التصنيف المرتبط الجديد أو اكتب للبحث الفوري'
+                      : 'اختر التصنيف الموجود المراد ربطه بشكل مستمر أو اكتب للبحث الفوري'}
+                  </span>
                 </div>
               )}
             </div>
@@ -356,11 +520,11 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
             <div
               ref={listRef}
               role="listbox"
-              aria-label="شجرة التصنيفات المتاحة للنسخ إليها"
+              aria-label="شجرة التصنيفات المتاحة للربط"
               className="max-h-64 overflow-y-auto overscroll-contain divide-y divide-slate-100 dark:divide-slate-800/70"
             >
-              {/* Root level option (always visible when search is empty) */}
-              {!hasQuery && (
+              {/* Root level option (only in create-new mode when search is empty) */}
+              {mode === 'create-new' && !hasQuery && (
                 <button
                   type="button"
                   role="option"
@@ -404,7 +568,7 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
                 </div>
               ) : (
                 rankedItems.map(({ item, pathSegments, enPathSegments }) => {
-                  const isForbidden = forbiddenIds.has(item.categoryId);
+                  const { disabled: isForbidden, reason: forbiddenReason } = isItemDisabled(item.categoryId);
                   const isSelected = item.categoryId === selectedDest && !isForbidden;
                   const depth = !hasQuery ? depthById.get(item.categoryId) || 0 : 0;
                   const showEn =
@@ -424,7 +588,6 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
                             ? 'bg-violet-600 text-white'
                             : 'bg-amber-600 text-white';
 
-                  // Subtle RTL indentation classes when browsing tree without query
                   const indentClass =
                     !hasQuery && depth > 0
                       ? depth === 1
@@ -490,14 +653,10 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
                               <HighlightedText segments={enPathSegments} />
                             </div>
                           )}
-                          {isForbidden && (
+                          {isForbidden && forbiddenReason && (
                             <div className="inline-flex items-center gap-1 text-[10px] text-rose-600 dark:text-rose-400 font-medium">
                               <Ban className="w-3 h-3" />
-                              <span>
-                                {item.categoryId === sourceCategory.id
-                                  ? 'التصنيف الأصلي نفسه (غير مسموح)'
-                                  : 'تفرع داخل التصنيف الأصلي (غير مسموح)'}
-                              </span>
+                              <span>{forbiddenReason}</span>
                             </div>
                           )}
                         </div>
@@ -512,8 +671,8 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
             </div>
           </div>
 
-          {/* Selected Destination Summary & Conflict Rename Box */}
-          {hasDestinationSelected && !isInvalidDest && (
+          {/* Selected Destination Summary & Conflict Rename Box (create-new mode) */}
+          {mode === 'create-new' && hasDestinationSelected && !isInvalidDest && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-3 space-y-2.5 text-xs">
               <div className="flex items-start gap-2">
                 <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
@@ -531,14 +690,14 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span className="font-semibold leading-snug">
                       {activeNameConflict
-                        ? 'الاسم الحالي مستخدم بالفعل في هذه الوجهة — اختر اسماً مختلفاً للنسخة الجديدة:'
-                        : 'يوجد تصنيف بنفس الاسم داخل الوجهة، وتم اقتراح اسم للنسخة الجديدة (يمكنك تعديله):'}
+                        ? 'الاسم الحالي مستخدم بالفعل في هذه الوجهة — اختر اسماً مختلفاً للتصنيف الجديد:'
+                        : 'يوجد تصنيف بنفس الاسم داخل الوجهة، وتم اقتراح اسم للتصنيف الجديد (يمكنك تعديله):'}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <label className="block text-[10px] font-semibold text-amber-900 dark:text-amber-300 mb-1">
-                        الاسم بالعربية للنسخة
+                        الاسم بالعربية
                       </label>
                       <input
                         type="text"
@@ -550,7 +709,7 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] font-semibold text-amber-900 dark:text-amber-300 mb-1">
-                        الاسم بالإنجليزية للنسخة (اختياري)
+                        الاسم بالإنجليزية (اختياري)
                       </label>
                       <input
                         type="text"
@@ -567,8 +726,61 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
             </div>
           )}
 
+          {/* Live Diff Preview (link-existing mode) */}
+          {mode === 'link-existing' && existingLinkPreview && !existingLinkPreview.alreadySameGroup && (
+            <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/75 dark:bg-sky-950/35 p-3 space-y-2.5 text-xs">
+              <div className="flex items-start gap-2">
+                <Check className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 leading-relaxed">
+                  <span className="text-slate-600 dark:text-slate-300">سيتم ربط مجموعة التصنيفات ({existingLinkPreview.combinedCategories.length}): </span>
+                  <strong className="text-slate-900 dark:text-white break-words">
+                    {existingLinkPreview.combinedCategories
+                      .map((c) => c.nameAr || c.nameEn)
+                      .join(' ↔ ')}
+                  </strong>
+                </div>
+              </div>
+
+              {existingLinkPreview.totalMissingCount === 0 ? (
+                <p className="text-[11px] text-sky-900 dark:text-sky-200">
+                  المحتوى متطابق حالياً بين التصنيفين — سيتم تفعيل المزامنة المستمرة مباشرة عند إضافة أي دواء جديد.
+                </p>
+              ) : (
+                <div className="space-y-2 pt-1 border-t border-sky-200/80 dark:border-sky-800/70">
+                  <div className="text-[11px] font-semibold text-sky-900 dark:text-sky-200">
+                    معاينة الأدوية التي ستظهر تلقائياً (دون أي حذف أو تكرار):
+                  </div>
+                  {existingLinkPreview.additionsByCategory.map((entry) => (
+                    <div
+                      key={entry.category.id}
+                      className="rounded-lg border border-sky-200/80 dark:border-sky-900 bg-white dark:bg-slate-900 p-2.5 space-y-1"
+                    >
+                      <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 break-words">
+                        سيُضاف إلى «<span dir="auto">{entry.pathLabel}</span>» ({entry.missingDrugs.length}):
+                      </div>
+                      <ul className="space-y-0.5 max-h-32 overflow-y-auto pr-1">
+                        {entry.missingDrugs.map((d) => (
+                          <li
+                            key={d.id}
+                            dir="auto"
+                            className="text-[11px] text-slate-700 dark:text-slate-300 flex items-start gap-1.5"
+                          >
+                            <span className="text-sky-600 dark:text-sky-400 font-bold shrink-0">+</span>
+                            <span className="break-words [overflow-wrap:anywhere]">
+                              {formatDrugDiffLabel(d)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Live Copy Progress */}
-          {copying && progress && (
+          {copying && progress && mode === 'create-new' && (
             <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-2 font-semibold text-sky-900 dark:text-sky-100 min-w-0">
@@ -612,7 +824,7 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
           <button
             type="button"
             disabled={!canConfirm}
-            onClick={() => void handleConfirmCopy()}
+            onClick={() => void handleConfirm()}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold transition-colors"
           >
             {copying ? (
@@ -620,7 +832,13 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
             ) : (
               <Link2 className="w-3.5 h-3.5" />
             )}
-            <span>{copying ? 'جارٍ الربط...' : 'تأكيد الربط إلى هنا'}</span>
+            <span>
+              {copying
+                ? 'جارٍ الربط...'
+                : mode === 'create-new'
+                  ? 'تأكيد الربط المستمر'
+                  : 'تأكيد الربط المستمر بين التصنيفين'}
+            </span>
           </button>
         </div>
       </div>

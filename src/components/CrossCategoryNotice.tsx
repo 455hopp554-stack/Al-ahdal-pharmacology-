@@ -156,6 +156,11 @@ const CrossCategoryNoticeInner: React.FC<CrossCategoryNoticeProps> = ({
                         (نسخة قديمة مستقلة)
                       </span>
                     )}
+                    {entry.isFromCategoryLink && !compact && (
+                      <span className="mr-1.5 inline-block text-[10px] text-sky-700/80 dark:text-sky-300/75">
+                        (مرتبط مستمر)
+                      </span>
+                    )}
                   </div>
 
                   {onUnlinkCategory && entry.isLinkedSameRecord && entry.categoryId && (

@@ -127,6 +127,10 @@
         "order": {
           "type": "number"
         },
+        "linkGroupId": {
+          "type": "string",
+          "maxLength": 128
+        },
         "deleted": {
           "type": "boolean"
         },

@@ -11,9 +11,10 @@ import {
   Link2,
   Plus,
   Trash2,
+  Unlink,
 } from 'lucide-react';
-import type { Category, DrugFull } from '../types/pharmacology';
-import { getDescendantCategoryIds } from '../db/database';
+import type { Category, ChangeHistoryEntry, DrugFull } from '../types/pharmacology';
+import { getDescendantCategoryIds, unlinkCategoryFromLinkGroup } from '../db/database';
 import { getScopedLocalStorageKey } from '../utils/storageScope';
 import {
   buildCategoryTree,
@@ -27,13 +28,18 @@ import type { CategoryLevelMode } from '../components/CategoryModal';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { CategoryDirectDrugsList } from '../components/CategoryDirectDrugsList';
+import { LegacyCategoryLinksReviewModal } from '../components/LegacyCategoryLinksReviewModal';
+import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { FormattedText } from '../components/FormattedText';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
 import {
+  buildCategoryPathLabel,
   buildOtherCategoryCopyCountMap,
   getAllDrugCategoryIds,
+  getLinkedSiblingCategories,
   isDrugInCategory,
   isDrugInCategorySet,
+  scanExistingLinkedCategories,
 } from '../utils/multiCategoryDrug';
 import { hasRichTextContent } from '../utils/richText';
 
@@ -49,6 +55,7 @@ function resolveCategoryDisplayNames(cat: Pick<Category, 'nameEn' | 'nameAr'>) {
 interface CategoriesViewProps {
   categories: Category[];
   drugs: DrugFull[];
+  changeHistory?: ChangeHistoryEntry[];
   selectedCategoryId: string | null;
   compareIds: string[];
   onSelectCategory: (categoryId: string | null) => void;
@@ -59,11 +66,12 @@ interface CategoriesViewProps {
   onDeleteCategory: (category: Category) => void;
   onReorderCategory: (categoryId: string, direction: 'up' | 'down') => void | Promise<void>;
   onAddDrugInCategory: (categoryId: string | null) => void;
-  onOpenDrug: (drugId: string) => void;
+  onOpenDrug: (drugId: string, categoryContextId?: string | null) => void;
   onOpenFullSheet?: (drugId: string) => void;
   onToggleFavorite: (drugId: string) => void;
   onToggleCompare: (drugId: string) => void;
   onToggleMarketAvailable?: (drugId: string) => void;
+  onLinksChanged?: (updatedDrugIds?: string[]) => Promise<void> | void;
 }
 
 const CATEGORY_DRUGS_PAGE_SIZE = 40;
@@ -71,6 +79,7 @@ const CATEGORY_DRUGS_PAGE_SIZE = 40;
 const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   categories,
   drugs,
+  changeHistory = [],
   selectedCategoryId,
   compareIds,
   onSelectCategory,
@@ -86,8 +95,12 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   onToggleFavorite,
   onToggleCompare,
   onToggleMarketAvailable,
+  onLinksChanged,
 }) => {
+  const { requestDelete } = useConfirmDelete();
   const [reorderingId, setReorderingId] = useState<string | null>(null);
+  const [legacyReviewOpen, setLegacyReviewOpen] = useState(false);
+  const [linkStatusMsg, setLinkStatusMsg] = useState('');
   const [visibleDrugsLimit, setVisibleDrugsLimit] = useState(CATEGORY_DRUGS_PAGE_SIZE);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
     try {
@@ -126,10 +139,27 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
     [drugs]
   );
   const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
-  const otherCopyCountMap = useMemo(() => buildOtherCategoryCopyCountMap(drugs), [drugs]);
+  const otherCopyCountMap = useMemo(
+    () => buildOtherCategoryCopyCountMap(drugs, categories),
+    [drugs, categories]
+  );
   const selectedCategory = useMemo(
     () => categories.find((c) => c.id === selectedCategoryId) || null,
     [categories, selectedCategoryId]
+  );
+  const selectedLinkedSiblings = useMemo(
+    () =>
+      selectedCategory
+        ? getLinkedSiblingCategories(selectedCategory.id, categories, false)
+        : [],
+    [selectedCategory, categories]
+  );
+  const legacyReviewGroups = useMemo(
+    () =>
+      scanExistingLinkedCategories(categories, drugs, changeHistory).filter(
+        (g) => g.status === 'legacy_needs_review'
+      ),
+    [categories, drugs, changeHistory]
   );
   const selectedDepth = useMemo(
     () => (selectedCategory ? getCategoryDepth(selectedCategory.id, categories) : -1),
@@ -139,6 +169,60 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
     () => getCategoryPath(selectedCategoryId, categories),
     [selectedCategoryId, categories]
   );
+
+  const handleUnlinkSelectedCategory = async (category: Category) => {
+    const siblings = getLinkedSiblingCategories(category.id, categories, false);
+    if (siblings.length === 0) return;
+    const categoryPath = buildCategoryPathLabel(category.id, categories);
+    const siblingPaths = siblings.map((s) => buildCategoryPathLabel(s.id, categories));
+    const hasRemainingLinks = siblings.length >= 2;
+    const remainingLinksLabel = siblingPaths.join(' ↔ ');
+
+    await requestDelete({
+      variant: 'unlink',
+      itemName: categoryPath,
+      itemType: 'فك ربط تصنيف مستمر',
+      firstTitle: 'طلب فك ربط هذا التصنيف',
+      firstStepLabel: 'الخطوة 1 من 2 · مراجعة فك الربط',
+      firstWarning:
+        'فك الربط سيوقف التحديث التلقائي مستقبلاً فقط، مع الاحتفاظ بجميع الأدوية الموجودة حالياً ظاهرة في كل تصنيف دون حذف أي دواء أو صورة أو ملاحظة أو تصنيف.',
+      firstCancelLabel: 'إلغاء',
+      firstContinueLabel: 'متابعة فك الربط',
+      finalTitle: 'تأكيد فك الربط نهائياً؟',
+      finalStepLabel: 'الخطوة 2 من 2 · تأكيد نهائي',
+      finalMessage: hasRemainingLinks
+        ? `هل تريد فك ارتباط «${categoryPath}» فقط عن بقية التصنيفات المرتبطة؟`
+        : `هل تريد فك ارتباط «${categoryPath}» عن «${siblingPaths[0]}»؟`,
+      finalCancelLabel: 'تراجع',
+      finalConfirmLabel: 'نعم، فك الربط',
+      impactLabel: 'النتيجة بعد فك الربط',
+      impactNote:
+        'سيتم إيقاف المزامنة المستقبلية بين هذا التصنيف وبقية التصنيفات الموضحة أعلاه فقط. ستبقى جميع الأدوية الحالية ظاهرة في كل تصنيف باستخدام نفس ملف الدواء الواحد، ولن يُحذف أي دواء أو صورة أو ملاحظة أو تصنيف.',
+      detailsList: {
+        title: hasRemainingLinks
+          ? `التصنيفات المرتبطة التي سيتم فك ارتباطها مع «${categoryPath}» (${siblingPaths.length}):`
+          : 'التصنيف المرتبط الذي سيتم فك الارتباط معه:',
+        items: siblingPaths,
+      },
+      secondaryNote: hasRemainingLinks
+        ? `الروابط بين التصنيفات المتبقية (${remainingLinksLabel}) ستبقى فعّالة ومستمرة كما هي ولن يتم فكها.`
+        : undefined,
+      outcomeNote:
+        'اضغط «تراجع» لإبقاء الربط المستمر كما هو، أو «نعم، فك الربط» لإيقاف التحديث التلقائي مستقبلاً مع الاحتفاظ بكل الأدوية الحالية.',
+      successMessage: hasRemainingLinks
+        ? `تم فك ارتباط «${categoryPath}» مع بقاء الروابط الأخرى فعّالة والاحتفاظ بكل الأدوية الحالية.`
+        : `تم فك ارتباط «${categoryPath}» مع الاحتفاظ بجميع الأدوية الحالية في التصنيفين.`,
+      onConfirm: async () => {
+        const res = await unlinkCategoryFromLinkGroup(category.id);
+        await onLinksChanged?.(res.updatedDrugIds);
+        setLinkStatusMsg(
+          hasRemainingLinks
+            ? `تم فك ربط «${categoryPath}» بنجاح مع الاحتفاظ بجميع الأدوية الحالية ظاهرة وبقاء الربط فعّالاً بين (${remainingLinksLabel}).`
+            : `تم فك ربط «${categoryPath}» بنجاح مع الاحتفاظ بجميع الأدوية الحالية ظاهرة في التصنيفين وإيقاف المزامنة المستقبلية فقط.`
+        );
+      },
+    });
+  };
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
@@ -186,13 +270,13 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
     }
     if (!includeSubcategories) {
       return sortDrugsMarketAvailableFirst(
-        drugs.filter((d) => isDrugInCategory(d, selectedCategoryId))
+        drugs.filter((d) => isDrugInCategory(d, selectedCategoryId, categories))
       );
     }
     const desc = getDescendantCategoryIds(selectedCategoryId, categories);
     desc.add(selectedCategoryId);
     return sortDrugsMarketAvailableFirst(
-      drugs.filter((d) => isDrugInCategorySet(d, desc))
+      drugs.filter((d) => isDrugInCategorySet(d, desc, categories))
     );
   }, [drugs, selectedCategoryId, includeSubcategories, categories]);
 
@@ -316,13 +400,19 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                     <div
                       dir={primaryIsEnglish ? 'ltr' : 'rtl'}
                       style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
-                      className={`text-[13px] sm:text-sm font-semibold leading-snug whitespace-normal break-words [overflow-wrap:anywhere] ${
+                      className={`text-[13px] sm:text-sm font-semibold leading-snug whitespace-normal break-words [overflow-wrap:anywhere] flex items-center gap-1 ${
                         isSelected
                           ? 'text-sky-800 dark:text-sky-300'
                           : 'text-slate-900 dark:text-slate-100'
                       }`}
                     >
-                      {primary}
+                      <span>{primary}</span>
+                      {getLinkedSiblingCategories(node.category.id, categories, false).length > 0 && (
+                        <Link2
+                          className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0"
+                          aria-label="تصنيف مرتبط بشكل مستمر"
+                        />
+                      )}
                     </div>
                   )}
                   {secondary && (
@@ -471,6 +561,41 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
           </button>
         </div>
       </div>
+
+      {linkStatusMsg && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/90 dark:bg-emerald-950/40 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2"
+        >
+          <span>{linkStatusMsg}</span>
+          <button
+            type="button"
+            onClick={() => setLinkStatusMsg('')}
+            className="text-emerald-700 dark:text-emerald-300 hover:underline font-semibold shrink-0"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
+
+      {legacyReviewGroups.length > 0 && (
+        <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/90 dark:bg-sky-950/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-sky-950 dark:text-sky-100">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Link2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 leading-relaxed">
+              تم اكتشاف <strong>{legacyReviewGroups.length}</strong>{' '}
+              {legacyReviewGroups.length === 1 ? 'مجموعة تصنيفات مرتبطة سابقاً' : 'مجموعات تصنيفات مرتبطة سابقاً'} تحتوي على فروقات في الأدوية قبل تفعيل التحديث المستمر. لن يُحذف أي دواء.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLegacyReviewOpen(true)}
+            className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shrink-0 whitespace-nowrap"
+          >
+            مراجعة وتفعيل الربط المستمر
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Hierarchical Tree Column */}
@@ -677,10 +802,56 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                   </div>
                 </div>
 
+                {selectedLinkedSiblings.length > 0 && (
+                  <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/90 dark:bg-sky-950/40 px-3.5 py-2.5 text-xs text-sky-950 dark:text-sky-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      <Link2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="font-semibold text-sky-900 dark:text-sky-200">
+                          مرتبط بشكل مستمر مع:
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {selectedLinkedSiblings.map((sib) => (
+                            <button
+                              key={sib.id}
+                              type="button"
+                              onClick={() => onSelectCategory(sib.id)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/85 dark:bg-slate-900/70 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 font-medium transition-colors"
+                            >
+                              <span dir="auto">{buildCategoryPathLabel(sib.id, categories)}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {onCopyCategory && (
+                        <button
+                          type="button"
+                          onClick={() => onCopyCategory(selectedCategory)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-[11px] font-semibold"
+                        >
+                          <Link2 className="w-3 h-3" />
+                          <span>ربط تصنيف آخر</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleUnlinkSelectedCategory(selectedCategory)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-[11px] font-semibold"
+                      >
+                        <Unlink className="w-3 h-3" />
+                        <span>فك ربط هذا التصنيف</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <CategoryDirectDrugsList
                   categoryId={selectedCategory.id}
                   drugs={drugs}
-                  onOpenDrug={onOpenDrug}
+                  categories={categories}
+                  onOpenDrug={(drugId) => onOpenDrug(drugId, selectedCategory.id)}
                   className="pt-3 border-t border-slate-100 dark:border-slate-800"
                 />
               </div>
@@ -859,7 +1030,8 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                       <CategoryDirectDrugsList
                         categoryId={cat.id}
                         drugs={drugs}
-                        onOpenDrug={onOpenDrug}
+                        categories={categories}
+                        onOpenDrug={(drugId) => onOpenDrug(drugId, cat.id)}
                         className="pt-2.5 border-t border-slate-100 dark:border-slate-800"
                       />
                     </div>
@@ -913,7 +1085,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                       drug={drug}
                       categories={categories}
                       isCompared={compareIdSet.has(drug.id)}
-                      onOpen={onOpenDrug}
+                      onOpen={(drugId) => onOpenDrug(drugId, selectedCategoryId)}
                       onOpenFullSheet={onOpenFullSheet}
                       onToggleFavorite={onToggleFavorite}
                       onToggleCompare={onToggleCompare}
@@ -941,6 +1113,20 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
           </section>
         </div>
       </div>
+
+      <LegacyCategoryLinksReviewModal
+        open={legacyReviewOpen}
+        groups={legacyReviewGroups}
+        onClose={() => setLegacyReviewOpen(false)}
+        onActivated={async (count) => {
+          await onLinksChanged?.();
+          setLinkStatusMsg(
+            count === 1
+              ? 'تم تفعيل الربط المستمر للمجموعة بنجاح دون حذف أي بيانات.'
+              : `تم تفعيل الربط المستمر لـ ${count} مجموعات بنجاح دون حذف أي بيانات.`
+          );
+        }}
+      />
     </div>
   );
 };

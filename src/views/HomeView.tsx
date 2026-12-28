@@ -501,6 +501,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                     <CategoryDirectDrugsList
                       categoryId={node.category.id}
                       drugs={drugs}
+                      categories={categories}
                       onOpenDrug={onOpenDrugDetail}
                       className="pt-2 border-t border-slate-100 dark:border-slate-800"
                     />

@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { FileText, Image as ImageIcon } from 'lucide-react';
-import type { DrugFull } from '../types/pharmacology';
+import type { Category, DrugFull } from '../types/pharmacology';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
 import { isDrugInCategory } from '../utils/multiCategoryDrug';
 import { BlobImage } from './BlobImage';
@@ -9,6 +9,7 @@ import { openDrugImageLightbox } from '../utils/drugLightboxBridge';
 interface CategoryDirectDrugsListProps {
   categoryId: string;
   drugs: DrugFull[];
+  categories?: Category[];
   onOpenDrug: (drugId: string) => void;
   className?: string;
 }
@@ -138,6 +139,8 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(({ drug, onOp
         >
           <BlobImage
             blob={primaryImage?.blob}
+            thumbnailKey={primaryImage?.id}
+            maxThumbSize={200}
             alt={scientificTitle}
             lazy
             hideFallback
@@ -159,6 +162,7 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(({ drug, onOp
 const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
   categoryId,
   drugs,
+  categories,
   onOpenDrug,
   className = '',
 }) => {
@@ -168,13 +172,13 @@ const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
     const seenIds = new Set<string>();
     const filtered: DrugFull[] = [];
     for (const drug of drugs) {
-      if (!isDrugInCategory(drug, categoryId)) continue;
+      if (!isDrugInCategory(drug, categoryId, categories)) continue;
       if (seenIds.has(drug.id)) continue;
       seenIds.add(drug.id);
       filtered.push(drug);
     }
     return sortDrugsMarketAvailableFirst(filtered);
-  }, [categoryId, drugs]);
+  }, [categoryId, drugs, categories]);
 
   if (directDrugs.length === 0) {
     return null;

@@ -17,11 +17,7 @@ import {
   findSiblingNameConflict,
   getForbiddenDestinationCategoryIds,
 } from '../utils/categoryCopyPlanner';
-import {
-  getAllDrugCategoryIds,
-  isDrugInCategorySet,
-  normalizeLinkedCategoryIds,
-} from '../utils/multiCategoryDrug';
+import { isDrugInCategorySet } from '../utils/multiCategoryDrug';
 
 export interface CopyCategoryProgress {
   phase: 'preparing' | 'categories' | 'drugs' | 'alternatives' | 'finalizing' | 'done';
@@ -36,6 +32,8 @@ export interface CopyCategoryOptions {
   newRootNameAr?: string;
   /** Override English name for the copied root category (used on conflict rename). */
   newRootNameEn?: string;
+  /** Explicitly opt in to also creating & linking descendant subcategories. Defaults to false. */
+  includeSubcategories?: boolean;
   /** Progress listener called smoothly during progressive copy. */
   onProgress?: (progress: CopyCategoryProgress) => void;
 }
@@ -50,10 +48,15 @@ export interface CopyCategoryResult {
 }
 
 /**
- * Creates an independent category subtree (new IDs, preserved hierarchy, names, descriptions,
- * and order — zero ancestors copied) inside `targetParentCategoryId` (`null` = top-level root),
- * while **linking** existing drugs via `linkedCategoryIds` instead of duplicating drug files,
- * images, barcodes, notes, or attachments.
+ * Creates a new independent category (and optionally its descendants when `includeSubcategories`
+ * is explicitly true) inside `targetParentCategoryId` (`null` = top-level root), and assigns
+ * a shared persistent `linkGroupId` between each source category and its newly created partner.
+ *
+ * Guarantees:
+ * - Continuous bidirectional content syncing (adding a drug to either A or B immediately appears in both).
+ * - Zero drug, image, barcode, note, or attachment records duplicated or modified.
+ * - Category names, descriptions, icons, and order remain 100% independent.
+ * - Subcategories are NEVER automatically linked unless `includeSubcategories === true`.
  */
 export async function linkCategorySubtreeToDestination(
   sourceCategoryId: string,
@@ -114,11 +117,16 @@ export async function linkCategorySubtreeToDestination(
       );
     }
 
-    const subtree = collectOrderedCategorySubtree(sourceCategoryId, allCategories);
-    const sourceCategoryIds = new Set(subtree.map((c) => c.id));
+    const includeSubcategories = Boolean(options.includeSubcategories);
+    const categoriesToLink = includeSubcategories
+      ? collectOrderedCategorySubtree(sourceCategoryId, allCategories)
+      : [sourceRoot];
+    const sourceCategoryIds = new Set(categoriesToLink.map((c) => c.id));
 
     const allDrugs = await db.getAll('drugs');
-    const subtreeDrugs = allDrugs.filter((d) => isDrugInCategorySet(d, sourceCategoryIds));
+    const visibleDrugsCount = allDrugs.filter((d) =>
+      isDrugInCategorySet(d, sourceCategoryIds, allCategories)
+    ).length;
 
     const siblingOrders = allCategories
       .filter((c) => (c.parentId || null) === normalizedTargetParent)
@@ -127,7 +135,7 @@ export async function linkCategorySubtreeToDestination(
 
     const now = new Date().toISOString();
     const createdCategoryIds: string[] = [];
-    const modifiedDrugsBefore: Drug[] = [];
+    const modifiedSourceCategoriesBefore: Category[] = [];
     let createdHistoryId: string | null = null;
     const syncBatch: Array<{
       entityType: SyncEntityType;
@@ -137,33 +145,66 @@ export async function linkCategorySubtreeToDestination(
       baseUpdatedAt?: string | null;
     }> = [];
 
-    const totalWorkUnits = subtree.length + subtreeDrugs.length + 1;
+    const totalWorkUnits = categoriesToLink.length + 1;
     let completedUnits = 0;
 
     try {
-      emit('categories', `جارٍ إنشاء ${subtree.length} تصنيف مستقل...`, completedUnits, totalWorkUnits);
+      emit(
+        'categories',
+        includeSubcategories
+          ? `جارٍ إنشاء وربط ${categoriesToLink.length} تصنيف بشكل مستمر...`
+          : 'جارٍ إنشاء التصنيف المرتبط وتفعيل الربط المستمر...',
+        completedUnits,
+        totalWorkUnits
+      );
+
       const catIdMap = new Map<string, string>();
-      for (const cat of subtree) {
+      const linkGroupIdMap = new Map<string, string>();
+      for (const cat of categoriesToLink) {
         catIdMap.set(cat.id, generateId());
+        const existingGroupId = (cat.linkGroupId || '').trim();
+        linkGroupIdMap.set(cat.id, existingGroupId || `clnk-${generateId()}`);
       }
 
       const catTx = db.transaction('categories', 'readwrite');
-      for (const cat of subtree) {
+      for (const cat of categoriesToLink) {
         const isRoot = cat.id === sourceRoot.id;
         const newCatId = catIdMap.get(cat.id)!;
+        const groupId = linkGroupIdMap.get(cat.id)!;
         const mappedParentId = isRoot
           ? normalizedTargetParent
           : cat.parentId
             ? catIdMap.get(cat.parentId) || normalizedTargetParent
             : normalizedTargetParent;
 
+        // Tag the source category with the shared persistent linkGroupId if it didn't have one yet
+        if ((cat.linkGroupId || '').trim() !== groupId) {
+          modifiedSourceCategoriesBefore.push({ ...cat });
+          const updatedSource: Category = {
+            ...cat,
+            linkGroupId: groupId,
+            updatedAt: now,
+          };
+          await catTx.store.put(updatedSource);
+          syncBatch.push({
+            entityType: 'categories',
+            entityId: cat.id,
+            action: 'upsert',
+            updatedAt: now,
+            baseUpdatedAt: cat.updatedAt,
+          });
+        }
+
+        // Create the new independent category sharing the same persistent linkGroupId
         const linkedCat: Category = {
-          ...cat,
           id: newCatId,
           parentId: mappedParentId,
           nameAr: isRoot ? rootNameAr : cat.nameAr,
           nameEn: isRoot ? rootNameEn : cat.nameEn,
+          description: cat.description || '',
+          ...(cat.icon ? { icon: cat.icon } : {}),
           order: isRoot ? nextRootOrder : cat.order,
+          linkGroupId: groupId,
           createdAt: now,
           updatedAt: now,
         };
@@ -181,56 +222,8 @@ export async function linkCategorySubtreeToDestination(
       await catTx.done;
 
       const newRootCategoryId = catIdMap.get(sourceRoot.id)!;
-      emit('drugs', `جارٍ ربط ${subtreeDrugs.length} دواء دون تكرار الملفات أو الصور...`, completedUnits, totalWorkUnits);
-
-      let linkedDrugsCount = 0;
-      if (subtreeDrugs.length > 0) {
-        const drugTx = db.transaction('drugs', 'readwrite');
-        for (let i = 0; i < subtreeDrugs.length; i++) {
-          const drug = subtreeDrugs[i];
-          const existingCatIds = getAllDrugCategoryIds(drug);
-          const matchingNewCatIds = existingCatIds
-            .filter((cid) => sourceCategoryIds.has(cid))
-            .map((cid) => catIdMap.get(cid))
-            .filter((cid): cid is string => Boolean(cid));
-
-          if (matchingNewCatIds.length === 0) {
-            completedUnits += 1;
-            continue;
-          }
-
-          modifiedDrugsBefore.push({ ...drug });
-          const nextPrimary = drug.categoryId || matchingNewCatIds[0];
-          const nextLinked = normalizeLinkedCategoryIds(nextPrimary, [
-            ...(drug.linkedCategoryIds || []),
-            ...matchingNewCatIds,
-          ]);
-          const updatedDrug: Drug = {
-            ...drug,
-            categoryId: nextPrimary,
-            updatedAt: now,
-          };
-          if (nextLinked.length > 0) {
-            updatedDrug.linkedCategoryIds = nextLinked;
-          } else {
-            delete updatedDrug.linkedCategoryIds;
-          }
-
-          await drugTx.store.put(updatedDrug);
-          linkedDrugsCount += 1;
-          syncBatch.push({
-            entityType: 'drugs',
-            entityId: drug.id,
-            action: 'upsert',
-            updatedAt: now,
-            baseUpdatedAt: drug.updatedAt,
-          });
-          completedUnits += 1;
-        }
-        await drugTx.done;
-      }
-
       emit('finalizing', 'جارٍ حفظ السجل وتحديث المزامنة...', totalWorkUnits, totalWorkUnits);
+
       const srcLabel = sourceRoot.nameAr || sourceRoot.nameEn || 'تصنيف';
       const targetCat = normalizedTargetParent
         ? allCategories.find((c) => c.id === normalizedTargetParent)
@@ -243,7 +236,9 @@ export async function linkCategorySubtreeToDestination(
         entityId: newRootCategoryId,
         entityName: copyLabel,
         action: 'link',
-        summary: `تم إنشاء بنية تصنيفات مستقلة (${subtree.length}) من «${srcLabel}» داخل «${dstLabel}» وربط ${linkedDrugsCount} دواء بملفاتها الأصلية دون تكرار أي دواء أو صورة.`,
+        summary: includeSubcategories
+          ? `تم إنشاء ربط مستمر بين «${srcLabel}» وتصنيف «${copyLabel}» مع تفرعاته (${categoriesToLink.length} تصنيف) داخل «${dstLabel}» دون تكرار أي دواء أو صورة.`
+          : `تم إنشاء ربط مستمر بين «${srcLabel}» وتصنيف «${copyLabel}» داخل «${dstLabel}» (بدون ربط التفرعات) دون تكرار أي دواء أو صورة.`,
         timestamp: now,
       };
       await db.put('changeHistory', historyEntry);
@@ -257,36 +252,28 @@ export async function linkCategorySubtreeToDestination(
       });
 
       await queueRestoredSyncEntries(syncBatch);
-      emit('done', 'اكتمل ربط التصنيف والأدوية بنجاح دون أي تكرار.', totalWorkUnits, totalWorkUnits);
+      emit('done', 'اكتمل إنشاء الربط المستمر بين التصنيفين بنجاح.', totalWorkUnits, totalWorkUnits);
 
       return {
         newRootCategoryId,
-        copiedCategoriesCount: subtree.length,
-        copiedDrugsCount: linkedDrugsCount,
+        copiedCategoriesCount: categoriesToLink.length,
+        copiedDrugsCount: visibleDrugsCount,
         copiedImagesCount: 0,
         copiedAttachmentsCount: 0,
         copiedAlternativesCount: 0,
       };
     } catch (error) {
-      // Full rollback: restore modified drugs and remove newly created categories & history
-      if (modifiedDrugsBefore.length > 0) {
+      // Full rollback: restore source categories and delete newly created categories & history
+      if (modifiedSourceCategoriesBefore.length > 0 || createdCategoryIds.length > 0) {
         try {
-          const restoreTx = db.transaction('drugs', 'readwrite');
-          for (const prev of modifiedDrugsBefore) {
-            await restoreTx.store.put(prev);
+          const rollbackTx = db.transaction('categories', 'readwrite');
+          for (const prev of modifiedSourceCategoriesBefore) {
+            await rollbackTx.store.put(prev);
           }
-          await restoreTx.done;
-        } catch {
-          // continue cleanup
-        }
-      }
-      if (createdCategoryIds.length > 0) {
-        try {
-          const delCatTx = db.transaction('categories', 'readwrite');
           for (const cid of createdCategoryIds) {
-            await delCatTx.store.delete(cid);
+            await rollbackTx.store.delete(cid);
           }
-          await delCatTx.done;
+          await rollbackTx.done;
         } catch {
           // continue cleanup
         }

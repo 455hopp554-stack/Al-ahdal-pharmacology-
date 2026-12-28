@@ -215,3 +215,55 @@ export function barcodesMatch(storedBarcode: string, scannedOrParsed: string | P
 
   return candidates.has(stored);
 }
+
+/**
+ * Generates canonical lookup keys matching `barcodesMatch` rules so IndexedDB
+ * `by-barcode` / `by-code` index queries can resolve GTIN-14, EAN-13, and UPC-12
+ * variants in O(1) per candidate without loading the entire store into RAM.
+ */
+export function buildBarcodeIndexCandidates(scannedOrParsed: string | ParsedGS1Data): string[] {
+  const parsed =
+    typeof scannedOrParsed === 'string' ? parseGS1Barcode(scannedOrParsed) : scannedOrParsed;
+
+  const candidates = new Set<string>();
+  const addVariant = (raw?: string | null) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return;
+
+    const addDigitsAndCasing = (val: string) => {
+      if (!val) return;
+      candidates.add(val);
+      const lower = val.toLowerCase();
+      if (lower !== val) candidates.add(lower);
+      const upper = val.toUpperCase();
+      if (upper !== val) candidates.add(upper);
+
+      // UPC-12 <-> EAN-13 <-> GTIN-14 equivalence
+      if (/^\d{12}$/.test(val)) {
+        candidates.add(`0${val}`);
+        candidates.add(`00${val}`);
+      } else if (/^0\d{12}$/.test(val)) {
+        candidates.add(val.slice(1));
+        candidates.add(`0${val}`);
+      } else if (/^\d{13}$/.test(val)) {
+        candidates.add(`0${val}`);
+      } else if (/^0\d{13}$/.test(val)) {
+        const ean13 = val.slice(1);
+        candidates.add(ean13);
+        if (/^0\d{12}$/.test(ean13)) {
+          candidates.add(ean13.slice(1));
+        }
+      }
+    };
+
+    addDigitsAndCasing(trimmed);
+  };
+
+  addVariant(parsed.primaryCode);
+  addVariant(parsed.rawValue);
+  addVariant(parsed.gtin);
+  addVariant(parsed.ean13Equivalent);
+
+  return Array.from(candidates);
+}
+

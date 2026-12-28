@@ -5,10 +5,15 @@ import {
   observeLazyElement,
   releaseBlobObjectUrl,
 } from '../utils/blobUrlCache';
+import { getOrCreateThumbnailBlob } from '../utils/thumbnailCache';
 
 interface BlobImageProps {
   blob?: Blob | null;
   previewUrl?: string;
+  /** Optional stable image ID enabling cached display thumbnails without touching the original Blob. */
+  thumbnailKey?: string;
+  /** Optional maximum pixel side for display thumbnail (cards/lists ONLY — never zoom/lightbox). */
+  maxThumbSize?: number;
   alt: string;
   className?: string;
   fallbackLabel?: string;
@@ -20,6 +25,8 @@ interface BlobImageProps {
 const BlobImageInner: React.FC<BlobImageProps> = ({
   blob,
   previewUrl,
+  thumbnailKey,
+  maxThumbSize,
   alt,
   className = 'w-full h-full object-cover',
   fallbackLabel,
@@ -59,13 +66,38 @@ const BlobImageInner: React.FC<BlobImageProps> = ({
       setFailed(false);
       return;
     }
-    const objectUrl = acquireBlobObjectUrl(blob);
-    setUrl(objectUrl);
-    setFailed(false);
-    return () => {
-      releaseBlobObjectUrl(blob);
+
+    let cancelled = false;
+    let acquiredBlob: Blob | null = null;
+
+    const mountBlob = (targetBlob: Blob) => {
+      if (cancelled) return;
+      acquiredBlob = targetBlob;
+      const objectUrl = acquireBlobObjectUrl(targetBlob);
+      setUrl(objectUrl);
+      setFailed(false);
     };
-  }, [blob, previewUrl, inView]);
+
+    if (thumbnailKey && maxThumbSize && maxThumbSize > 0) {
+      void getOrCreateThumbnailBlob(thumbnailKey, blob, maxThumbSize)
+        .then((thumb) => {
+          mountBlob(thumb);
+        })
+        .catch(() => {
+          mountBlob(blob);
+        });
+    } else {
+      mountBlob(blob);
+    }
+
+    return () => {
+      cancelled = true;
+      if (acquiredBlob) {
+        releaseBlobObjectUrl(acquiredBlob);
+        acquiredBlob = null;
+      }
+    };
+  }, [blob, previewUrl, thumbnailKey, maxThumbSize, inView]);
 
   const handleImgError = () => {
     if (blob && !triedDataUrlFallback && typeof FileReader !== 'undefined') {
