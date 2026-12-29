@@ -3524,19 +3524,30 @@ export default function App() {
               drugs={snapshot.drugs}
               onClose={() => setCopyCategoryTarget(null)}
               onCopied={async (result) => {
-                await refreshCategoriesOnly();
+                if (result.copiedDrugsCount > 0) {
+                  await refreshData();
+                } else {
+                  await refreshCategoriesOnly();
+                }
                 setSelectedCategoryId(result.newRootCategoryId);
                 setUndoToast(
-                  result.copiedCategoriesCount > 1
-                    ? `تم إنشاء وربط ${result.copiedCategoriesCount} تصنيفات بشكل مستمر دون تكرار الأدوية أو الصور.`
-                    : 'تم إنشاء التصنيف المرتبط بنجاح — أي دواء يُضاف لأي منهما سيظهر تلقائياً في الآخر.'
+                  result.copiedDrugsCount > 0
+                    ? `تم إنشاء التصنيف وربط ${result.copiedDrugsCount} دواء مختار فقط دون تكرار البيانات أو الصور.`
+                    : 'تم إنشاء التصنيف المستقل بنجاح دون نقل أي أدوية تلقائياً.'
                 );
               }}
-              onLinkedExisting={async (memberIds) => {
-                await refreshCategoriesOnly();
-                setUndoToast(
-                  `تم تفعيل الربط المستمر بين ${memberIds.length} تصنيفات بنجاح دون حذف أو تكرار أي أدوية أو صور.`
-                );
+              onLinkedExisting={async (memberIds, linkedDrugCount = 0) => {
+                if (linkedDrugCount > 0) {
+                  await refreshData();
+                  setUndoToast(
+                    `تم ربط ${linkedDrugCount} دواء مختار بالتصنيف الجديد بنجاح دون تكرار البيانات أو الصور أو التأثير على بقية الأدوية.`
+                  );
+                } else {
+                  await refreshCategoriesOnly();
+                  setUndoToast(
+                    `تم ربط التصنيفين (${memberIds.length}) بشكل مستقل دون نقل أو ربط أي أدوية تلقائياً.`
+                  );
+                }
               }}
             />
           </Suspense>

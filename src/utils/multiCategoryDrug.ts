@@ -203,52 +203,25 @@ export function getAllDrugCategoryIds(
 }
 
 /**
- * Returns ALL effective category IDs where a drug appears:
- * direct categories (`categoryId` + `linkedCategoryIds`) EXPANDED across any
- * continuous category `linkGroupId` groups. Zero duplication, deduplicated, loop-free.
+ * Returns ALL category IDs where a drug explicitly belongs:
+ * ONLY direct categories stored on the drug record (`categoryId` + `linkedCategoryIds`).
+ * Category-level `linkGroupId` NEVER auto-expands or auto-links drugs across categories.
  */
 export function getEffectiveDrugCategoryIds(
   drug: Pick<Drug, 'categoryId' | 'linkedCategoryIds'>,
-  categories?: Category[]
+  _categories?: Category[]
 ): string[] {
-  const directIds = getAllDrugCategoryIds(drug);
-  if (directIds.length === 0 || !Array.isArray(categories) || categories.length === 0) {
-    return directIds;
-  }
-  const { byCatId, byGroup } = getLinkCaches(categories);
-  const seen = new Set<string>();
-  const result: string[] = [];
-  const visitedGroups = new Set<string>();
-
-  for (const cid of directIds) {
-    if (!seen.has(cid)) {
-      seen.add(cid);
-      result.push(cid);
-    }
-    const cat = byCatId.get(cid);
-    const gid = (cat?.linkGroupId || '').trim();
-    if (!gid || visitedGroups.has(gid)) continue;
-    visitedGroups.add(gid);
-    const groupMembers = byGroup.get(gid);
-    if (!groupMembers || groupMembers.length < 2) continue;
-    for (const member of groupMembers) {
-      if (!seen.has(member.id)) {
-        seen.add(member.id);
-        result.push(member.id);
-      }
-    }
-  }
-  return result;
+  return getAllDrugCategoryIds(drug);
 }
 
 /**
- * Returns true when a drug belongs to the given category either directly
- * (`categoryId` / `linkedCategoryIds`) OR via a continuous category `linkGroupId`.
+ * Returns true when a drug explicitly belongs to the given category
+ * via its own `categoryId` or `linkedCategoryIds` (strictly selective, no category-group expansion).
  */
 export function isDrugInCategory(
   drug: Pick<Drug, 'categoryId' | 'linkedCategoryIds'>,
   categoryId: string | null | undefined,
-  categories?: Category[]
+  _categories?: Category[]
 ): boolean {
   const target = (categoryId || '').trim();
   if (!target) {
@@ -257,18 +230,6 @@ export function isDrugInCategory(
   if ((drug.categoryId || '').trim() === target) return true;
   if (Array.isArray(drug.linkedCategoryIds) && drug.linkedCategoryIds.includes(target)) {
     return true;
-  }
-  if (Array.isArray(categories) && categories.length > 0) {
-    const groupIds = getLinkedGroupCategoryIds(target, categories);
-    if (groupIds.length > 1) {
-      const primary = (drug.categoryId || '').trim();
-      for (const gidMember of groupIds) {
-        if (gidMember === primary) return true;
-        if (Array.isArray(drug.linkedCategoryIds) && drug.linkedCategoryIds.includes(gidMember)) {
-          return true;
-        }
-      }
-    }
   }
   return false;
 }
@@ -331,22 +292,15 @@ export function getOtherCategoryCopies(
   const seenCategoryKeys = new Set<string>();
   const existingCatIds =
     categories.length > 0 ? new Set(categories.map((c) => c.id)) : null;
-  const directCatSet = new Set(getAllDrugCategoryIds(drug));
 
-  // 1. Direct + continuously linked categories on THIS single record (zero duplication)
-  const effectiveCategoryIds = getEffectiveDrugCategoryIds(drug, categories);
-  const activeCatLinkGroup = activeCat ? getCategoryLinkGroupId(activeCat, categories) : null;
+  // 1. Direct explicitly linked categories on THIS single record (zero duplication, zero auto-expansion)
+  const effectiveCategoryIds = getAllDrugCategoryIds(drug);
   const primaryCat = (drug.categoryId || '').trim() || null;
   for (const catId of effectiveCategoryIds) {
     if (catId === activeCat) continue;
     if (existingCatIds && !existingCatIds.has(catId)) continue;
     seenCategoryKeys.add(catId);
     const activeLinkGroup = getCategoryLinkGroupId(catId, categories);
-    const sharesGroupWithActive = Boolean(
-      activeLinkGroup && activeCatLinkGroup && activeLinkGroup === activeCatLinkGroup
-    );
-    const isFromCategoryLink =
-      sharesGroupWithActive || (Boolean(activeLinkGroup) && !directCatSet.has(catId));
     result.push({
       drugId: drug.id,
       categoryId: catId,
@@ -357,7 +311,7 @@ export function getOtherCategoryCopies(
       dosageForm: drug.dosageForm || '',
       isLinkedSameRecord: true,
       isPrimaryCategory: catId === primaryCat,
-      isFromCategoryLink,
+      isFromCategoryLink: false,
       ...(activeLinkGroup ? { linkGroupId: activeLinkGroup } : {}),
     });
   }
@@ -635,19 +589,42 @@ export function scanExistingLinkedCategories(
       const s = directDrugsByCat.get(m.id);
       if (s) for (const id of s) union.add(id);
     }
+    const missingEntries: CategoryLinkDiffEntry[] = [];
+    let totalMissingCount = 0;
+    for (const m of members) {
+      const ownSet = directDrugsByCat.get(m.id) || new Set<string>();
+      const missingDrugs: DrugFull[] = [];
+      for (const did of union) {
+        if (!ownSet.has(did)) {
+          const obj = drugById.get(did);
+          if (obj) missingDrugs.push(obj);
+        }
+      }
+      if (missingDrugs.length > 0) {
+        missingDrugs.sort((a, b) =>
+          (a.genericName || a.brandName || '').localeCompare(b.genericName || b.brandName || '', 'ar')
+        );
+        missingEntries.push({
+          category: m,
+          pathLabel: buildCategoryPathLabel(m.id, categories),
+          missingDrugs,
+        });
+        totalMissingCount += missingDrugs.length;
+      }
+    }
     audits.push({
       groupKey: `active:${gid}`,
       groupId: gid,
-      status: 'active_synced',
+      status: 'legacy_needs_review',
       categories: members,
       categoryPaths: members.map((c) => ({
         category: c,
         pathLabel: buildCategoryPathLabel(c.id, categories),
       })),
-      additionsByCategory: [],
-      totalMissingCount: 0,
+      additionsByCategory: missingEntries,
+      totalMissingCount,
       sharedDrugsCount: union.size,
-      reasonAr: 'مرتبطة بشكل مستمر وتلقائي بالفعل.',
+      reasonAr: 'تصنيفات مرتبطة بالنظام السابق — يمكنك مراجعة الأدوية واختيار ما ترغب في ربطه بشكل انتقائي.',
     });
   }
 
@@ -838,21 +815,20 @@ export interface UnlinkCategorySnapshotResult {
 }
 
 /**
- * Pure planner for safely unlinking `targetCategoryId` from its continuous `linkGroupId`.
+ * Pure planner for safely disconnecting `targetCategoryId` from a category-level `linkGroupId`.
  *
- * Guarantees:
+ * Strict selective-linking guarantees:
  * - Zero drug, image, note, or category deletion.
  * - Zero drug duplication (single `Drug.id` preserved).
- * - ALL drugs currently visible in the group at unlink time remain visible in BOTH
- *   `targetCategoryId` and the remaining sibling categories via explicit `linkedCategoryIds`.
- * - ONLY future automatic syncing between `targetCategoryId` and the remaining group stops.
- * - If 2+ siblings remain, their mutual `linkGroupId` stays completely untouched.
+ * - NEVER bulk-copies or bulk-removes any drug's `linkedCategoryIds`. Every individual
+ *   drug-to-category association remains completely independent and untouched.
+ * - If 2+ siblings remain, their mutual `linkGroupId` stays intact.
  * - If only 1 sibling remains, its singleton `linkGroupId` is cleared.
  */
 export function computeUnlinkCategorySnapshot<T extends Pick<DrugFull, 'id' | 'categoryId' | 'linkedCategoryIds'>>(
   targetCategoryId: string,
   categories: Category[],
-  drugs: T[],
+  _drugs: T[],
   now: string
 ): {
   unlinked: boolean;
@@ -872,7 +848,6 @@ export function computeUnlinkCategorySnapshot<T extends Pick<DrugFull, 'id' | 'c
   }
 
   const siblings = getLinkedSiblingCategories(targetCategoryId, categories, false);
-  const groupMemberIds = new Set<string>([target.id, ...siblings.map((s) => s.id)]);
   const remainingSiblingIds = siblings.map((s) => s.id);
 
   const updatedCategories: Array<{ before: Category; after: Category }> = [];
@@ -886,48 +861,10 @@ export function computeUnlinkCategorySnapshot<T extends Pick<DrugFull, 'id' | 'c
     updatedCategories.push({ before: { ...siblings[0] }, after: cleanedSibling });
   }
 
-  // Materialize current visibility onto each drug record already present in this link group
-  // so no existing drug disappears when `linkGroupId` is removed.
-  const updatedDrugs: Array<{ before: T; after: T }> = [];
-  for (const drug of drugs) {
-    const directIds = getAllDrugCategoryIds(drug);
-    if (directIds.length === 0) continue;
-    const isInGroup = directIds.some((cid) => groupMemberIds.has(cid));
-    if (!isInGroup) continue;
-
-    const primaryCat = (drug.categoryId || '').trim() || null;
-    const existingLinked = Array.isArray(drug.linkedCategoryIds)
-      ? drug.linkedCategoryIds
-          .map((cid) => (typeof cid === 'string' ? cid.trim() : ''))
-          .filter(Boolean)
-      : [];
-    const nextLinkedSet = new Set<string>(existingLinked);
-
-    // Ensure the drug remains explicitly visible in every category that belonged to this group right now
-    let changed = false;
-    for (const memberId of groupMemberIds) {
-      if (memberId === primaryCat) continue;
-      if (!nextLinkedSet.has(memberId)) {
-        nextLinkedSet.add(memberId);
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      updatedDrugs.push({
-        before: { ...drug },
-        after: {
-          ...drug,
-          linkedCategoryIds: Array.from(nextLinkedSet),
-        },
-      });
-    }
-  }
-
   return {
     unlinked: true,
     remainingSiblingIds: siblings.length <= 1 ? [] : remainingSiblingIds,
     updatedCategories,
-    updatedDrugs,
+    updatedDrugs: [],
   };
 }

@@ -15,14 +15,17 @@ import {
 import type { Category, DrugFull } from '../types/pharmacology';
 import {
   buildCloneCategorySearchItems,
+  buildHighlightSegments,
   filterAndRankCloneCategories,
+  normalizeCategorySearchText,
+  tokenizeCategoryQuery,
   type HighlightSegment,
 } from '../utils/cloneCategorySearch';
 import { flattenCategoryTree, buildCategoryTree } from '../utils/categoriesTree';
 import {
   buildCategoryPathLabel,
+  getAllDrugCategoryIds,
   getCategoryLinkGroupId,
-  previewCategoryLinkDiff,
 } from '../utils/multiCategoryDrug';
 import {
   buildSuggestedCopyNames,
@@ -35,7 +38,7 @@ import {
   type CopyCategoryProgress,
   type CopyCategoryResult,
 } from '../db/categoryCopy';
-import { linkExistingCategories } from '../db/database';
+import { linkExistingCategories, linkMultipleDrugsToCategory } from '../db/database';
 import { CategoryIcon } from './CategoryIcon';
 
 const ROOT_SENTINEL = '__ROOT__';
@@ -77,7 +80,10 @@ interface CopyCategoryModalProps {
   drugs?: DrugFull[];
   onClose: () => void;
   onCopied: (result: CopyCategoryResult) => Promise<void> | void;
-  onLinkedExisting?: (memberCategoryIds: string[]) => Promise<void> | void;
+  onLinkedExisting?: (
+    memberCategoryIds: string[],
+    linkedDrugCount?: number
+  ) => Promise<void> | void;
 }
 
 /**
@@ -96,12 +102,14 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
   onCopied,
   onLinkedExisting,
 }) => {
-  const [mode, setMode] = useState<LinkModalMode>('create-new');
+  const [mode, setMode] = useState<LinkModalMode>('link-existing');
   const [query, setQuery] = useState('');
   const [selectedDest, setSelectedDest] = useState<string>('');
   const [customNameAr, setCustomNameAr] = useState('');
   const [customNameEn, setCustomNameEn] = useState('');
   const [includeSubcategories, setIncludeSubcategories] = useState(false);
+  const [drugQuery, setDrugQuery] = useState('');
+  const [selectedDrugIds, setSelectedDrugIds] = useState<Set<string>>(() => new Set());
   const [copying, setCopying] = useState(false);
   const [progress, setProgress] = useState<CopyCategoryProgress | null>(null);
   const [error, setError] = useState('');
@@ -112,12 +120,14 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
   // Reset transient modal state whenever opened for a new category
   useEffect(() => {
     if (!open || !sourceCategory) return;
-    setMode('create-new');
+    setMode('link-existing');
     setQuery('');
     setSelectedDest('');
     setCustomNameAr(sourceCategory.nameAr || '');
     setCustomNameEn(sourceCategory.nameEn || '');
     setIncludeSubcategories(false);
+    setDrugQuery('');
+    setSelectedDrugIds(new Set());
     setCopying(false);
     setProgress(null);
     setError('');
@@ -129,6 +139,8 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
     if (copying || nextMode === mode) return;
     setMode(nextMode);
     setSelectedDest('');
+    setDrugQuery('');
+    setSelectedDrugIds(new Set());
     setError('');
   };
 
@@ -223,13 +235,50 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
     return findSiblingNameConflict(targetParentId, customNameAr, customNameEn, categories);
   }, [mode, sourceCategory, hasDestinationSelected, targetParentId, forbiddenCreateIds, customNameAr, customNameEn, categories]);
 
-  // Live diff preview for link-existing mode
-  const existingLinkPreview = useMemo(() => {
-    if (mode !== 'link-existing' || !sourceCategory || !selectedDest || selectedDest === ROOT_SENTINEL) {
-      return null;
+  // Reset checked drugs when user changes destination so zero drugs are linked unexpectedly
+  useEffect(() => {
+    setSelectedDrugIds(new Set());
+    setDrugQuery('');
+  }, [selectedDest]);
+
+  // Source category drugs (explicitly belonging to sourceCategory ONLY — never expanded via linkGroupId)
+  const sourceCategoryDrugs = useMemo(() => {
+    if (!sourceCategory) return [];
+    const list = drugs.filter((d) => getAllDrugCategoryIds(d).includes(sourceCategory.id));
+    return list.sort((a, b) =>
+      (a.genericName || a.brandName || '').localeCompare(b.genericName || b.brandName || '', 'ar')
+    );
+  }, [sourceCategory, drugs]);
+
+  const alreadyInTargetDrugIds = useMemo(() => {
+    const set = new Set<string>();
+    if (mode !== 'link-existing' || !selectedDest || selectedDest === ROOT_SENTINEL) return set;
+    for (const d of sourceCategoryDrugs) {
+      if (getAllDrugCategoryIds(d).includes(selectedDest)) {
+        set.add(d.id);
+      }
     }
-    return previewCategoryLinkDiff(sourceCategory.id, selectedDest, categories, drugs);
-  }, [mode, sourceCategory, selectedDest, categories, drugs]);
+    return set;
+  }, [mode, selectedDest, sourceCategoryDrugs]);
+
+  const drugSearchTokens = useMemo(() => tokenizeCategoryQuery(drugQuery), [drugQuery]);
+  const filteredSourceDrugs = useMemo(() => {
+    const normQ = normalizeCategorySearchText(drugQuery);
+    if (!normQ || drugSearchTokens.length === 0) return sourceCategoryDrugs;
+    return sourceCategoryDrugs.filter((d) => {
+      const hay = normalizeCategorySearchText(
+        [d.brandName, d.genericName, d.strength, d.dosageForm, d.manufacturer]
+          .filter(Boolean)
+          .join(' ')
+      );
+      return drugSearchTokens.every((t) => hay.includes(t));
+    });
+  }, [sourceCategoryDrugs, drugQuery, drugSearchTokens]);
+
+  const selectableFilteredDrugIds = useMemo(
+    () => filteredSourceDrugs.filter((d) => !alreadyInTargetDrugIds.has(d.id)).map((d) => d.id),
+    [filteredSourceDrugs, alreadyInTargetDrugIds]
+  );
 
   // Escape key closes modal when not actively busy
   useEffect(() => {
@@ -271,20 +320,13 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
     if (categoryId === sourceCategory.id) {
       return { disabled: true, reason: 'التصنيف الأصلي نفسه' };
     }
-    const targetGroupId = getCategoryLinkGroupId(categoryId, categories);
-    if (sourceLinkGroupId && targetGroupId && sourceLinkGroupId === targetGroupId) {
-      return { disabled: true, reason: 'مرتبط بهذا التصنيف بالفعل' };
-    }
     return { disabled: false, reason: '' };
   };
 
   const isInvalidDest =
     mode === 'create-new'
       ? Boolean(targetParentId && forbiddenCreateIds.has(targetParentId))
-      : !selectedDest ||
-        selectedDest === ROOT_SENTINEL ||
-        isItemDisabled(selectedDest).disabled ||
-        Boolean(existingLinkPreview?.alreadySameGroup);
+      : !selectedDest || selectedDest === ROOT_SENTINEL || selectedDest === sourceCategory.id;
 
   const isNameEmpty = mode === 'create-new' && !customNameAr.trim() && !customNameEn.trim();
   const canConfirm =
@@ -292,6 +334,7 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
     !isInvalidDest &&
     !isNameEmpty &&
     (mode === 'link-existing' || !activeNameConflict) &&
+    (mode === 'link-existing' ? selectedDrugIds.size > 0 : true) &&
     !copying;
 
   const handleClearQuery = () => {
@@ -299,12 +342,44 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
     searchInputRef.current?.focus();
   };
 
-  const handleConfirm = async () => {
-    if (!canConfirm || copyLockRef.current) return;
+  const toggleDrugCheck = (drugId: string) => {
+    if (copying || alreadyInTargetDrugIds.has(drugId)) return;
+    setSelectedDrugIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(drugId)) next.delete(drugId);
+      else next.add(drugId);
+      return next;
+    });
+  };
+
+  const handleSelectAllFilteredDrugs = () => {
+    if (copying) return;
+    setSelectedDrugIds((prev) => {
+      const next = new Set(prev);
+      for (const id of selectableFilteredDrugIds) next.add(id);
+      return next;
+    });
+  };
+
+  const handleClearDrugSelection = () => {
+    if (copying) return;
+    setSelectedDrugIds(new Set());
+  };
+
+  const handleConfirm = async (categoryOnlyLink = false) => {
+    if (copyLockRef.current) return;
+    if (!hasDestinationSelected || isInvalidDest || isNameEmpty) return;
+    if (mode === 'create-new' && activeNameConflict) return;
+    if (mode === 'link-existing' && !categoryOnlyLink && selectedDrugIds.size === 0) {
+      setError('يرجى تحديد دواء واحد على الأقل، أو الضغط على «ربط التصنيفين فقط بدون أدوية».');
+      return;
+    }
+
     copyLockRef.current = true;
     setCopying(true);
     setError('');
     try {
+      const chosenIds = Array.from(selectedDrugIds);
       if (mode === 'create-new') {
         const result = await linkCategorySubtreeToDestination(
           sourceCategory.id,
@@ -316,17 +391,47 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
             onProgress: (p) => setProgress(p),
           }
         );
-        await onCopied(result);
+        // Link ONLY explicitly checked drugs to the newly created category (zero auto-transfer!)
+        if (chosenIds.length > 0) {
+          const linkedRes = await linkMultipleDrugsToCategory(chosenIds, result.newRootCategoryId);
+          await onCopied({
+            ...result,
+            copiedDrugsCount: linkedRes.linkedCount,
+          });
+        } else {
+          await onCopied({
+            ...result,
+            copiedDrugsCount: 0,
+          });
+        }
         onClose();
       } else {
-        const res = await linkExistingCategories(sourceCategory.id, selectedDest);
-        if (onLinkedExisting) {
-          await onLinkedExisting(res.memberCategoryIds);
+        let linkedDrugCount = 0;
+        if (!categoryOnlyLink && chosenIds.length > 0) {
+          const linkRes = await linkMultipleDrugsToCategory(chosenIds, selectedDest);
+          linkedDrugCount = linkRes.linkedCount;
+        }
+        if (categoryOnlyLink) {
+          const catRes = await linkExistingCategories(sourceCategory.id, selectedDest);
+          if (onLinkedExisting) {
+            await onLinkedExisting(catRes.memberCategoryIds, 0);
+          } else {
+            await onCopied({
+              newRootCategoryId: selectedDest,
+              copiedCategoriesCount: catRes.updatedCount,
+              copiedDrugsCount: 0,
+              copiedImagesCount: 0,
+              copiedAttachmentsCount: 0,
+              copiedAlternativesCount: 0,
+            });
+          }
+        } else if (onLinkedExisting) {
+          await onLinkedExisting([sourceCategory.id, selectedDest], linkedDrugCount);
         } else {
           await onCopied({
             newRootCategoryId: selectedDest,
-            copiedCategoriesCount: res.updatedCount,
-            copiedDrugsCount: 0,
+            copiedCategoriesCount: 0,
+            copiedDrugsCount: linkedDrugCount,
             copiedImagesCount: 0,
             copiedAttachmentsCount: 0,
             copiedAlternativesCount: 0,
@@ -335,7 +440,7 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
         onClose();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر إتمام ربط التصنيف.');
+      setError(err instanceof Error ? err.message : 'تعذر إتمام الربط الانتقائي.');
     } finally {
       copyLockRef.current = false;
       setCopying(false);
@@ -424,12 +529,12 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
           <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/75 dark:bg-sky-950/35 p-3 text-xs text-sky-950 dark:text-sky-100 leading-relaxed">
             {mode === 'create-new' ? (
               <>
-                سيتم إنشاء <strong>تصنيف مستقل بالاسم والوصف والأيقونة والترتيب</strong> مع تفعيل{' '}
-                <strong>ربط مستمر ومتبادل للمحتوى</strong>. عند إضافة أي دواء جديد إلى أي من التصنيفين سيظهر تلقائياً في الآخر فوراً بملف دواء واحد دون تكرار بيانات أو صور.
+                سيتم إنشاء <strong>تصنيف جديد مستقل</strong>، ويمكنك اختيار{' '}
+                <strong>الأدوية المحددة فقط</strong> لربطها به بملف دواء واحد دون نقل جميع الأدوية تلقائياً أو تكرار الصور.
               </>
             ) : (
               <>
-                سيتم تفعيل <strong>ربط مستمر ومتبادل للمحتوى</strong> بين التصنيفين المختارين (ويدعم ربط أكثر من تصنيفين في نفس المجموعة). ستبقى أسماء التصنيفات ووصفها وأيقوناتها وترتيبها مستقلة تماماً، ولن تُحذف أو تُكرر أي أدوية أو صور.
+                ربط <strong>انتقائي ومستقل لكل دواء</strong>: اختر التصنيف المستهدف ثم حدّد الأدوية التي تريد ربطها فقط. لن يُنقل أي دواء لم تقم بتحديده، وتبقى ملفات الأدوية والصور محفوظة مرة واحدة فقط.
               </>
             )}
           </div>
@@ -726,56 +831,138 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
             </div>
           )}
 
-          {/* Live Diff Preview (link-existing mode) */}
-          {mode === 'link-existing' && existingLinkPreview && !existingLinkPreview.alreadySameGroup && (
-            <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/75 dark:bg-sky-950/35 p-3 space-y-2.5 text-xs">
-              <div className="flex items-start gap-2">
-                <Check className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+          {/* Selective Drug Picker (shown after selecting a valid destination category) */}
+          {hasDestinationSelected && !isInvalidDest && (
+            <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-3 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 leading-relaxed">
-                  <span className="text-slate-600 dark:text-slate-300">سيتم ربط مجموعة التصنيفات ({existingLinkPreview.combinedCategories.length}): </span>
-                  <strong className="text-slate-900 dark:text-white break-words">
-                    {existingLinkPreview.combinedCategories
-                      .map((c) => c.nameAr || c.nameEn)
-                      .join(' ↔ ')}
-                  </strong>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    اختر الأدوية المراد ربطها فقط
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300 mr-1.5">
+                    (عدد الأدوية المختارة:{' '}
+                    <strong className="text-sky-700 dark:text-sky-300 tabular-nums">
+                      {selectedDrugIds.size}
+                    </strong>{' '}
+                    من أصل{' '}
+                    <strong className="tabular-nums">{sourceCategoryDrugs.length}</strong>)
+                  </span>
                 </div>
+                {sourceCategoryDrugs.length > 0 && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={copying || selectableFilteredDrugIds.length === 0}
+                      onClick={handleSelectAllFilteredDrugs}
+                      className="px-2.5 py-1 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-[11px] font-semibold disabled:opacity-40"
+                    >
+                      تحديد الكل
+                    </button>
+                    <button
+                      type="button"
+                      disabled={copying || selectedDrugIds.size === 0}
+                      onClick={handleClearDrugSelection}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold disabled:opacity-40"
+                    >
+                      إلغاء التحديد
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {existingLinkPreview.totalMissingCount === 0 ? (
-                <p className="text-[11px] text-sky-900 dark:text-sky-200">
-                  المحتوى متطابق حالياً بين التصنيفين — سيتم تفعيل المزامنة المستمرة مباشرة عند إضافة أي دواء جديد.
+              {sourceCategoryDrugs.length === 0 ? (
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  لا توجد أدوية حالياً في التصنيف الأصلي لربطها.
                 </p>
               ) : (
-                <div className="space-y-2 pt-1 border-t border-sky-200/80 dark:border-sky-800/70">
-                  <div className="text-[11px] font-semibold text-sky-900 dark:text-sky-200">
-                    معاينة الأدوية التي ستظهر تلقائياً (دون أي حذف أو تكرار):
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden">
+                  <div className="p-2 border-b border-slate-200 dark:border-slate-800 relative flex items-center">
+                    <Search
+                      className="w-3.5 h-3.5 text-slate-400 absolute right-4 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      disabled={copying}
+                      value={drugQuery}
+                      onChange={(e) => setDrugQuery(e.target.value)}
+                      placeholder="ابحث عن دواء بالعربي أو الإنجليزي..."
+                      aria-label="ابحث عن دواء لربطه"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="w-full pr-8 pl-8 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                    />
+                    {drugQuery.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDrugQuery('')}
+                        aria-label="مسح بحث الأدوية"
+                        className="absolute left-3.5 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
-                  {existingLinkPreview.additionsByCategory.map((entry) => (
-                    <div
-                      key={entry.category.id}
-                      className="rounded-lg border border-sky-200/80 dark:border-sky-900 bg-white dark:bg-slate-900 p-2.5 space-y-1"
-                    >
-                      <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 break-words">
-                        سيُضاف إلى «<span dir="auto">{entry.pathLabel}</span>» ({entry.missingDrugs.length}):
+
+                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {filteredSourceDrugs.length === 0 ? (
+                      <div className="p-4 text-center text-[11px] text-slate-500 dark:text-slate-400">
+                        لا توجد أدوية مطابقة لبحثك
                       </div>
-                      <ul className="space-y-0.5 max-h-32 overflow-y-auto pr-1">
-                        {entry.missingDrugs.map((d) => (
-                          <li
+                    ) : (
+                      filteredSourceDrugs.map((d) => {
+                        const alreadyLinked = alreadyInTargetDrugIds.has(d.id);
+                        const checked = !alreadyLinked && selectedDrugIds.has(d.id);
+                        const labelText = formatDrugDiffLabel(d);
+                        const labelSegments =
+                          drugSearchTokens.length > 0
+                            ? buildHighlightSegments(labelText, drugSearchTokens)
+                            : null;
+                        return (
+                          <label
                             key={d.id}
-                            dir="auto"
-                            className="text-[11px] text-slate-700 dark:text-slate-300 flex items-start gap-1.5"
+                            className={`flex items-center justify-between gap-2.5 px-3 py-2 text-xs transition-colors ${
+                              alreadyLinked
+                                ? 'bg-slate-50 dark:bg-slate-900/50 text-slate-400 cursor-not-allowed'
+                                : checked
+                                  ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-950 dark:text-sky-100 cursor-pointer'
+                                  : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-800 dark:text-slate-100 cursor-pointer'
+                            }`}
                           >
-                            <span className="text-sky-600 dark:text-sky-400 font-bold shrink-0">+</span>
-                            <span className="break-words [overflow-wrap:anywhere]">
-                              {formatDrugDiffLabel(d)}
+                            <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <input
+                                type="checkbox"
+                                disabled={copying || alreadyLinked}
+                                checked={checked || alreadyLinked}
+                                onChange={() => toggleDrugCheck(d.id)}
+                                className="w-4 h-4 accent-sky-600 shrink-0"
+                              />
+                              <span
+                                dir="auto"
+                                className="break-words [overflow-wrap:anywhere] font-medium leading-snug"
+                              >
+                                {labelSegments ? (
+                                  <HighlightedText segments={labelSegments} />
+                                ) : (
+                                  labelText
+                                )}
+                              </span>
                             </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
+                            {alreadyLinked && (
+                              <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold shrink-0 whitespace-nowrap">
+                                مرتبط بالفعل
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
               )}
+              <p className="text-[11px] text-sky-900/85 dark:text-sky-200/85 leading-relaxed">
+                لا يتم ربط أي دواء غير محدد. الأدوية المختارة فقط ستظهر في التصنيف المستهدف باستخدام نفس ملف الدواء الأصلي وصوره دون أي تكرار.
+              </p>
             </div>
           )}
 
@@ -821,10 +1008,25 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
             إلغاء
           </button>
 
+          {mode === 'link-existing' &&
+            hasDestinationSelected &&
+            !isInvalidDest &&
+            selectedDrugIds.size === 0 && (
+              <button
+                type="button"
+                disabled={copying}
+                onClick={() => void handleConfirm(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-xs font-semibold disabled:opacity-50"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>ربط التصنيفين فقط بدون أدوية</span>
+              </button>
+            )}
+
           <button
             type="button"
             disabled={!canConfirm}
-            onClick={() => void handleConfirm()}
+            onClick={() => void handleConfirm(false)}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold transition-colors"
           >
             {copying ? (
@@ -836,8 +1038,10 @@ export const CopyCategoryModal: React.FC<CopyCategoryModalProps> = ({
               {copying
                 ? 'جارٍ الربط...'
                 : mode === 'create-new'
-                  ? 'تأكيد الربط المستمر'
-                  : 'تأكيد الربط المستمر بين التصنيفين'}
+                  ? selectedDrugIds.size > 0
+                    ? `إنشاء وربط الأدوية المحددة (${selectedDrugIds.size})`
+                    : 'إنشاء التصنيف بدون أدوية'
+                  : `تأكيد ربط الأدوية المحددة${selectedDrugIds.size > 0 ? ` (${selectedDrugIds.size})` : ''}`}
             </span>
           </button>
         </div>

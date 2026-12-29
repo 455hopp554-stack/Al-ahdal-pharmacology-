@@ -25,49 +25,22 @@ export function buildCategoryTree(
   categories: Category[],
   drugs: DrugFull[]
 ): CategoryTreeNode[] {
-  const linkGroupMembers = new Map<string, string[]>();
-  const categoryById = new Map<string, Category>();
-  for (const cat of categories) {
-    categoryById.set(cat.id, cat);
-    const gid = (cat.linkGroupId || '').trim();
-    if (!gid) continue;
-    let list = linkGroupMembers.get(gid);
-    if (!list) {
-      list = [cat.id];
-      linkGroupMembers.set(gid, list);
-    } else {
-      list.push(cat.id);
-    }
-  }
-
   const directDrugIdsMap = new Map<string, Set<string>>();
-  const addDirectWithGroup = (catId: string, drugId: string) => {
-    const addOne = (targetId: string) => {
-      let set = directDrugIdsMap.get(targetId);
-      if (!set) {
-        set = new Set<string>();
-        directDrugIdsMap.set(targetId, set);
-      }
-      set.add(drugId);
-    };
-    addOne(catId);
-    const gid = (categoryById.get(catId)?.linkGroupId || '').trim();
-    if (gid) {
-      const members = linkGroupMembers.get(gid);
-      if (members && members.length >= 2) {
-        for (const memberId of members) {
-          addOne(memberId);
-        }
-      }
+  const addDirect = (catId: string, drugId: string) => {
+    let set = directDrugIdsMap.get(catId);
+    if (!set) {
+      set = new Set<string>();
+      directDrugIdsMap.set(catId, set);
     }
+    set.add(drugId);
   };
   for (const d of drugs) {
     if (d.categoryId) {
-      addDirectWithGroup(d.categoryId, d.id);
+      addDirect(d.categoryId, d.id);
     }
     if (Array.isArray(d.linkedCategoryIds)) {
       for (const linkedId of d.linkedCategoryIds) {
-        if (linkedId) addDirectWithGroup(linkedId, d.id);
+        if (linkedId) addDirect(linkedId, d.id);
       }
     }
   }

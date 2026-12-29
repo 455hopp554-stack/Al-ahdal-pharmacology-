@@ -181,11 +181,11 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
     await requestDelete({
       variant: 'unlink',
       itemName: categoryPath,
-      itemType: 'فك ربط تصنيف مستمر',
+      itemType: 'فك ربط تصنيف',
       firstTitle: 'طلب فك ربط هذا التصنيف',
       firstStepLabel: 'الخطوة 1 من 2 · مراجعة فك الربط',
       firstWarning:
-        'فك الربط سيوقف التحديث التلقائي مستقبلاً فقط، مع الاحتفاظ بجميع الأدوية الموجودة حالياً ظاهرة في كل تصنيف دون حذف أي دواء أو صورة أو ملاحظة أو تصنيف.',
+        'فك ربط التصنيف يفصل العلاقة بين التصنيفات فقط. لن يتم حذف أي دواء أو صورة أو ملاحظة، ولن تتأثر أي روابط فردية للأدوية المرتبطة مسبقاً.',
       firstCancelLabel: 'إلغاء',
       firstContinueLabel: 'متابعة فك الربط',
       finalTitle: 'تأكيد فك الربط نهائياً؟',
@@ -197,7 +197,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
       finalConfirmLabel: 'نعم، فك الربط',
       impactLabel: 'النتيجة بعد فك الربط',
       impactNote:
-        'سيتم إيقاف المزامنة المستقبلية بين هذا التصنيف وبقية التصنيفات الموضحة أعلاه فقط. ستبقى جميع الأدوية الحالية ظاهرة في كل تصنيف باستخدام نفس ملف الدواء الواحد، ولن يُحذف أي دواء أو صورة أو ملاحظة أو تصنيف.',
+        'سيتم فصل ارتباط هذا التصنيف عن التصنيفات الموضحة أعلاه فقط. جميع الأدوية وروابطها الفردية وصورها وملاحظاتها ستبقى كما هي تماماً دون أي حذف أو تغيير.',
       detailsList: {
         title: hasRemainingLinks
           ? `التصنيفات المرتبطة التي سيتم فك ارتباطها مع «${categoryPath}» (${siblingPaths.length}):`
@@ -205,20 +205,20 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
         items: siblingPaths,
       },
       secondaryNote: hasRemainingLinks
-        ? `الروابط بين التصنيفات المتبقية (${remainingLinksLabel}) ستبقى فعّالة ومستمرة كما هي ولن يتم فكها.`
+        ? `الروابط بين التصنيفات المتبقية (${remainingLinksLabel}) ستبقى كما هي ولن يتم فكها.`
         : undefined,
       outcomeNote:
-        'اضغط «تراجع» لإبقاء الربط المستمر كما هو، أو «نعم، فك الربط» لإيقاف التحديث التلقائي مستقبلاً مع الاحتفاظ بكل الأدوية الحالية.',
+        'اضغط «تراجع» لإبقاء ربط التصنيف كما هو، أو «نعم، فك الربط» لفصل التصنيف فقط مع الاحتفاظ بجميع الأدوية وروابطها الفردية.',
       successMessage: hasRemainingLinks
-        ? `تم فك ارتباط «${categoryPath}» مع بقاء الروابط الأخرى فعّالة والاحتفاظ بكل الأدوية الحالية.`
-        : `تم فك ارتباط «${categoryPath}» مع الاحتفاظ بجميع الأدوية الحالية في التصنيفين.`,
+        ? `تم فك ارتباط «${categoryPath}» مع بقاء جميع الأدوية وروابطها الفردية محفوظة.`
+        : `تم فك ارتباط «${categoryPath}» مع الاحتفاظ بجميع الأدوية وروابطها الفردية في التصنيفين.`,
       onConfirm: async () => {
         const res = await unlinkCategoryFromLinkGroup(category.id);
         await onLinksChanged?.(res.updatedDrugIds);
         setLinkStatusMsg(
           hasRemainingLinks
-            ? `تم فك ربط «${categoryPath}» بنجاح مع الاحتفاظ بجميع الأدوية الحالية ظاهرة وبقاء الربط فعّالاً بين (${remainingLinksLabel}).`
-            : `تم فك ربط «${categoryPath}» بنجاح مع الاحتفاظ بجميع الأدوية الحالية ظاهرة في التصنيفين وإيقاف المزامنة المستقبلية فقط.`
+            ? `تم فك ربط «${categoryPath}» بنجاح مع الاحتفاظ بجميع الأدوية وروابطها الفردية وبقاء الربط بين (${remainingLinksLabel}).`
+            : `تم فك ربط «${categoryPath}» بنجاح مع الاحتفاظ بجميع الأدوية وروابطها الفردية في التصنيفين.`
         );
       },
     });
@@ -584,7 +584,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
             <Link2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
             <div className="min-w-0 leading-relaxed">
               تم اكتشاف <strong>{legacyReviewGroups.length}</strong>{' '}
-              {legacyReviewGroups.length === 1 ? 'مجموعة تصنيفات مرتبطة سابقاً' : 'مجموعات تصنيفات مرتبطة سابقاً'} تحتوي على فروقات في الأدوية قبل تفعيل التحديث المستمر. لن يُحذف أي دواء.
+              {legacyReviewGroups.length === 1 ? 'مجموعة تصنيفات مرتبطة سابقاً' : 'مجموعات تصنيفات مرتبطة سابقاً'}. أصبح ربط الأدوية انتقائياً ومستقلاً — لن يُحذف أو يُفك أي رابط قبل موافقتك.
             </div>
           </div>
           <button
@@ -592,7 +592,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
             onClick={() => setLegacyReviewOpen(true)}
             className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shrink-0 whitespace-nowrap"
           >
-            مراجعة وتفعيل الربط المستمر
+            مراجعة الروابط السابقة يدوياً
           </button>
         </div>
       )}
@@ -808,7 +808,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                       <Link2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="font-semibold text-sky-900 dark:text-sky-200">
-                          مرتبط بشكل مستمر مع:
+                          تصنيفات مرتبطة (الأدوية تُربط بشكل انتقائي ومستقل فقط):
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           {selectedLinkedSiblings.map((sib) => (
@@ -1120,11 +1120,15 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
         onClose={() => setLegacyReviewOpen(false)}
         onActivated={async (count) => {
           await onLinksChanged?.();
-          setLinkStatusMsg(
-            count === 1
-              ? 'تم تفعيل الربط المستمر للمجموعة بنجاح دون حذف أي بيانات.'
-              : `تم تفعيل الربط المستمر لـ ${count} مجموعات بنجاح دون حذف أي بيانات.`
-          );
+          if (count > 0) {
+            setLinkStatusMsg(
+              `تم ربط ${count} دواء مختار بشكل انتقائي بنجاح دون تكرار أي بيانات أو صور.`
+            );
+          } else {
+            setLinkStatusMsg(
+              'تم تحديث حالة ربط التصنيفات بنجاح مع الاحتفاظ بجميع الأدوية وروابطها الفردية.'
+            );
+          }
         }}
       />
     </div>

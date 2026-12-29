@@ -158,7 +158,7 @@ const CrossCategoryNoticeInner: React.FC<CrossCategoryNoticeProps> = ({
                     )}
                     {entry.isFromCategoryLink && !compact && (
                       <span className="mr-1.5 inline-block text-[10px] text-sky-700/80 dark:text-sky-300/75">
-                        (مرتبط مستمر)
+                        (مرتبط)
                       </span>
                     )}
                   </div>
@@ -175,7 +175,7 @@ const CrossCategoryNoticeInner: React.FC<CrossCategoryNoticeProps> = ({
                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-sky-200 dark:border-sky-800 bg-white/80 dark:bg-slate-900/60 text-sky-700 dark:text-sky-300 hover:text-rose-700 hover:border-rose-300 dark:hover:text-rose-300 text-[10px] font-medium shrink-0 cursor-pointer transition-colors"
                     >
                       <Unlink className="w-2.5 h-2.5" />
-                      <span>إزالة الرابط</span>
+                      <span>إزالة من هذا التصنيف</span>
                     </button>
                   )}
                 </li>

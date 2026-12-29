@@ -3708,11 +3708,12 @@ export async function linkDrugToCategories(
 }
 
 /**
- * Unlinks a drug from the given category AND any other categories sharing the SAME
- * continuous category `linkGroupId` (so the drug cleanly disappears from the linked group).
- * NEVER deletes the drug, its images, or its links in categories OUTSIDE this link group.
- * If removing the primary category, promotes the first remaining category to primary.
- * If removing the last remaining category, leaves the drug unassigned (`categoryId: null`).
+ * Unlinks a drug from ONLY the given single categoryId.
+ * Strictly independent per-drug & per-category:
+ * - NEVER deletes the drug, its images, attachments, or barcodes.
+ * - NEVER removes the drug from any other linked category or sibling category.
+ * - If removing the primary category, promotes the first remaining linked category to primary.
+ * - If removing the last remaining category, leaves the drug unassigned (`categoryId: null`).
  */
 export async function unlinkDrugFromCategory(
   drugId: string,
@@ -3738,11 +3739,8 @@ export async function unlinkDrugFromCategory(
       };
     }
 
-    const allCategories = await db.getAll('categories');
-    const groupIdsToRemove = new Set(getLinkedGroupCategoryIds(targetId, allCategories));
     const directCats = getAllDrugCategoryIds(drug);
-    const removedDirect = directCats.filter((cid) => groupIdsToRemove.has(cid));
-    if (removedDirect.length === 0) {
+    if (!directCats.includes(targetId)) {
       return {
         remainingCategoryIds: directCats,
         nextPrimaryCategoryId: drug.categoryId || null,
@@ -3750,7 +3748,8 @@ export async function unlinkDrugFromCategory(
       };
     }
 
-    const remaining = directCats.filter((cid) => !groupIdsToRemove.has(cid));
+    const allCategories = await db.getAll('categories');
+    const remaining = directCats.filter((cid) => cid !== targetId);
     const nextPrimary = remaining.length > 0 ? remaining[0] : null;
     const nextLinked = normalizeLinkedCategoryIds(nextPrimary, remaining.slice(1));
     const now = new Date().toISOString();
@@ -3768,15 +3767,8 @@ export async function unlinkDrugFromCategory(
 
     await db.put('drugs', updated);
 
-    const catById = new Map(allCategories.map((c) => [c.id, c]));
-    const removedLabels = Array.from(groupIdsToRemove)
-      .map((cid) => {
-        const c = catById.get(cid);
-        return (c?.nameAr || c?.nameEn || '').trim();
-      })
-      .filter(Boolean);
-    const catLabel = removedLabels.join('، ') || targetId;
-    const siblingCount = groupIdsToRemove.size;
+    const targetCat = allCategories.find((c) => c.id === targetId);
+    const catLabel = (targetCat?.nameAr || targetCat?.nameEn || targetId).trim();
     const drugLabel = drug.brandName || drug.genericName || 'دواء';
     const historyEntry: ChangeHistoryEntry = {
       id: generateId(),
@@ -3786,12 +3778,8 @@ export async function unlinkDrugFromCategory(
       action: 'unlink',
       summary:
         remaining.length === 0
-          ? siblingCount > 1
-            ? `تمت إزالة الدواء «${drugLabel}» من مجموعة التصنيفات المرتبطة (${catLabel}) وأصبح غير مصنف دون حذف ملفه أو صوره.`
-            : `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» وأصبح غير مصنف دون حذف ملفه أو صوره.`
-          : siblingCount > 1
-            ? `تمت إزالة الدواء «${drugLabel}» من مجموعة التصنيفات المرتبطة (${catLabel}) مع إبقائه مرتبطاً بـ ${remaining.length} تصنيف خارج هذه المجموعة.`
-            : `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» فقط مع إبقائه مرتبطاً بـ ${remaining.length} تصنيف آخر.`,
+          ? `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» فقط وأصبح غير مصنف دون حذف ملفه أو صوره.`
+          : `تمت إزالة الدواء «${drugLabel}» من تصنيف «${catLabel}» فقط مع إبقائه مرتبطاً بـ ${remaining.length} تصنيف آخر.`,
       timestamp: now,
     };
     await db.put('changeHistory', historyEntry);
@@ -3816,16 +3804,128 @@ export async function unlinkDrugFromCategory(
     return {
       remainingCategoryIds: remaining,
       nextPrimaryCategoryId: nextPrimary,
-      removedCategoryIds: Array.from(groupIdsToRemove),
+      removedCategoryIds: [targetId],
     };
   });
 }
 
 /**
- * Links two EXISTING independent categories continuously via a shared `linkGroupId`.
- * Merges their groups transitively if either already belongs to a link group (supports A↔B↔C).
- * Zero drug duplication, zero metadata syncing (names/descriptions/order stay independent),
- * zero automatic linking of subcategories.
+ * Atomically links ONLY the explicitly selected drugIds to a single targetCategoryId.
+ * Strictly selective:
+ * - Reuses each drug's single original Drug.id (zero drug/image/attachment duplication).
+ * - Never touches any drug NOT present in `drugIds`.
+ * - Skips drugs already linked to `targetCategoryId`.
+ */
+export async function linkMultipleDrugsToCategory(
+  drugIds: string[],
+  targetCategoryId: string
+): Promise<{
+  linkedCount: number;
+  alreadyLinkedCount: number;
+  updatedDrugIds: string[];
+}> {
+  const uniqueDrugIds = Array.from(
+    new Set(
+      (drugIds || [])
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+  const targetId = (targetCategoryId || '').trim();
+  if (!targetId) {
+    throw new Error('يرجى اختيار التصنيف المستهدف أولاً.');
+  }
+  if (uniqueDrugIds.length === 0) {
+    return { linkedCount: 0, alreadyLinkedCount: 0, updatedDrugIds: [] };
+  }
+
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const targetCat = await db.get('categories', targetId);
+    if (!targetCat) {
+      throw new Error('التصنيف المستهدف لم يعد موجوداً.');
+    }
+
+    const now = new Date().toISOString();
+    const updates: Array<{ before: Drug; after: Drug }> = [];
+    let alreadyLinkedCount = 0;
+
+    for (const did of uniqueDrugIds) {
+      const drug = await db.get('drugs', did);
+      if (!drug) continue;
+      const existingCats = getAllDrugCategoryIds(drug);
+      if (existingCats.includes(targetId)) {
+        alreadyLinkedCount += 1;
+        continue;
+      }
+      const nextPrimary = (drug.categoryId || '').trim() || targetId;
+      const nextLinked = normalizeLinkedCategoryIds(
+        nextPrimary,
+        nextPrimary === targetId
+          ? drug.linkedCategoryIds || []
+          : [...(drug.linkedCategoryIds || []), targetId]
+      );
+      const after: Drug = {
+        ...drug,
+        categoryId: nextPrimary,
+        updatedAt: now,
+      };
+      if (nextLinked.length > 0) {
+        after.linkedCategoryIds = nextLinked;
+      } else {
+        delete after.linkedCategoryIds;
+      }
+      updates.push({ before: drug, after });
+    }
+
+    if (updates.length > 0) {
+      const catLabel = (targetCat.nameAr || targetCat.nameEn || targetId).trim();
+      const historyEntry: ChangeHistoryEntry = {
+        id: generateId(),
+        entityType: 'category',
+        entityId: targetId,
+        entityName: catLabel,
+        action: 'link',
+        summary: `تم ربط ${updates.length} ${updates.length === 1 ? 'دواء محدد' : 'أدوية محددة'} بتصنيف «${catLabel}» بشكل انتقائي دون تكرار البيانات أو الصور.`,
+        timestamp: now,
+      };
+
+      const tx = db.transaction(['drugs', 'changeHistory'], 'readwrite');
+      for (const u of updates) {
+        await tx.objectStore('drugs').put(u.after);
+      }
+      await tx.objectStore('changeHistory').put(historyEntry);
+      await tx.done;
+
+      await queueSyncEntries([
+        ...updates.map((u) => ({
+          entityType: 'drugs' as const,
+          entityId: u.after.id,
+          action: 'upsert' as const,
+          updatedAt: now,
+          baseUpdatedAt: u.before.updatedAt,
+        })),
+        {
+          entityType: 'changeHistory',
+          entityId: historyEntry.id,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        },
+      ]);
+    }
+
+    return {
+      linkedCount: updates.length,
+      alreadyLinkedCount,
+      updatedDrugIds: updates.map((u) => u.after.id),
+    };
+  });
+}
+
+/**
+ * Links two EXISTING independent categories via a shared `linkGroupId` (category metadata only).
+ * Does NOT copy, transfer, or auto-sync any drugs between them — drug linking is strictly selective.
  */
 export async function linkExistingCategories(
   sourceCategoryId: string,
@@ -3851,7 +3951,6 @@ export async function linkExistingCategories(
       ...getLinkedGroupCategoryIds(source.id, allCategories),
       ...getLinkedGroupCategoryIds(target.id, allCategories),
     ]);
-    // Also catch any other categories carrying srcGroup or dstGroup
     for (const c of allCategories) {
       const g = (c.linkGroupId || '').trim();
       if ((srcGroup && g === srcGroup) || (dstGroup && g === dstGroup)) {
@@ -3889,7 +3988,7 @@ export async function linkExistingCategories(
         entityId: source.id,
         entityName: srcLabel,
         action: 'link',
-        summary: `تم تفعيل ربط مستمر بين «${srcLabel}» و«${dstLabel}» (${affected.size} تصنيف في نفس المجموعة) دون تكرار الأدوية أو الصور.`,
+        summary: `تم ربط بيانات التصنيف «${srcLabel}» و«${dstLabel}» بشكل مستقل عن الأدوية دون نقل أو مزامنة جميع الأدوية تلقائياً.`,
         timestamp: now,
       };
       await db.put('changeHistory', historyEntry);
@@ -3976,10 +4075,7 @@ export async function unlinkCategoryFromLinkGroup(
       entityId: target.id,
       entityName: targetLabel,
       action: 'unlink',
-      summary:
-        preservedCount > 0
-          ? `تم فك الربط المستمر عن التصنيف «${targetLabel}» مع الاحتفاظ بجميع الأدوية الحالية ظاهرة (${preservedCount} دواء محدّث دون تكرار أو حذف) وإيقاف المزامنة المستقبلية فقط.`
-          : `تم فك الربط المستمر عن التصنيف «${targetLabel}» دون حذف أي دواء أو صورة وإيقاف المزامنة المستقبلية فقط.`,
+      summary: `تم فك ارتباط التصنيف «${targetLabel}» دون حذف أي دواء أو فك أي ارتباط فردي للأدوية المرتبطة بالتصنيفين.`,
       timestamp: now,
     };
 

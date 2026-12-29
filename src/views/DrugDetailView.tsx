@@ -118,7 +118,6 @@ import {
 import {
   buildCategoryPathLabel,
   getEffectiveDrugCategoryIds,
-  getLinkedSiblingCategories,
   getOccupiedCategoryIdsForDrug,
 } from '../utils/multiCategoryDrug';
 import { getDaysUntilExpiry, getExpiryTier, getExpiryTierMeta } from '../utils/batchExpiry';
@@ -317,57 +316,34 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
 
   const handleUnlinkCategory = async (categoryIdToRemove: string, label?: string) => {
     const targetLabel = label || buildCategoryPathLabel(categoryIdToRemove, categories);
-    const siblingsInGroup = getLinkedSiblingCategories(categoryIdToRemove, categories, false);
-    const groupIdsToRemove = new Set<string>([
-      categoryIdToRemove,
-      ...siblingsInGroup.map((s) => s.id),
-    ]);
-    const remainingOutsideGroup = allLinkedCategoryIds.filter((cid) => !groupIdsToRemove.has(cid));
-    const remainingCount = remainingOutsideGroup.length;
-    const isGroupRemoval = siblingsInGroup.length > 0;
-    const siblingPathList = siblingsInGroup
-      .map((s) => `«${buildCategoryPathLabel(s.id, categories)}»`)
-      .join('، ');
+    const remainingCategories = allLinkedCategoryIds.filter((cid) => cid !== categoryIdToRemove);
+    const remainingCount = remainingCategories.length;
 
     await requestDelete({
       variant: 'unlink',
-      itemName: isGroupRemoval
-        ? `${displayBrand} — من مجموعة الربط المستمر («${targetLabel}»)`
-        : `${displayBrand} — من «${targetLabel}»`,
-      itemType: isGroupRemoval ? 'إزالة من مجموعة ربط مستمر' : 'رابط تصنيف فقط',
-      firstTitle: isGroupRemoval ? 'طلب إزالة الدواء من مجموعة الربط' : 'طلب إزالة الدواء من هذا التصنيف',
+      itemName: `${displayBrand} — من «${targetLabel}»`,
+      itemType: 'إزالة من هذا التصنيف فقط',
+      firstTitle: 'إزالة الدواء من هذا التصنيف فقط',
       firstCancelLabel: 'إلغاء',
       firstContinueLabel: 'متابعة الإزالة',
-      finalTitle: 'تأكيد الإزالة نهائياً؟',
+      finalTitle: 'تأكيد الإزالة من هذا التصنيف؟',
       finalCancelLabel: 'تراجع',
-      finalConfirmLabel: 'نعم، إزالة الدواء',
+      finalConfirmLabel: 'نعم، إزالة من هذا التصنيف',
       impactLabel: 'أثر الإزالة',
-      impactNote: isGroupRemoval
-        ? `لأن هذا التصنيف مرتبط بشكل مستمر مع ${siblingPathList}، ستتم إزالة الدواء من جميع التصنيفات في هذه المجموعة معاً (${groupIdsToRemove.size} تصنيفات). ${
-            remainingCount === 0
-              ? 'سيصبح الدواء «غير مصنف» مع بقاء ملفه وجميع صوره وملاحظاته محفوظة بالكامل.'
-              : `ستبقى الروابط الأخرى خارج هذه المجموعة (${remainingCount}) كما هي دون تغيير.`
-          }`
-        : remainingCount === 0
-          ? 'سيصبح الدواء «غير مصنف» مع بقاء ملفه وجميع بياناته وصوره وملاحظاته محفوظة بالكامل.'
-          : `سيبقى الدواء مرتبطاً بـ ${remainingCount} تصنيف آخر ولن يُحذف ملفه أو صوره.`,
-      detailsList: isGroupRemoval
-        ? {
-            title: 'التصنيفات المرتبطة المشمولة بهذه الإزالة:',
-            items: [targetLabel, ...siblingsInGroup.map((s) => buildCategoryPathLabel(s.id, categories))],
-          }
-        : undefined,
-      outcomeNote: isGroupRemoval
-        ? 'هذا الإجراء لا يحذف ملف الدواء ولا يؤثر على أي روابط خارج هذه المجموعة.'
-        : 'هذا الإجراء يزيل الدواء من هذا التصنيف فقط ولا يحذف الدواء من التطبيق.',
+      impactNote:
+        remainingCount === 0
+          ? 'سيتم إزالة الدواء من هذا التصنيف فقط وسيصبح «غير مصنف»، مع بقاء ملفه وجميع صوره وملاحظاته محفوظة بالكامل.'
+          : `سيتم إزالة الدواء من تصنيف «${targetLabel}» فقط. سيبقى الدواء ظاهراً ومرتبطاً في التصنيفات الأخرى (${remainingCount}) ولن يُحذف ملفه أو صوره أو ملاحظاته.`,
+      outcomeNote:
+        'هذا الإجراء يزيل الدواء من هذا التصنيف وحده ولا يحذف الدواء من التطبيق أو من أي تصنيف آخر.',
       recoverable: true,
       onConfirm: async () => {
         await unlinkDrugFromCategory(drug.id, categoryIdToRemove);
         await onDataChanged();
         setLinkFeedback(
-          isGroupRemoval
-            ? `تمت إزالة الدواء من مجموعة الربط المستمر (${groupIdsToRemove.size} تصنيفات) دون حذف ملفه.`
-            : `تمت إزالة الدواء من تصنيف «${targetLabel}» فقط.`
+          remainingCount === 0
+            ? `تمت إزالة الدواء من تصنيف «${targetLabel}» فقط وبقي ملفه محفوظاً.`
+            : `تمت إزالة الدواء من تصنيف «${targetLabel}» فقط وبقي مرتبطاً بـ ${remainingCount} تصنيف آخر.`
         );
       },
     });
@@ -1052,25 +1028,17 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
             <span>ربط بتصنيف</span>
           </button>
 
-          {effectiveCategoryId && (() => {
-            const inLinkedGroup =
-              getLinkedSiblingCategories(effectiveCategoryId, categories, false).length > 0;
-            return (
-              <button
-                type="button"
-                onClick={() => void handleUnlinkCategory(effectiveCategoryId)}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-semibold transition-colors"
-                title={
-                  inLinkedGroup
-                    ? 'إزالة الدواء من جميع التصنيفات داخل هذه المجموعة المرتبطة دون حذف ملفه أو الروابط خارجها'
-                    : 'إزالة الدواء من هذا التصنيف فقط دون حذف ملفه أو صوره أو روابطه الأخرى'
-                }
-              >
-                <Unlink className="w-3.5 h-3.5" />
-                <span>{inLinkedGroup ? 'إزالة من مجموعة الربط' : 'إزالة من هذا التصنيف فقط'}</span>
-              </button>
-            );
-          })()}
+          {effectiveCategoryId && (
+            <button
+              type="button"
+              onClick={() => void handleUnlinkCategory(effectiveCategoryId)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-semibold transition-colors"
+              title="إزالة الدواء من هذا التصنيف فقط دون حذف ملفه أو صوره أو بقية التصنيفات المرتبطة"
+            >
+              <Unlink className="w-3.5 h-3.5" />
+              <span>إزالة من هذا التصنيف فقط</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -2048,6 +2016,81 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
               </div>
             </dl>
           </div>
+        </section>
+
+        {/* Linked Categories Management Panel */}
+        <section className="bg-white dark:bg-slate-900 border border-sky-200/80 dark:border-sky-900/60 rounded-2xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <Link2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  التصنيفات المرتبطة بهذا الدواء ({allLinkedCategoryIds.length})
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  ملف دواء واحد وصور ومرفقات محفوظة مرة واحدة فقط في جميع هذه التصنيفات.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleOpenLinkModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-xs font-semibold shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>ربط بتصنيف إضافي</span>
+            </button>
+          </div>
+
+          {allLinkedCategoryIds.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-1">
+              هذا الدواء غير مرتبط بأي تصنيف حالياً. يمكنك ربطه بتصنيف واحد أو أكثر دون تكرار ملفه.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {allLinkedCategoryIds.map((cid) => {
+                const pathLabel = buildCategoryPathLabel(cid, categories);
+                const isPrimary = cid === drug.categoryId;
+                const isCurrent = cid === effectiveCategoryId;
+                return (
+                  <li
+                    key={cid}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors ${
+                      isCurrent
+                        ? 'border-sky-300 dark:border-sky-700 bg-sky-50/70 dark:bg-sky-950/35'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenCategory(cid)}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-right hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
+                      title="الانتقال إلى هذا التصنيف"
+                    >
+                      <Tag className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span dir="auto" className="font-semibold text-slate-900 dark:text-slate-100 break-words [overflow-wrap:anywhere]">
+                        {pathLabel}
+                      </span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+                        {isPrimary ? 'أساسي' : 'مرتبط'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleUnlinkCategory(cid, pathLabel)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/80 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:border-amber-300 text-[11px] font-semibold shrink-0 transition-colors"
+                      title={`إزالة الدواء من ${pathLabel} فقط`}
+                    >
+                      <Unlink className="w-3 h-3" />
+                      <span>إزالة من هذا التصنيف فقط</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </section>
 
         {/* Structured Dosages Breakdown (when populated) */}
