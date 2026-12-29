@@ -14,7 +14,11 @@ import {
   Unlink,
 } from 'lucide-react';
 import type { Category, ChangeHistoryEntry, DrugFull } from '../types/pharmacology';
-import { getDescendantCategoryIds, unlinkCategoryFromLinkGroup } from '../db/database';
+import {
+  getDescendantCategoryIds,
+  unlinkCategoryFromLinkGroup,
+  unlinkDrugFromCategory,
+} from '../db/database';
 import { getScopedLocalStorageKey } from '../utils/storageScope';
 import {
   buildCategoryTree,
@@ -219,6 +223,44 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
           hasRemainingLinks
             ? `تم فك ربط «${categoryPath}» بنجاح مع الاحتفاظ بجميع الأدوية وروابطها الفردية وبقاء الربط بين (${remainingLinksLabel}).`
             : `تم فك ربط «${categoryPath}» بنجاح مع الاحتفاظ بجميع الأدوية وروابطها الفردية في التصنيفين.`
+        );
+      },
+    });
+  };
+
+  const handleUnlinkDrugFromCategory = async (drug: DrugFull, categoryIdToRemove: string) => {
+    const catLabel = buildCategoryPathLabel(categoryIdToRemove, categories);
+    const drugLabel = (drug.brandName || drug.genericName || 'الدواء').trim();
+    const otherCatsCount = Math.max(
+      0,
+      getAllDrugCategoryIds(drug).filter((cid) => cid !== categoryIdToRemove).length
+    );
+
+    await requestDelete({
+      variant: 'unlink',
+      itemName: `${drugLabel} — من «${catLabel}»`,
+      itemType: 'إزالة علاقة الدواء بهذا التصنيف فقط',
+      firstTitle: 'إزالة الدواء من هذا التصنيف فقط',
+      firstCancelLabel: 'إلغاء',
+      firstContinueLabel: 'متابعة الإزالة',
+      finalTitle: 'تأكيد إزالة الدواء من هذا التصنيف؟',
+      finalCancelLabel: 'تراجع',
+      finalConfirmLabel: 'نعم، إزالة من هذا التصنيف',
+      impactLabel: 'أثر الإزالة',
+      impactNote:
+        otherCatsCount === 0
+          ? 'سيتم إزالة علاقة الدواء بهذا التصنيف فقط وسيصبح «غير مصنف». ملف الدواء الأصلي وجميع صوره وباركوده ومعلوماته ستبقى محفوظة بالكامل.'
+          : `سيتم إزالة علاقة الدواء بتصنيف «${catLabel}» فقط. سيبقى ملف الدواء الأصلي محفوظاً وظاهراً في بقية التصنيفات المرتبط بها (${otherCatsCount}).`,
+      outcomeNote:
+        'لا يتم حذف ملف الدواء الأصلي بهذا الإجراء. الحذف النهائي يتم من داخل ملف الدواء فقط عبر أمر حذف مستقل.',
+      recoverable: true,
+      onConfirm: async () => {
+        await unlinkDrugFromCategory(drug.id, categoryIdToRemove);
+        await onLinksChanged?.([drug.id]);
+        setLinkStatusMsg(
+          otherCatsCount === 0
+            ? `تمت إزالة «${drugLabel}» من تصنيف «${catLabel}» فقط وبقي ملفه الأصلي محفوظاً.`
+            : `تمت إزالة «${drugLabel}» من تصنيف «${catLabel}» فقط وبقي ظاهراً في ${otherCatsCount} تصنيف آخر.`
         );
       },
     });
@@ -469,8 +511,8 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                     onCopyCategory(node.category);
                   }}
                   className="p-0.5 rounded text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
-                  title="ربط بتصنيف"
-                  aria-label={`ربط بتصنيف — ${resolveCategoryDisplayNames(node.category).primary}`}
+                  title="ربط التصنيف"
+                  aria-label={`ربط التصنيف — ${resolveCategoryDisplayNames(node.category).primary}`}
                 >
                   <Link2 className="w-3.5 h-3.5" />
                 </button>
@@ -788,7 +830,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-xs font-semibold"
                       >
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>ربط بتصنيف</span>
+                        <span>ربط التصنيف</span>
                       </button>
                     )}
                     <button
@@ -852,6 +894,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                   drugs={drugs}
                   categories={categories}
                   onOpenDrug={(drugId) => onOpenDrug(drugId, selectedCategory.id)}
+                  onUnlinkDrugFromCategory={(drug, cid) => void handleUnlinkDrugFromCategory(drug, cid)}
                   className="pt-3 border-t border-slate-100 dark:border-slate-800"
                 />
               </div>
@@ -1010,10 +1053,10 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                               type="button"
                               onClick={() => onCopyCategory(cat)}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-[11px] font-semibold shrink-0 whitespace-nowrap"
-                              title="ربط بتصنيف"
+                              title="ربط التصنيف"
                             >
                               <Link2 className="w-3 h-3" />
-                              <span>ربط بتصنيف</span>
+                              <span>ربط التصنيف</span>
                             </button>
                           )}
                           <button
@@ -1032,6 +1075,9 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                         drugs={drugs}
                         categories={categories}
                         onOpenDrug={(drugId) => onOpenDrug(drugId, cat.id)}
+                        onUnlinkDrugFromCategory={(drug, cid) =>
+                          void handleUnlinkDrugFromCategory(drug, cid)
+                        }
                         className="pt-2.5 border-t border-slate-100 dark:border-slate-800"
                       />
                     </div>

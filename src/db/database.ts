@@ -4219,40 +4219,9 @@ export async function activateLegacyCategoryLinks(
  * modified silently — they are returned for explicit user preview & approval.
  */
 export async function autoUpgradeExactLegacyCategoryLinks(): Promise<number> {
-  try {
-    const db = await getDB();
-    const [categories, drugs, history] = await Promise.all([
-      db.getAll('categories'),
-      db.getAll('drugs'),
-      db.getAll('changeHistory'),
-    ]);
-    if (categories.length < 2) return 0;
-
-    // Lightweight DrugFull stubs (zero image/blob/ingredient reads!)
-    const lightDrugs = drugs.map((d) => ({
-      ...d,
-      ingredients: [],
-      images: [],
-      interactions: [],
-      barcodes: [],
-      isFavorite: false,
-      isMarketAvailable: false,
-    }));
-
-    const audits = scanExistingLinkedCategories(categories, lightDrugs, history);
-    const exactLegacy = audits.filter((a) => a.status === 'legacy_exact');
-    if (exactLegacy.length === 0) return 0;
-
-    const result = await activateLegacyCategoryLinks(
-      exactLegacy.map((g) => ({
-        categoryIds: g.categories.map((c) => c.id),
-        linkGroupId: g.groupId,
-      }))
-    );
-    return result.activatedGroupsCount;
-  } catch {
-    return 0;
-  }
+  // Disabled intentionally: category-level bulk linkGroupId auto-upgrading must never
+  // modify user links automatically. Existing links are surfaced read-only for explicit review.
+  return 0;
 }
 
 /**

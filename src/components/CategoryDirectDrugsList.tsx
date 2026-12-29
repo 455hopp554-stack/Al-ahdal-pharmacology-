@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { FileText, Image as ImageIcon } from 'lucide-react';
+import { FileText, Image as ImageIcon, Unlink } from 'lucide-react';
 import type { Category, DrugFull } from '../types/pharmacology';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
 import { isDrugInCategory } from '../utils/multiCategoryDrug';
@@ -11,17 +11,21 @@ interface CategoryDirectDrugsListProps {
   drugs: DrugFull[];
   categories?: Category[];
   onOpenDrug: (drugId: string) => void;
+  onUnlinkDrugFromCategory?: (drug: DrugFull, categoryId: string) => void;
   className?: string;
 }
 
 interface CategoryDrugRowProps {
   drug: DrugFull;
+  categoryId: string;
   onOpenDrug: (drugId: string) => void;
+  onUnlinkDrugFromCategory?: (drug: DrugFull, categoryId: string) => void;
 }
 
 const DIRECT_DRUGS_PAGE_SIZE = 24;
 
-const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(({ drug, onOpenDrug }) => {
+const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(
+  ({ drug, categoryId, onOpenDrug, onUnlinkDrugFromCategory }) => {
   const images = Array.isArray(drug.images) ? drug.images : [];
   const validImages = images.filter((img) => Boolean(img?.blob));
   const primaryImageIndex = Math.max(
@@ -125,36 +129,53 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(({ drug, onOp
         </div>
       </button>
 
-      {/* Left Carton Thumbnail — Rendered ONLY when saved image exists */}
-      {showThumbnail && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            openDrugImageLightbox(validImages, primaryImageIndex);
-          }}
-          aria-label={`تكبير صورة عبوة ${scientificTitle}`}
-          title="اضغط لتكبير صورة عبوة الدواء"
-          className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-lg border border-[#DEC4AE] dark:border-[#6A4A35] bg-white/80 dark:bg-slate-900/70 p-0.5 shrink-0 overflow-hidden cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8D613F] ltr:order-first rtl:order-last"
-        >
-          <BlobImage
-            blob={primaryImage?.blob}
-            thumbnailKey={primaryImage?.id}
-            maxThumbSize={200}
-            alt={scientificTitle}
-            lazy
-            hideFallback
-            onImageError={handleImageError}
-            className="w-full h-full object-contain rounded"
-          />
-          {validImages.length > 1 && (
-            <span className="absolute bottom-0.5 left-0.5 bg-slate-900/75 text-white text-[9px] font-mono tabular-nums px-1 rounded flex items-center gap-0.5 pointer-events-none">
-              <ImageIcon className="w-2.5 h-2.5" />
-              <span>{validImages.length}</span>
-            </span>
-          )}
-        </button>
-      )}
+      <div className="flex items-center gap-1.5 shrink-0 ltr:order-first rtl:order-last">
+        {onUnlinkDrugFromCategory && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onUnlinkDrugFromCategory(drug, categoryId);
+            }}
+            title="إزالة الدواء من هذا التصنيف فقط"
+            aria-label={`إزالة ${scientificTitle} من هذا التصنيف فقط`}
+            className="p-1.5 rounded-lg border border-amber-200/80 dark:border-amber-800/70 bg-white/85 dark:bg-slate-900/70 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
+          >
+            <Unlink className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {/* Left Carton Thumbnail — Rendered ONLY when saved image exists */}
+        {showThumbnail && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openDrugImageLightbox(validImages, primaryImageIndex);
+            }}
+            aria-label={`تكبير صورة عبوة ${scientificTitle}`}
+            title="اضغط لتكبير صورة عبوة الدواء"
+            className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-lg border border-[#DEC4AE] dark:border-[#6A4A35] bg-white/80 dark:bg-slate-900/70 p-0.5 shrink-0 overflow-hidden cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8D613F]"
+          >
+            <BlobImage
+              blob={primaryImage?.blob}
+              thumbnailKey={primaryImage?.id}
+              maxThumbSize={200}
+              alt={scientificTitle}
+              lazy
+              hideFallback
+              onImageError={handleImageError}
+              className="w-full h-full object-contain rounded"
+            />
+            {validImages.length > 1 && (
+              <span className="absolute bottom-0.5 left-0.5 bg-slate-900/75 text-white text-[9px] font-mono tabular-nums px-1 rounded flex items-center gap-0.5 pointer-events-none">
+                <ImageIcon className="w-2.5 h-2.5" />
+                <span>{validImages.length}</span>
+              </span>
+            )}
+          </button>
+        )}
+      </div>
     </div>
   );
 });
@@ -164,6 +185,7 @@ const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
   drugs,
   categories,
   onOpenDrug,
+  onUnlinkDrugFromCategory,
   className = '',
 }) => {
   const [visibleLimit, setVisibleLimit] = useState(DIRECT_DRUGS_PAGE_SIZE);
@@ -195,7 +217,13 @@ const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
       </div>
       <div className="flex flex-col gap-2 max-h-[28rem] overflow-y-auto pr-0.5">
         {visibleDrugs.map((drug) => (
-          <CategoryDrugRow key={drug.id} drug={drug} onOpenDrug={onOpenDrug} />
+          <CategoryDrugRow
+            key={drug.id}
+            drug={drug}
+            categoryId={categoryId}
+            onOpenDrug={onOpenDrug}
+            onUnlinkDrugFromCategory={onUnlinkDrugFromCategory}
+          />
         ))}
         {remainingCount > 0 && (
           <button

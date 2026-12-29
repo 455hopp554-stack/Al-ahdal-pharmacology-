@@ -69,7 +69,6 @@ import {
 } from './db/medicalAbbreviationsDb';
 import { unlockScannerAudio } from './utils/barcodeAudio';
 import {
-  autoUpgradeExactLegacyCategoryLinks,
   formatLocalDeviceTimestamps,
   generateId,
   getDB,
@@ -957,7 +956,6 @@ export default function App() {
     try {
       await seedInitialGeneralPharmacologyIfNeeded().catch(() => false);
       await runEnglishAutoCapMigrationIfNeeded().catch(() => null);
-      await autoUpgradeExactLegacyCategoryLinks().catch(() => 0);
       const data = await loadCoreSnapshot();
       if (gen !== refreshGenerationRef.current) return;
 

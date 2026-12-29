@@ -800,7 +800,7 @@ export function scanExistingLinkedCategories(
       sharedDrugsCount: unionDrugIds.size,
       reasonAr:
         (reasons && Array.from(reasons)[0]) ||
-        'تصنيفان مرتبطان سابقاً يحتاجان تفعيل التحديث المستمر.',
+        'تصنيفان مرتبطان سابقاً — يرجى مراجعة الأدوية واختيار ما ترغب في ربطه بشكل انتقائي.',
     });
   }
 
