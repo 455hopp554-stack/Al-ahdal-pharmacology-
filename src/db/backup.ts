@@ -1,6 +1,8 @@
 import type {
   ActiveIngredient,
   AlternativeLink,
+  AntidoteRecord,
+  AntidoteSourceImageRecord,
   Category,
   ChangeHistoryEntry,
   Drug,
@@ -63,6 +65,12 @@ import {
   exportAllMedicalAbbreviationsForBackup,
   restoreMedicalAbbreviationsFromBackup,
 } from './medicalAbbreviationsDb';
+import {
+  exportAllAntidotesForBackup,
+  listAntidotes,
+  restoreAntidotesFromBackup,
+} from './antidotesDb';
+import { findDuplicateAntidoteRecord } from '../utils/antidoteMatcher';
 import { getEffectiveDrugCategoryIds } from '../utils/multiCategoryDrug';
 
 export interface SerializedDrugImage {
@@ -114,6 +122,14 @@ export interface SerializedRichImageOriginal {
   dataUrl: string;
 }
 
+export interface SerializedAntidoteSourceImage {
+  id: string;
+  mimeType: string;
+  fileName: string;
+  dataUrl: string;
+  createdAt: string;
+}
+
 export interface BackupOwnerMeta {
   uid: string | null;
   email: string | null;
@@ -151,6 +167,8 @@ export interface PharmacologyBackupFile {
     gpTopics?: number;
     gpAttachments?: number;
     medicalAbbreviations?: number;
+    antidotes?: number;
+    antidoteSourceImages?: number;
   };
   data: {
     categories: Category[];
@@ -179,6 +197,8 @@ export interface PharmacologyBackupFile {
     gpTopics?: GpTopic[];
     gpAttachments?: SerializedGpAttachment[];
     medicalAbbreviations?: MedicalAbbreviationRecord[];
+    antidotes?: AntidoteRecord[];
+    antidoteSourceImages?: SerializedAntidoteSourceImage[];
   };
 }
 
@@ -197,6 +217,16 @@ export interface RestoreDatabaseReport {
   skippedOther: number;
   restoredAbbreviations?: number;
   skippedAbbreviations?: number;
+  restoredAntidotes?: number;
+  skippedAntidotes?: number;
+  expectedAntidotes?: number;
+  finalAntidotesCount?: number;
+  relinkedAntidotes?: number;
+  pendingAntidotes?: number;
+  restoredAntidoteSourceImages?: number;
+  expectedAntidoteSourceImages?: number;
+  missingAntidoteSourceImages?: number;
+  antidotesWarning?: string;
   verifiedComplete: boolean;
 }
 
@@ -206,6 +236,8 @@ export interface BackupMergePreview {
   newDrugs: number;
   duplicateDrugs: number;
   newGpTopics?: number;
+  newAntidotes?: number;
+  duplicateAntidotes?: number;
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -359,9 +391,26 @@ export async function exportDatabaseBackup(ownerOverride?: {
     (): MedicalAbbreviationRecord[] => []
   );
 
+  // Export antidotes AND their untouched original source image Blobs.
+  // Surface any read failure explicitly so we never silently download a backup missing antidotes.
+  const { antidotes: rawAntidotes, sourceImages: rawAntidoteSourceImages } =
+    await exportAllAntidotesForBackup();
+  const antidoteSourceImages: SerializedAntidoteSourceImage[] = await Promise.all(
+    rawAntidoteSourceImages.map(async (img) => ({
+      id: img.id,
+      mimeType: img.mimeType || img.blob.type || 'image/jpeg',
+      fileName: img.fileName || 'antidote-source.jpg',
+      dataUrl: await blobToDataUrl(img.blob),
+      createdAt: img.createdAt || new Date().toISOString(),
+    }))
+  );
+  if (antidoteSourceImages.length !== rawAntidoteSourceImages.length) {
+    throw new Error('فشل تجهيز جميع صور مصادر الترياقات داخل النسخة الاحتياطية.');
+  }
+
   return {
     app: 'Pharmacology – Drug Encyclopedia',
-    schemaVersion: 4,
+    schemaVersion: 5,
     exportedAt: new Date().toISOString(),
     owner: ownerMeta,
     counts: {
@@ -390,6 +439,8 @@ export async function exportDatabaseBackup(ownerOverride?: {
       gpTopics: gpTopics.length,
       gpAttachments: gpAttachments.length,
       medicalAbbreviations: medicalAbbreviations.length,
+      antidotes: rawAntidotes.length,
+      antidoteSourceImages: antidoteSourceImages.length,
     },
     data: {
       categories,
@@ -418,6 +469,8 @@ export async function exportDatabaseBackup(ownerOverride?: {
       gpTopics,
       gpAttachments,
       medicalAbbreviations,
+      antidotes: rawAntidotes,
+      antidoteSourceImages,
     },
   };
 }
@@ -614,12 +667,38 @@ export async function previewBackupMerge(
     }
   }
 
+  let newAntidotes = 0;
+  let duplicateAntidotes = 0;
+  if (Array.isArray(backup.data.antidotes) && backup.data.antidotes.length > 0) {
+    const existingAntidotes = await listAntidotes().catch((): AntidoteRecord[] => []);
+    const workingAntidotes: AntidoteRecord[] = [...existingAntidotes];
+    for (const raw of backup.data.antidotes) {
+      if (!raw || typeof raw !== 'object') continue;
+      const drugName = typeof raw.drugName === 'string' ? raw.drugName.trim() : '';
+      const antidoteName = typeof raw.antidoteName === 'string' ? raw.antidoteName.trim() : '';
+      if (!drugName && !antidoteName) continue;
+      const dup = findDuplicateAntidoteRecord(workingAntidotes, {
+        drugId: raw.drugId,
+        drugName,
+        antidoteName,
+      });
+      if (dup) {
+        duplicateAntidotes++;
+        continue;
+      }
+      workingAntidotes.push(raw);
+      newAntidotes++;
+    }
+  }
+
   return {
     newCategories,
     duplicateCategories,
     newDrugs,
     duplicateDrugs,
     newGpTopics,
+    newAntidotes,
+    duplicateAntidotes,
   };
 }
 
@@ -1734,6 +1813,123 @@ export async function restoreDatabaseBackup(
     skippedAbbreviations = abbrReport.skipped;
   }
 
+  // Restore independent antidotes store (records + original source images + drug ID remapping).
+  // Verify exact counts and surface a clear warning if the backup file is incomplete or mismatched.
+  let restoredAntidotes = 0;
+  let skippedAntidotes = 0;
+  let expectedAntidotes = 0;
+  let finalAntidotesCount = 0;
+  let relinkedAntidotes = 0;
+  let pendingAntidotes = 0;
+  let restoredAntidoteSourceImages = 0;
+  let expectedAntidoteSourceImages = 0;
+  let missingAntidoteSourceImages = 0;
+  let antidotesWarning: string | undefined;
+
+  const hasAntidotesArray = Array.isArray(backup.data.antidotes);
+  const rawBackupAntidotes = hasAntidotesArray ? backup.data.antidotes! : [];
+  const rawBackupAntidoteImages = Array.isArray(backup.data.antidoteSourceImages)
+    ? backup.data.antidoteSourceImages
+    : [];
+  expectedAntidotes = Math.max(
+    rawBackupAntidotes.length,
+    typeof backup.counts?.antidotes === 'number' ? backup.counts.antidotes : 0
+  );
+  expectedAntidoteSourceImages = Math.max(
+    rawBackupAntidoteImages.length,
+    typeof backup.counts?.antidoteSourceImages === 'number'
+      ? backup.counts.antidoteSourceImages
+      : 0
+  );
+
+  if (hasAntidotesArray || rawBackupAntidoteImages.length > 0) {
+    try {
+      const existingAntidotesBefore =
+        mode === 'merge' ? (await exportAllAntidotesForBackup()).antidotes.length : 0;
+
+      const decodedSourceImages: AntidoteSourceImageRecord[] = [];
+      let failedImageDecodes = 0;
+      for (const sImg of rawBackupAntidoteImages) {
+        if (!sImg || typeof sImg.id !== 'string' || typeof sImg.dataUrl !== 'string') {
+          failedImageDecodes += 1;
+          continue;
+        }
+        try {
+          const blob = await dataUrlToBlob(sImg.dataUrl, sImg.mimeType || 'image/jpeg');
+          decodedSourceImages.push({
+            id: sImg.id,
+            blob,
+            mimeType: sImg.mimeType || blob.type || 'image/jpeg',
+            fileName: sImg.fileName || 'antidote-source.jpg',
+            createdAt: sImg.createdAt || now,
+          });
+        } catch {
+          failedImageDecodes += 1;
+        }
+      }
+
+      const validDrugIds = new Set(workingDrugs.map((d) => d.id));
+      const antidoteReport = await restoreAntidotesFromBackup(
+        rawBackupAntidotes,
+        decodedSourceImages,
+        mode,
+        { drugIdMap, validDrugIds }
+      );
+      restoredAntidotes = antidoteReport.restored;
+      skippedAntidotes = antidoteReport.skipped;
+      finalAntidotesCount = antidoteReport.finalCount;
+      relinkedAntidotes = antidoteReport.relinkedDrugs;
+      pendingAntidotes = antidoteReport.pendingUnlinked;
+      restoredAntidoteSourceImages = antidoteReport.restoredSourceImages;
+      missingAntidoteSourceImages = antidoteReport.missingSourceImages + failedImageDecodes;
+
+      const warnings: string[] = [];
+      if (
+        typeof backup.counts?.antidotes === 'number' &&
+        backup.counts.antidotes !== rawBackupAntidotes.length
+      ) {
+        warnings.push(
+          `تعارض داخل ملف النسخة: مسجل ${backup.counts.antidotes} ترياق لكن الملف يحتوي فعلياً على ${rawBackupAntidotes.length}.`
+        );
+      }
+      const expectedMinAntidotes =
+        mode === 'replace' ? restoredAntidotes : existingAntidotesBefore + restoredAntidotes;
+      if (finalAntidotesCount < expectedMinAntidotes) {
+        warnings.push(
+          `تم التحقق من وجود ${finalAntidotesCount} ترياق بعد الاستعادة بينما المتوقع ${expectedMinAntidotes}.`
+        );
+      }
+      if (missingAntidoteSourceImages > 0) {
+        warnings.push(
+          `تعذر استعادة ${missingAntidoteSourceImages} صورة مصدر مرتبطة بالترياقات.`
+        );
+      }
+      if (
+        typeof backup.counts?.antidoteSourceImages === 'number' &&
+        backup.counts.antidoteSourceImages > rawBackupAntidoteImages.length
+      ) {
+        warnings.push(
+          `صور مصادر الترياقات داخل الملف (${rawBackupAntidoteImages.length}) أقل من العدد المسجل (${backup.counts.antidoteSourceImages}).`
+        );
+      }
+      if (pendingAntidotes > 0) {
+        warnings.push(
+          `تم حفظ ${pendingAntidotes} ترياق بحالة «قيد الربط» لأن الدواء المرتبط غير موجود بعد في هذا التطبيق.`
+        );
+      }
+      if (warnings.length > 0) {
+        antidotesWarning = warnings.join(' ');
+      }
+    } catch (err) {
+      antidotesWarning =
+        err instanceof Error && err.message
+          ? `تحذير: تعذر استعادة بيانات الترياقات بالكامل (${err.message}).`
+          : 'تحذير: تعذر استعادة بيانات الترياقات بالكامل.';
+    }
+  } else if (typeof backup.counts?.antidotes === 'number' && backup.counts.antidotes > 0) {
+    antidotesWarning = `تحذير: ملف النسخة يشير إلى وجود ${backup.counts.antidotes} ترياق لكن مصفوفة بيانات الترياقات مفقودة من الملف.`;
+  }
+
   return {
     mode,
     restoredCategories: catsToPut.length,
@@ -1749,6 +1945,16 @@ export async function restoreDatabaseBackup(
     skippedOther,
     restoredAbbreviations,
     skippedAbbreviations,
+    restoredAntidotes,
+    skippedAntidotes,
+    expectedAntidotes,
+    finalAntidotesCount,
+    relinkedAntidotes,
+    pendingAntidotes,
+    restoredAntidoteSourceImages,
+    expectedAntidoteSourceImages,
+    missingAntidoteSourceImages,
+    ...(antidotesWarning ? { antidotesWarning } : {}),
     verifiedComplete,
   };
   });

@@ -24,6 +24,7 @@ import {
   type BackupMergePreview,
   type PharmacologyBackupFile,
 } from '../db/backup';
+import { getAntidotesCount, subscribeAntidotesChange } from '../db/antidotesDb';
 import { findExistingDuplicateDrugGroups } from '../utils/drugDeduplication';
 import {
   exportPreMigrationBackupJson,
@@ -56,7 +57,11 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const [confirmReplaceOverwrite, setConfirmReplaceOverwrite] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
+  const [antidotesCount, setAntidotesCount] = useState(0);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetChecked, setResetChecked] = useState(false);
   const [englishMigrationState, setEnglishMigrationState] = useState<{
@@ -95,6 +100,23 @@ export const BackupView: React.FC<BackupViewProps> = ({
     }
   }, [drugs]);
 
+  useEffect(() => {
+    let active = true;
+    const loadCount = () => {
+      void getAntidotesCount()
+        .then((c) => {
+          if (active) setAntidotesCount(c);
+        })
+        .catch(() => {});
+    };
+    loadCount();
+    const unsub = subscribeAntidotesChange(loadCount);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [drugs]);
+
   const totalImages = drugs.reduce((sum, d) => sum + d.images.length, 0);
 
   const handleExportJson = async () => {
@@ -106,15 +128,23 @@ export const BackupView: React.FC<BackupViewProps> = ({
         uid: currentUser?.uid || null,
         email: currentUser?.email || null,
       });
+      const exportedAntidotes = backup.data.antidotes?.length ?? 0;
+      const exportedAntidoteImages = backup.data.antidoteSourceImages?.length ?? 0;
+      if (exportedAntidotes !== (backup.counts.antidotes ?? 0)) {
+        throw new Error('فشل التحقق من عدد الترياقات داخل ملف النسخة الاحتياطية قبل التنزيل.');
+      }
       downloadJsonBackup(backup);
       setStatusMsg({
         type: 'success',
-        text: `تم تصدير النسخة الاحتياطية الكاملة بنجاح (${backup.counts.drugs} دواء، ${backup.counts.drugImages} صورة، ${backup.counts.richImages || 0} صورة أصلية داخل المحرر).`,
+        text: `تم تصدير النسخة الاحتياطية الكاملة بنجاح (${backup.counts.drugs} دواء، ${backup.counts.drugImages} صورة، ${backup.counts.richImages || 0} صورة أصلية داخل المحرر، ${exportedAntidotes} ترياق${exportedAntidoteImages ? ` و${exportedAntidoteImages} صورة مصدر للترياقات` : ''}).`,
       });
-    } catch {
+    } catch (err) {
       setStatusMsg({
         type: 'error',
-        text: 'حدث خطأ أثناء تصدير النسخة الاحتياطية.',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'حدث خطأ أثناء تصدير النسخة الاحتياطية.',
       });
     } finally {
       setExporting(false);
@@ -183,12 +213,23 @@ export const BackupView: React.FC<BackupViewProps> = ({
         currentUid,
       });
       await onDataChanged();
+      const antidoteSummary =
+        (report.expectedAntidotes || 0) > 0 || (report.restoredAntidotes || 0) > 0
+          ? `، والترياقات: ${report.restoredAntidotes || 0} مستعاد${
+              report.skippedAntidotes ? ` و${report.skippedAntidotes} مكرر/متخطى` : ''
+            } من أصل ${report.expectedAntidotes || 0}${
+              report.restoredAntidoteSourceImages
+                ? ` (${report.restoredAntidoteSourceImages} صورة مصدر)`
+                : ''
+            }`
+          : '';
+      const baseText =
+        restoreMode === 'replace'
+          ? `تمت استعادة النسخة الاحتياطية واستبدال قاعدة البيانات دون تكرار (${report.restoredDrugs} دواء، ${report.restoredCategories} تصنيف، ${report.restoredImages} صورة، ${report.restoredRichImages} صورة أصلية${antidoteSummary}).`
+          : `تمت الاستعادة والدمج دون تكرار: أُضيف ${report.restoredDrugs} دواء جديد و${report.restoredCategories} تصنيف و${report.restoredImages} صورة و${report.restoredRichImages} صورة أصلية، وتم تخطي ${report.skippedDrugs} دواء و${report.skippedCategories} تصنيف مسجلين مسبقاً${antidoteSummary}.`;
       setStatusMsg({
-        type: 'success',
-        text:
-          restoreMode === 'replace'
-            ? `تمت استعادة النسخة الاحتياطية واستبدال قاعدة البيانات دون تكرار (${report.restoredDrugs} دواء، ${report.restoredCategories} تصنيف، ${report.restoredImages} صورة، ${report.restoredRichImages} صورة أصلية).`
-            : `تمت الاستعادة والدمج دون تكرار: أُضيف ${report.restoredDrugs} دواء جديد و${report.restoredCategories} تصنيف و${report.restoredImages} صورة و${report.restoredRichImages} صورة أصلية، وتم تخطي ${report.skippedDrugs} دواء و${report.skippedCategories} تصنيف مسجلين مسبقاً.`,
+        type: report.antidotesWarning ? 'warning' : 'success',
+        text: report.antidotesWarning ? `${baseText} — ${report.antidotesWarning}` : baseText,
       });
       setPendingBackup(null);
       setMergePreview(null);
@@ -301,6 +342,8 @@ export const BackupView: React.FC<BackupViewProps> = ({
           className={`p-4 rounded-xl border flex items-center gap-3 text-sm ${
             statusMsg.type === 'success'
               ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+              : statusMsg.type === 'warning'
+              ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100'
               : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
           }`}
         >
@@ -351,7 +394,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
       )}
 
       {/* Database Summary */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 grid grid-cols-1 sm:grid-cols-4 gap-4">
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 grid grid-cols-2 sm:grid-cols-5 gap-4">
         <div className="flex items-center gap-3">
           <Database className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
           <div>
@@ -362,6 +405,10 @@ export const BackupView: React.FC<BackupViewProps> = ({
         <div>
           <div className="text-xs text-slate-500 dark:text-slate-400">الأدوية</div>
           <div className="text-lg font-bold font-mono tabular-nums">{drugs.length}</div>
+        </div>
+        <div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">الترياقات</div>
+          <div className="text-lg font-bold font-mono tabular-nums">{antidotesCount}</div>
         </div>
         <div>
           <div className="text-xs text-slate-500 dark:text-slate-400">الصور المحفوظة</div>
@@ -385,7 +432,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
             تصدير البيانات والنسخ الاحتياطي
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            يشمل ملف النسخة الاحتياطية (JSON) جميع التصنيفات، الأدوية، المواد الفعالة، البدائل، التداخلات، الملاحظات، والصور عالية الجودة لاستعادتها على أي جهاز.
+            يشمل ملف النسخة الاحتياطية (JSON) جميع التصنيفات، الأدوية، المواد الفعالة، البدائل، التداخلات، الملاحظات، <strong className="text-slate-900 dark:text-white">الترياقات وصور مصادرها ({antidotesCount} سجل)</strong>، الاختصارات الطبية، والصور عالية الجودة لاستعادتها على أي جهاز.
           </p>
 
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
@@ -440,7 +487,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 {pendingBackup.counts.drugImages} صورة ·{' '}
                 {pendingBackup.counts.richImages || 0} صورة أصلية ·{' '}
                 {pendingBackup.counts.notes} ملاحظة
-                {(pendingBackup.counts.drugBatches || pendingBackup.counts.medicalReferences || pendingBackup.counts.interactionRules || pendingBackup.counts.gpTopics || pendingBackup.counts.medicalAbbreviations) ? (
+                {(pendingBackup.counts.drugBatches || pendingBackup.counts.medicalReferences || pendingBackup.counts.interactionRules || pendingBackup.counts.gpTopics || pendingBackup.counts.medicalAbbreviations || pendingBackup.counts.antidotes || pendingBackup.counts.antidoteSourceImages) ? (
                   <>
                     {' · '}
                     {pendingBackup.counts.drugBatches || 0} تشغيلة ·{' '}
@@ -453,9 +500,39 @@ export const BackupView: React.FC<BackupViewProps> = ({
                         {pendingBackup.counts.medicalAbbreviations} اختصار طبي
                       </>
                     ) : null}
+                    {typeof pendingBackup.counts.antidotes === 'number' ||
+                    Array.isArray(pendingBackup.data.antidotes) ? (
+                      <>
+                        {' · '}
+                        {pendingBackup.data.antidotes?.length ?? pendingBackup.counts.antidotes ?? 0}{' '}
+                        ترياق
+                        {pendingBackup.data.antidoteSourceImages?.length ? (
+                          <>
+                            {' '}({pendingBackup.data.antidoteSourceImages.length} صورة مصدر)
+                          </>
+                        ) : null}
+                      </>
+                    ) : null}
                   </>
                 ) : null}
               </div>
+
+              {!Array.isArray(pendingBackup.data.antidotes) ? (
+                <div className="p-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    تنبيه: هذا الملف أُنشئ بإصدار قديم لا يحتوي على بيانات قسم «الترياقات». ستبقى الترياقات الموجودة حالياً على هذا الجهاز كما هي ولن تُستعاد ترياقات من هذا الملف.
+                  </span>
+                </div>
+              ) : typeof pendingBackup.counts.antidotes === 'number' &&
+                pendingBackup.counts.antidotes !== pendingBackup.data.antidotes.length ? (
+                <div className="p-2.5 rounded-lg border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 text-[11px] text-rose-900 dark:text-rose-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                  <span>
+                    تحذير سلامة الملف: مسجل {pendingBackup.counts.antidotes} ترياق في الملخص لكن البيانات الفعلية تحتوي على {pendingBackup.data.antidotes.length} فقط.
+                  </span>
+                </div>
+              ) : null}
 
               {pendingBackup.owner && (pendingBackup.owner.email || pendingBackup.owner.uid) && (
                 <div
@@ -500,9 +577,21 @@ export const BackupView: React.FC<BackupViewProps> = ({
                         {' '}و<strong>{mergePreview.newGpTopics}</strong> موضوع مقدمة
                       </>
                     ) : null}
+                    {typeof mergePreview.newAntidotes === 'number' &&
+                    Array.isArray(pendingBackup.data.antidotes) ? (
+                      <>
+                        {' '}و<strong>{mergePreview.newAntidotes}</strong> ترياق جديد
+                      </>
+                    ) : null}
                     ، وتخطي{' '}
                     <strong>{mergePreview.duplicateDrugs}</strong> دواء و
-                    <strong>{mergePreview.duplicateCategories}</strong> تصنيف مسجل مسبقاً دون تكرار.
+                    <strong>{mergePreview.duplicateCategories}</strong> تصنيف
+                    {mergePreview.duplicateAntidotes ? (
+                      <>
+                        {' '}و<strong>{mergePreview.duplicateAntidotes}</strong> ترياق
+                      </>
+                    ) : null}{' '}
+                    مسجل مسبقاً دون تكرار.
                   </div>
                 </div>
               )}
