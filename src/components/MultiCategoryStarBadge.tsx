@@ -218,8 +218,8 @@ const MultiCategoryStarBadgeInner: React.FC<MultiCategoryStarBadgeProps> = (prop
 
   const buttonClasses =
     size === 'md'
-      ? 'inline-flex items-center justify-center w-6 h-6 rounded-full hover:bg-sky-50 dark:hover:bg-sky-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition-colors shrink-0 cursor-pointer'
-      : 'inline-flex items-center justify-center w-5 h-5 rounded-full hover:bg-sky-50 dark:hover:bg-sky-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition-colors shrink-0 cursor-pointer';
+      ? 'inline-flex items-center justify-center flex-wrap gap-0.5 px-1 py-1 rounded-full hover:bg-sky-50 dark:hover:bg-sky-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition-colors shrink-0 cursor-pointer'
+      : 'inline-flex items-center justify-center flex-wrap gap-0.5 px-0.5 py-0.5 rounded-full hover:bg-sky-50 dark:hover:bg-sky-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 transition-colors shrink-0 cursor-pointer';
 
   const canClickEntry = (entry: MultiCategoryStarEntry) =>
     Boolean(
@@ -352,7 +352,15 @@ const MultiCategoryStarBadgeInner: React.FC<MultiCategoryStarBadgeProps> = (prop
         title={`${titleText} (${badgeData.totalCount})`}
         className={`${buttonClasses} ${className}`.trim()}
       >
-        <Star className={iconClasses} fill="currentColor" strokeWidth={1.75} aria-hidden="true" />
+        {Array.from({ length: badgeData.totalCount }, (_, idx) => (
+          <Star
+            key={idx}
+            className={iconClasses}
+            fill="currentColor"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        ))}
       </button>
       {popoverContent}
     </>

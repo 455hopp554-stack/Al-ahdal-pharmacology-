@@ -23,9 +23,10 @@ export interface MultiCategoryBadgeData {
 }
 
 /**
- * Resolves verified multi-category membership for a SINGLE drug record (plus any
- * legacy `categoryGroupId` peers). Returns `null` unless the drug genuinely belongs
- * to **at least 2 distinct, valid categories**.
+ * Resolves verified category membership for a SINGLE drug record (plus any
+ * legacy `categoryGroupId` peers). Returns `null` when the drug has **0** valid
+ * linked categories; otherwise returns `totalCount` equal to the exact number of
+ * distinct valid categories (`1`, `2`, `3`, `4`, ...).
  *
  * Strictly independent of category-level `linkGroupId` links.
  */
@@ -48,7 +49,6 @@ export function getDrugMultiCategoryBadgeData(
     rawActiveCat !== null && (!existingCatIds || existingCatIds.has(rawActiveCat));
 
   const otherCopies = getOtherCategoryCopies(drug, allDrugs, categories, rawActiveCat);
-  if (otherCopies.length === 0) return null;
 
   // Deduplicate strictly by category key (never treat duplicate entries in same category as another category)
   const seenKeys = new Set<string>();
@@ -73,8 +73,6 @@ export function getDrugMultiCategoryBadgeData(
     });
   }
 
-  if (otherEntries.length === 0) return null;
-
   const activeKey = rawActiveCat || '__UNASSIGNED__';
   const currentEntry: MultiCategoryStarEntry | null = isActiveCatValid
     ? {
@@ -87,13 +85,11 @@ export function getDrugMultiCategoryBadgeData(
       }
     : null;
 
-  // If the current category is missing/deleted, count only valid distinct categories from otherEntries.
-  // Require strictly >= 2 valid distinct categories before showing the blue star.
+  // Exact count of distinct valid categories linked to this drug.
+  // Hide stars completely only when 0 valid categories remain.
   const totalCount = (currentEntry ? 1 : 0) + otherEntries.length;
-  if (totalCount < 2) return null;
+  if (totalCount < 1) return null;
 
-  // If current category wasn't valid (e.g., deleted category), promote nothing silently—
-  // still show the verified unique categories cleanly.
   return {
     activeCategoryId: currentEntry ? rawActiveCat : null,
     currentEntry,
