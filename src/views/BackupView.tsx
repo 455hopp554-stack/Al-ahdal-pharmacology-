@@ -2,10 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   Download,
+  Eye,
   FileSpreadsheet,
   HardDrive,
+  Info,
   RefreshCw,
   ShieldAlert,
   Trash2,
@@ -18,9 +22,10 @@ import {
   downloadJsonBackup,
   exportDatabaseBackup,
   exportDrugsCsv,
+  parseAndInspectBackupText,
   previewBackupMerge,
   restoreDatabaseBackup,
-  validateBackupFile,
+  type BackupInspectionResult,
   type BackupMergePreview,
   type PharmacologyBackupFile,
 } from '../db/backup';
@@ -42,6 +47,24 @@ interface BackupViewProps {
   onDataChanged: () => Promise<void>;
 }
 
+async function readFileTextSafely(file: File): Promise<string> {
+  if (typeof file.text === 'function') {
+    try {
+      return await file.text();
+    } catch {
+      // Fallback for older mobile WebViews where file.text() may fail
+    }
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(typeof reader.result === 'string' ? reader.result : '');
+    };
+    reader.onerror = () => reject(reader.error || new Error('فشل قراءة الملف'));
+    reader.readAsText(file, 'UTF-8');
+  });
+}
+
 export const BackupView: React.FC<BackupViewProps> = ({
   categories,
   drugs,
@@ -51,6 +74,8 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const [storageInfo, setStorageInfo] = useState<{ usageMB: string; quotaMB: string } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<PharmacologyBackupFile | null>(null);
+  const [inspectionResult, setInspectionResult] = useState<BackupInspectionResult | null>(null);
+  const [showDataPreview, setShowDataPreview] = useState(false);
   const [mergePreview, setMergePreview] = useState<BackupMergePreview | null>(null);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [confirmCrossAccountTransfer, setConfirmCrossAccountTransfer] = useState(false);
@@ -130,13 +155,14 @@ export const BackupView: React.FC<BackupViewProps> = ({
       });
       const exportedAntidotes = backup.data.antidotes?.length ?? 0;
       const exportedAntidoteImages = backup.data.antidoteSourceImages?.length ?? 0;
+      const exportedAbbreviations = backup.data.medicalAbbreviations?.length ?? 0;
       if (exportedAntidotes !== (backup.counts.antidotes ?? 0)) {
         throw new Error('فشل التحقق من عدد الترياقات داخل ملف النسخة الاحتياطية قبل التنزيل.');
       }
       downloadJsonBackup(backup);
       setStatusMsg({
         type: 'success',
-        text: `تم تصدير النسخة الاحتياطية الكاملة بنجاح (${backup.counts.drugs} دواء، ${backup.counts.drugImages} صورة، ${backup.counts.richImages || 0} صورة أصلية داخل المحرر، ${exportedAntidotes} ترياق${exportedAntidoteImages ? ` و${exportedAntidoteImages} صورة مصدر للترياقات` : ''}).`,
+        text: `تم تصدير النسخة الاحتياطية الكاملة بنجاح (${backup.counts.drugs} دواء، ${backup.counts.categories} تصنيف، ${backup.counts.drugImages} صورة، ${backup.counts.richImages || 0} صورة أصلية داخل المحرر، ${exportedAbbreviations} اختصار طبي، ${exportedAntidotes} ترياق${exportedAntidoteImages ? ` و${exportedAntidoteImages} صورة مصدر للترياقات` : ''}).`,
       });
     } catch (err) {
       setStatusMsg({
@@ -157,19 +183,33 @@ export const BackupView: React.FC<BackupViewProps> = ({
     if (!file) return;
     setStatusMsg(null);
     setMergePreview(null);
+    setPendingBackup(null);
+    setInspectionResult(null);
+    setShowDataPreview(false);
+    setConfirmCrossAccountTransfer(false);
+    setConfirmReplaceOverwrite(false);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      if (!validateBackupFile(parsed)) {
+      const text = await readFileTextSafely(file);
+      const inspection = parseAndInspectBackupText(text);
+      if (
+        (inspection.status !== 'valid' && inspection.status !== 'valid_needs_migration') ||
+        !inspection.backup
+      ) {
+        setInspectionResult(inspection);
         setStatusMsg({
           type: 'error',
-          text: 'ملف النسخة الاحتياطية غير صالح أو لا يطابق صيغة موسوعة Pharmacology.',
+          text:
+            inspection.reasonAr ||
+            (inspection.status === 'corrupted'
+              ? 'ملف النسخة الاحتياطية ناقص أو تالف ولا يمكن استعادته بأمان.'
+              : 'الملف المختار ليس نسخة احتياطية صالحة لتطبيق Pharmacology.'),
         });
         return;
       }
-      setPendingBackup(parsed);
+      setInspectionResult(inspection);
+      setPendingBackup(inspection.backup);
       try {
-        const preview = await previewBackupMerge(parsed);
+        const preview = await previewBackupMerge(inspection.backup);
         setMergePreview(preview);
       } catch {
         setMergePreview(null);
@@ -177,7 +217,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
     } catch {
       setStatusMsg({
         type: 'error',
-        text: 'تعذر قراءة ملف JSON. تأكد من سلامة الملف المختار.',
+        text: 'تعذر قراءة ملف JSON من الجهاز. تأكد من اكتمال تنزيل الملف ونقله دون تلف.',
       });
     }
   };
@@ -223,15 +263,23 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 : ''
             }`
           : '';
+      const abbrSummary =
+        (report.restoredAbbreviations || 0) > 0 || (report.skippedAbbreviations || 0) > 0
+          ? `، والاختصارات الطبية: ${report.restoredAbbreviations || 0} مستعاد${
+              report.skippedAbbreviations ? ` و${report.skippedAbbreviations} مكرر/متخطى` : ''
+            }`
+          : '';
       const baseText =
         restoreMode === 'replace'
-          ? `تمت استعادة النسخة الاحتياطية واستبدال قاعدة البيانات دون تكرار (${report.restoredDrugs} دواء، ${report.restoredCategories} تصنيف، ${report.restoredImages} صورة، ${report.restoredRichImages} صورة أصلية${antidoteSummary}).`
-          : `تمت الاستعادة والدمج دون تكرار: أُضيف ${report.restoredDrugs} دواء جديد و${report.restoredCategories} تصنيف و${report.restoredImages} صورة و${report.restoredRichImages} صورة أصلية، وتم تخطي ${report.skippedDrugs} دواء و${report.skippedCategories} تصنيف مسجلين مسبقاً${antidoteSummary}.`;
+          ? `تمت استعادة النسخة الاحتياطية واستبدال قاعدة البيانات دون تكرار (${report.restoredDrugs} دواء، ${report.restoredCategories} تصنيف، ${report.restoredImages} صورة، ${report.restoredRichImages} صورة أصلية${abbrSummary}${antidoteSummary}).`
+          : `تمت الاستعادة والدمج دون تكرار: أُضيف ${report.restoredDrugs} دواء جديد و${report.restoredCategories} تصنيف و${report.restoredImages} صورة و${report.restoredRichImages} صورة أصلية، وتم تخطي ${report.skippedDrugs} دواء و${report.skippedCategories} تصنيف مسجلين مسبقاً${abbrSummary}${antidoteSummary}.`;
       setStatusMsg({
         type: report.antidotesWarning ? 'warning' : 'success',
         text: report.antidotesWarning ? `${baseText} — ${report.antidotesWarning}` : baseText,
       });
       setPendingBackup(null);
+      setInspectionResult(null);
+      setShowDataPreview(false);
       setMergePreview(null);
       setConfirmCrossAccountTransfer(false);
       setConfirmReplaceOverwrite(false);
@@ -471,7 +519,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
             <span>اختيار ملف النسخة الاحتياطية (JSON)</span>
             <input
               type="file"
-              accept="application/json,.json"
+              accept="application/json,.json,text/json"
               onChange={handleSelectBackupFile}
               className="hidden"
             />
@@ -479,42 +527,244 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
           {pendingBackup && (
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3">
+              {inspectionResult && (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] space-y-1.5 ${
+                    inspectionResult.status === 'valid'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                      : 'bg-sky-50 dark:bg-sky-950/35 border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-bold">
+                    {inspectionResult.status === 'valid' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Info className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                    )}
+                    <span>
+                      {inspectionResult.status === 'valid'
+                        ? 'نسخة احتياطية صحيحة ومتوافقة'
+                        : 'نسخة صحيحة وتم تحويل صيغتها تلقائياً للتوافق'}
+                      {inspectionResult.detectedSchemaVersion != null
+                        ? ` (إصدار الصيغة: ${inspectionResult.detectedSchemaVersion})`
+                        : ''}
+                    </span>
+                  </div>
+                  {inspectionResult.migrationNotes.length > 0 && (
+                    <ul className="list-disc list-inside space-y-0.5 text-[11px] opacity-90">
+                      {inspectionResult.migrationNotes.map((note, idx) => (
+                        <li key={idx}>{note}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {inspectionResult && inspectionResult.warnings.length > 0 && (
+                <div className="p-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span>ملاحظات سلامة الملف:</span>
+                  </div>
+                  <ul className="list-disc list-inside space-y-0.5">
+                    {inspectionResult.warnings.map((warn, idx) => (
+                      <li key={idx}>{warn}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                معاينة النسخة الاحتياطية ({new Date(pendingBackup.exportedAt).toLocaleString('ar-EG')}):
+                معاينة النسخة الاحتياطية (
+                {Number.isNaN(new Date(pendingBackup.exportedAt).getTime())
+                  ? 'تاريخ غير محدد'
+                  : new Date(pendingBackup.exportedAt).toLocaleString('ar-EG')}
+                ):
               </div>
-              <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                {pendingBackup.counts.categories} تصنيف · {pendingBackup.counts.drugs} دواء ·{' '}
-                {pendingBackup.counts.drugImages} صورة ·{' '}
-                {pendingBackup.counts.richImages || 0} صورة أصلية ·{' '}
-                {pendingBackup.counts.notes} ملاحظة
-                {(pendingBackup.counts.drugBatches || pendingBackup.counts.medicalReferences || pendingBackup.counts.interactionRules || pendingBackup.counts.gpTopics || pendingBackup.counts.medicalAbbreviations || pendingBackup.counts.antidotes || pendingBackup.counts.antidoteSourceImages) ? (
-                  <>
-                    {' · '}
-                    {pendingBackup.counts.drugBatches || 0} تشغيلة ·{' '}
-                    {pendingBackup.counts.medicalReferences || 0} مرجع ·{' '}
-                    {pendingBackup.counts.interactionRules || 0} تداخل ·{' '}
-                    {pendingBackup.counts.gpTopics || 0} موضوع مقدمة
-                    {pendingBackup.counts.medicalAbbreviations ? (
-                      <>
-                        {' · '}
-                        {pendingBackup.counts.medicalAbbreviations} اختصار طبي
-                      </>
-                    ) : null}
-                    {typeof pendingBackup.counts.antidotes === 'number' ||
-                    Array.isArray(pendingBackup.data.antidotes) ? (
-                      <>
-                        {' · '}
-                        {pendingBackup.data.antidotes?.length ?? pendingBackup.counts.antidotes ?? 0}{' '}
-                        ترياق
-                        {pendingBackup.data.antidoteSourceImages?.length ? (
-                          <>
-                            {' '}({pendingBackup.data.antidoteSourceImages.length} صورة مصدر)
-                          </>
-                        ) : null}
-                      </>
-                    ) : null}
-                  </>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 tabular-nums">
+                <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  التصنيفات: <strong>{pendingBackup.counts.categories}</strong>
+                </div>
+                <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  الأدوية: <strong>{pendingBackup.counts.drugs}</strong>
+                </div>
+                <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  الصور: <strong>{pendingBackup.counts.drugImages}</strong>
+                </div>
+                <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  صور المحرر الأصلية: <strong>{pendingBackup.counts.richImages || 0}</strong>
+                </div>
+                <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  الملاحظات: <strong>{pendingBackup.counts.notes}</strong>
+                  {(pendingBackup.counts.noteAttachments || 0) > 0
+                    ? ` (${pendingBackup.counts.noteAttachments} مرفق)`
+                    : ''}
+                </div>
+                <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  الترياقات:{' '}
+                  <strong>
+                    {pendingBackup.data.antidotes?.length ?? pendingBackup.counts.antidotes ?? 0}
+                  </strong>
+                  {(pendingBackup.data.antidoteSourceImages?.length || 0) > 0
+                    ? ` (${pendingBackup.data.antidoteSourceImages!.length} صورة)`
+                    : ''}
+                </div>
+                {(pendingBackup.counts.medicalAbbreviations || 0) > 0 ||
+                Array.isArray(pendingBackup.data.medicalAbbreviations) ? (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    الاختصارات الطبية:{' '}
+                    <strong>
+                      {pendingBackup.data.medicalAbbreviations?.length ??
+                        pendingBackup.counts.medicalAbbreviations ??
+                        0}
+                    </strong>
+                  </div>
                 ) : null}
+                {(pendingBackup.counts.drugBarcodes || 0) > 0 && (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    الباركودات: <strong>{pendingBackup.counts.drugBarcodes}</strong>
+                  </div>
+                )}
+                {(pendingBackup.counts.activeIngredients || 0) > 0 && (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    المواد الفعالة: <strong>{pendingBackup.counts.activeIngredients}</strong>
+                  </div>
+                )}
+                {(pendingBackup.counts.alternatives || 0) > 0 && (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    البدائل: <strong>{pendingBackup.counts.alternatives}</strong>
+                  </div>
+                )}
+                {((pendingBackup.counts.drugInteractions || 0) > 0 ||
+                  (pendingBackup.counts.interactionRules || 0) > 0) && (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    التداخلات:{' '}
+                    <strong>
+                      {(pendingBackup.counts.drugInteractions || 0) +
+                        (pendingBackup.counts.interactionRules || 0)}
+                    </strong>
+                  </div>
+                )}
+                {(pendingBackup.counts.drugBatches || 0) > 0 && (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    التشغيلات: <strong>{pendingBackup.counts.drugBatches}</strong>
+                  </div>
+                )}
+                {(pendingBackup.counts.medicalReferences || 0) > 0 && (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    المراجع: <strong>{pendingBackup.counts.medicalReferences}</strong>
+                  </div>
+                )}
+                {(pendingBackup.counts.gpTopics || 0) > 0 && (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    مواضيع المقدمة: <strong>{pendingBackup.counts.gpTopics}</strong>
+                  </div>
+                )}
+                {(pendingBackup.counts.emergencySales || 0) > 0 && (
+                  <div className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    مبيعات الطوارئ: <strong>{pendingBackup.counts.emergencySales}</strong>
+                  </div>
+                )}
+              </div>
+
+              {/* Expandable Read-Only Data Preview */}
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden bg-white dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setShowDataPreview((prev) => !prev)}
+                  className="w-full flex items-center justify-between px-3 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Eye className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                    <span>معاينة البيانات قبل الاستعادة</span>
+                  </span>
+                  {showDataPreview ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {showDataPreview && (
+                  <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-[11px] text-slate-600 dark:text-slate-300 max-h-60 overflow-y-auto">
+                    {pendingBackup.data.categories.length > 0 && (
+                      <div>
+                        <div className="font-semibold text-slate-900 dark:text-white mb-0.5">
+                          التصنيفات (عينة من {pendingBackup.data.categories.length}):
+                        </div>
+                        <div className="leading-relaxed">
+                          {pendingBackup.data.categories
+                            .slice(0, 8)
+                            .map((c) => c.nameAr || c.nameEn || c.id)
+                            .join(' · ')}
+                          {pendingBackup.data.categories.length > 8
+                            ? ` · و${pendingBackup.data.categories.length - 8} أخرى`
+                            : ''}
+                        </div>
+                      </div>
+                    )}
+                    {pendingBackup.data.drugs.length > 0 && (
+                      <div>
+                        <div className="font-semibold text-slate-900 dark:text-white mb-0.5">
+                          الأدوية (عينة من {pendingBackup.data.drugs.length}):
+                        </div>
+                        <div className="leading-relaxed">
+                          {pendingBackup.data.drugs
+                            .slice(0, 8)
+                            .map((d) =>
+                              [d.brandName || d.genericName || d.id, d.strength]
+                                .filter(Boolean)
+                                .join(' ')
+                            )
+                            .join(' · ')}
+                          {pendingBackup.data.drugs.length > 8
+                            ? ` · و${pendingBackup.data.drugs.length - 8} أخرى`
+                            : ''}
+                        </div>
+                      </div>
+                    )}
+                    {Array.isArray(pendingBackup.data.antidotes) &&
+                      pendingBackup.data.antidotes.length > 0 && (
+                        <div>
+                          <div className="font-semibold text-slate-900 dark:text-white mb-0.5">
+                            الترياقات (عينة من {pendingBackup.data.antidotes.length}):
+                          </div>
+                          <div className="leading-relaxed">
+                            {pendingBackup.data.antidotes
+                              .slice(0, 6)
+                              .map((a) => `${a.drugName || 'دواء'} ← ${a.antidoteName || 'ترياق'}`)
+                              .join(' · ')}
+                            {pendingBackup.data.antidotes.length > 6
+                              ? ` · و${pendingBackup.data.antidotes.length - 6} أخرى`
+                              : ''}
+                          </div>
+                        </div>
+                      )}
+                    {Array.isArray(pendingBackup.data.medicalAbbreviations) &&
+                      pendingBackup.data.medicalAbbreviations.length > 0 && (
+                        <div>
+                          <div className="font-semibold text-slate-900 dark:text-white mb-0.5">
+                            الاختصارات الطبية (عينة من{' '}
+                            {pendingBackup.data.medicalAbbreviations.length}):
+                          </div>
+                          <div className="leading-relaxed">
+                            {pendingBackup.data.medicalAbbreviations
+                              .slice(0, 8)
+                              .map((ab) => ab.abbrEn || ab.abbrAr || ab.meaningAr || ab.id)
+                              .join(' · ')}
+                            {pendingBackup.data.medicalAbbreviations.length > 8
+                              ? ` · و${pendingBackup.data.medicalAbbreviations.length - 8} أخرى`
+                              : ''}
+                          </div>
+                        </div>
+                      )}
+                    {pendingBackup.data.categories.length === 0 &&
+                      pendingBackup.data.drugs.length === 0 &&
+                      !(pendingBackup.data.antidotes?.length) &&
+                      !(pendingBackup.data.medicalAbbreviations?.length) && (
+                        <div>لا توجد سجلات رئيسية لعرضها في المعاينة.</div>
+                      )}
+                  </div>
+                )}
               </div>
 
               {!Array.isArray(pendingBackup.data.antidotes) ? (
@@ -583,12 +833,23 @@ export const BackupView: React.FC<BackupViewProps> = ({
                         {' '}و<strong>{mergePreview.newAntidotes}</strong> ترياق جديد
                       </>
                     ) : null}
+                    {typeof mergePreview.newAbbreviations === 'number' &&
+                    Array.isArray(pendingBackup.data.medicalAbbreviations) ? (
+                      <>
+                        {' '}و<strong>{mergePreview.newAbbreviations}</strong> اختصار طبي جديد
+                      </>
+                    ) : null}
                     ، وتخطي{' '}
                     <strong>{mergePreview.duplicateDrugs}</strong> دواء و
                     <strong>{mergePreview.duplicateCategories}</strong> تصنيف
                     {mergePreview.duplicateAntidotes ? (
                       <>
                         {' '}و<strong>{mergePreview.duplicateAntidotes}</strong> ترياق
+                      </>
+                    ) : null}
+                    {mergePreview.duplicateAbbreviations ? (
+                      <>
+                        {' '}و<strong>{mergePreview.duplicateAbbreviations}</strong> اختصار طبي
                       </>
                     ) : null}{' '}
                     مسجل مسبقاً دون تكرار.
@@ -620,7 +881,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
               </div>
 
               <div className="p-2.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
-                يتم هذا الاستيراد <strong>يدوياً على هذا الجهاز فقط</strong> ولن تتم مزامنته تلقائياً مع أي جهاز آخر.
+                يتم هذا الاستيراد <strong>يدوياً على هذا الجهاز فقط</strong> ولن تتم مزامنته تلقائياً مع أي جهاز آخر، وتُحمى بياناتك الحالية بتراجع تلقائي عند حدوث أي خطأ.
               </div>
 
               {restoreMode === 'replace' && drugs.length + categories.length > 0 && (
@@ -645,6 +906,8 @@ export const BackupView: React.FC<BackupViewProps> = ({
                   type="button"
                   onClick={() => {
                     setPendingBackup(null);
+                    setInspectionResult(null);
+                    setShowDataPreview(false);
                     setMergePreview(null);
                     setConfirmCrossAccountTransfer(false);
                     setConfirmReplaceOverwrite(false);
