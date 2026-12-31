@@ -76,6 +76,7 @@ import {
   normalizeLinkedCategoryIds,
   scanExistingLinkedCategories,
 } from '../utils/multiCategoryDrug';
+import { planMoveCategoryOnly, planMoveDrugsOnly } from '../utils/smartMove';
 import { INITIAL_GP_SECTIONS, INITIAL_GP_TOPICS } from '../data/generalPharmacologySeed';
 import { formatEnglishMedicalText, formatRichHtmlEnglishText } from '../utils/englishAutoCap';
 import {
@@ -1259,6 +1260,382 @@ export async function moveCategory(categoryId: string, newParentId: string | nul
       },
     });
   }
+}
+
+async function applyDrugCategorySnapshotBatch(
+  entries: Array<{
+    drugId: string;
+    categoryId: string | null;
+    linkedCategoryIds: string[];
+  }>
+): Promise<void> {
+  if (entries.length === 0) return;
+  const db = await getDB();
+  const now = new Date().toISOString();
+  const syncBatch: Array<{
+    entityType: 'drugs';
+    entityId: string;
+    action: 'upsert';
+    updatedAt: string;
+    baseUpdatedAt: string | null;
+  }> = [];
+
+  const tx = db.transaction('drugs', 'readwrite');
+  const store = tx.objectStore('drugs');
+  for (const entry of entries) {
+    const current = await store.get(entry.drugId);
+    if (!current) continue;
+    const baseUpdatedAt = current.updatedAt || null;
+    const nextLinked = normalizeLinkedCategoryIds(entry.categoryId, entry.linkedCategoryIds);
+    const updated: Drug = {
+      ...current,
+      categoryId: entry.categoryId,
+      updatedAt: now,
+    };
+    if (nextLinked.length > 0) {
+      updated.linkedCategoryIds = nextLinked;
+    } else {
+      delete updated.linkedCategoryIds;
+    }
+    await store.put(updated);
+    syncBatch.push({
+      entityType: 'drugs',
+      entityId: current.id,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt,
+    });
+  }
+  await tx.done;
+
+  if (syncBatch.length > 0) {
+    await queueSyncEntries(syncBatch);
+  }
+}
+
+/**
+ * Option 1: Move Category Only (نقل التصنيف فقط).
+ * Moves `categoryId` (and its subcategory structure intact) to `newParentId`
+ * while keeping all drugs attached to `categoryId` / its descendants at the
+ * original parent location (or unassigned if it was a root category with no other link).
+ * Strictly preserves every drug's links outside the moved subtree, images, attachments, and barcodes.
+ */
+export async function moveCategoryOnly(
+  categoryId: string,
+  newParentId: string | null
+): Promise<{
+  movedCategoryId: string;
+  originalParentId: string | null;
+  newParentId: string | null;
+  retainedDrugsCount: number;
+}> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const [allCategories, allDrugs] = await Promise.all([
+      db.getAll('categories'),
+      db.getAll('drugs'),
+    ]);
+
+    const plan = planMoveCategoryOnly(categoryId, newParentId, allCategories, allDrugs);
+    if (!plan.valid) {
+      throw new Error(plan.error || 'تعذر نقل التصنيف فقط.');
+    }
+
+    const target = allCategories.find((c) => c.id === plan.sourceCategoryId)!;
+    const prevParentId = target.parentId;
+    const prevUpdatedAt = target.updatedAt;
+    const now = new Date().toISOString();
+
+    const updatedCategory: Category = {
+      ...target,
+      parentId: plan.targetParentId,
+      updatedAt: now,
+    };
+
+    const syncBatch: Array<{
+      entityType: 'categories' | 'drugs' | 'changeHistory';
+      entityId: string;
+      action: 'upsert';
+      updatedAt: string;
+      baseUpdatedAt: string | null;
+    }> = [];
+
+    const tx = db.transaction(['categories', 'drugs', 'changeHistory'], 'readwrite');
+    await tx.objectStore('categories').put(updatedCategory);
+    syncBatch.push({
+      entityType: 'categories',
+      entityId: updatedCategory.id,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt: prevUpdatedAt || null,
+    });
+
+    const drugsStore = tx.objectStore('drugs');
+    const prevSnapshots: Array<{
+      drugId: string;
+      categoryId: string | null;
+      linkedCategoryIds: string[];
+    }> = [];
+    const nextSnapshots: Array<{
+      drugId: string;
+      categoryId: string | null;
+      linkedCategoryIds: string[];
+    }> = [];
+
+    for (const upd of plan.drugUpdates) {
+      const existing = await drugsStore.get(upd.drugId);
+      if (!existing) continue;
+      const baseUpdatedAt = existing.updatedAt || null;
+      const updatedDrug: Drug = {
+        ...existing,
+        categoryId: upd.nextCategoryId,
+        updatedAt: now,
+      };
+      if (upd.nextLinkedCategoryIds.length > 0) {
+        updatedDrug.linkedCategoryIds = upd.nextLinkedCategoryIds;
+      } else {
+        delete updatedDrug.linkedCategoryIds;
+      }
+      await drugsStore.put(updatedDrug);
+
+      prevSnapshots.push({
+        drugId: upd.drugId,
+        categoryId: upd.prevCategoryId,
+        linkedCategoryIds: upd.prevLinkedCategoryIds,
+      });
+      nextSnapshots.push({
+        drugId: upd.drugId,
+        categoryId: upd.nextCategoryId,
+        linkedCategoryIds: upd.nextLinkedCategoryIds,
+      });
+
+      syncBatch.push({
+        entityType: 'drugs',
+        entityId: existing.id,
+        action: 'upsert',
+        updatedAt: now,
+        baseUpdatedAt,
+      });
+    }
+
+    const newParent = plan.targetParentId
+      ? allCategories.find((c) => c.id === plan.targetParentId)
+      : null;
+    const oldParent = plan.originalParentId
+      ? allCategories.find((c) => c.id === plan.originalParentId)
+      : null;
+    const catLabel = target.nameAr || target.nameEn || 'التصنيف';
+    const destLabel = newParent ? `«${newParent.nameAr || newParent.nameEn}»` : 'المستوى الرئيسي';
+    const retainedSummary =
+      plan.drugUpdates.length > 0
+        ? oldParent
+          ? ` مع بقاء ${plan.drugUpdates.length} دواء في مكانها الأصلي ضمن «${oldParent.nameAr || oldParent.nameEn}»`
+          : ` مع بقاء ${plan.drugUpdates.length} دواء محفوظة دون نقل (غير مصنفة أو مرتبطة بتصنيفاتها الأخرى)`
+        : '';
+
+    const historyEntry: ChangeHistoryEntry = {
+      id: generateId(),
+      entityType: 'category',
+      entityId: updatedCategory.id,
+      entityName: catLabel,
+      action: 'update',
+      summary: `تم نقل بنية التصنيف «${catLabel}» فقط إلى ${destLabel}${retainedSummary}.`,
+      timestamp: now,
+    };
+    await tx.objectStore('changeHistory').put(historyEntry);
+    syncBatch.push({
+      entityType: 'changeHistory',
+      entityId: historyEntry.id,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt: null,
+    });
+
+    await tx.done;
+    await queueSyncEntries(syncBatch);
+
+    if (!isUndoSuspended()) {
+      const movedCatId = updatedCategory.id;
+      const targetParentAfter = plan.targetParentId;
+      pushDbUndoEntry({
+        label: `نقل التصنيف "${catLabel}" فقط`,
+        undo: async () => {
+          await withUndoSuspended(async () => {
+            await moveCategory(movedCatId, prevParentId);
+            await applyDrugCategorySnapshotBatch(prevSnapshots);
+          });
+        },
+        redo: async () => {
+          await withUndoSuspended(async () => {
+            await moveCategory(movedCatId, targetParentAfter);
+            await applyDrugCategorySnapshotBatch(nextSnapshots);
+          });
+        },
+      });
+    }
+
+    return {
+      movedCategoryId: updatedCategory.id,
+      originalParentId: plan.originalParentId,
+      newParentId: plan.targetParentId,
+      retainedDrugsCount: plan.drugUpdates.length,
+    };
+  });
+}
+
+/**
+ * Option 3: Move Selected Drugs Only (نقل الأدوية فقط).
+ * Atomically removes ONLY `sourceCategoryId` from each explicitly selected drug
+ * and adds `targetCategoryId`, preserving all other category links, images, attachments, and barcodes.
+ * Drugs already in `targetCategoryId` are safely skipped without duplication or silent unlinking.
+ */
+export async function moveDrugsBetweenCategories(
+  sourceCategoryId: string,
+  targetCategoryId: string,
+  selectedDrugIds: string[]
+): Promise<{
+  movedCount: number;
+  skippedAlreadyInTargetCount: number;
+  movedDrugIds: string[];
+  skippedDrugIds: string[];
+}> {
+  return withDrugSaveMutex(async () => {
+    const db = await getDB();
+    const [allCategories, allDrugs] = await Promise.all([
+      db.getAll('categories'),
+      db.getAll('drugs'),
+    ]);
+
+    const plan = planMoveDrugsOnly(
+      sourceCategoryId,
+      targetCategoryId,
+      selectedDrugIds,
+      allCategories,
+      allDrugs
+    );
+    if (!plan.valid) {
+      throw new Error(plan.error || 'تعذر نقل الأدوية المحددة.');
+    }
+
+    if (plan.drugUpdates.length === 0) {
+      return {
+        movedCount: 0,
+        skippedAlreadyInTargetCount: plan.alreadyInTargetDrugIds.length,
+        movedDrugIds: [],
+        skippedDrugIds: plan.alreadyInTargetDrugIds,
+      };
+    }
+
+    const now = new Date().toISOString();
+    const sourceCat = allCategories.find((c) => c.id === plan.sourceCategoryId);
+    const targetCat = allCategories.find((c) => c.id === plan.targetCategoryId);
+    const sourceLabel = (sourceCat?.nameAr || sourceCat?.nameEn || plan.sourceCategoryId).trim();
+    const targetLabel = (targetCat?.nameAr || targetCat?.nameEn || plan.targetCategoryId).trim();
+
+    const syncBatch: Array<{
+      entityType: 'drugs' | 'changeHistory';
+      entityId: string;
+      action: 'upsert';
+      updatedAt: string;
+      baseUpdatedAt: string | null;
+    }> = [];
+
+    const prevSnapshots: Array<{
+      drugId: string;
+      categoryId: string | null;
+      linkedCategoryIds: string[];
+    }> = [];
+    const nextSnapshots: Array<{
+      drugId: string;
+      categoryId: string | null;
+      linkedCategoryIds: string[];
+    }> = [];
+
+    const tx = db.transaction(['drugs', 'changeHistory'], 'readwrite');
+    const drugsStore = tx.objectStore('drugs');
+    const historyStore = tx.objectStore('changeHistory');
+
+    const movedDrugIds: string[] = [];
+
+    for (const upd of plan.drugUpdates) {
+      const existing = await drugsStore.get(upd.drugId);
+      if (!existing) continue;
+      const baseUpdatedAt = existing.updatedAt || null;
+      const updatedDrug: Drug = {
+        ...existing,
+        categoryId: upd.nextCategoryId,
+        updatedAt: now,
+      };
+      if (upd.nextLinkedCategoryIds.length > 0) {
+        updatedDrug.linkedCategoryIds = upd.nextLinkedCategoryIds;
+      } else {
+        delete updatedDrug.linkedCategoryIds;
+      }
+      await drugsStore.put(updatedDrug);
+
+      prevSnapshots.push({
+        drugId: upd.drugId,
+        categoryId: upd.prevCategoryId,
+        linkedCategoryIds: upd.prevLinkedCategoryIds,
+      });
+      nextSnapshots.push({
+        drugId: upd.drugId,
+        categoryId: upd.nextCategoryId,
+        linkedCategoryIds: upd.nextLinkedCategoryIds,
+      });
+
+      const historyEntry: ChangeHistoryEntry = {
+        id: generateId(),
+        entityType: 'drug',
+        entityId: existing.id,
+        entityName: upd.drugLabel,
+        action: 'update',
+        summary: `تم نقل الدواء «${upd.drugLabel}» من «${sourceLabel}» إلى «${targetLabel}» مع الحفاظ على بياناته وصوره وروابطه الأخرى.`,
+        timestamp: now,
+      };
+      await historyStore.put(historyEntry);
+
+      syncBatch.push(
+        {
+          entityType: 'drugs',
+          entityId: existing.id,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt,
+        },
+        {
+          entityType: 'changeHistory',
+          entityId: historyEntry.id,
+          action: 'upsert',
+          updatedAt: now,
+          baseUpdatedAt: null,
+        }
+      );
+      movedDrugIds.push(existing.id);
+    }
+
+    await tx.done;
+    await queueSyncEntries(syncBatch);
+
+    if (!isUndoSuspended() && prevSnapshots.length > 0) {
+      pushDbUndoEntry({
+        label: `نقل ${movedDrugIds.length} دواء إلى "${targetLabel}"`,
+        undo: async () => {
+          await applyDrugCategorySnapshotBatch(prevSnapshots);
+        },
+        redo: async () => {
+          await applyDrugCategorySnapshotBatch(nextSnapshots);
+        },
+      });
+    }
+
+    return {
+      movedCount: movedDrugIds.length,
+      skippedAlreadyInTargetCount: plan.alreadyInTargetDrugIds.length,
+      movedDrugIds,
+      skippedDrugIds: plan.alreadyInTargetDrugIds,
+    };
+  });
 }
 
 export async function reorderCategorySibling(

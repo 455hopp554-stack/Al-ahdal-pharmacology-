@@ -831,7 +831,9 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onMoveCategory(selectedCategory)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium"
+                      title="نقل التصنيف أو الأدوية (3 خيارات)"
+                      aria-label="نقل التصنيف أو الأدوية"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-xs font-semibold transition-colors cursor-pointer"
                     >
                       <FolderInput className="w-3.5 h-3.5" />
                       <span>نقل</span>
@@ -1066,8 +1068,9 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onMoveCategory(cat)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="نقل"
+                            className="p-1.5 rounded-lg text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40 transition-colors cursor-pointer"
+                            title="نقل التصنيف أو الأدوية (3 خيارات)"
+                            aria-label={`نقل ${resolveCategoryDisplayNames(cat).primary}`}
                           >
                             <FolderInput className="w-3.5 h-3.5" />
                           </button>

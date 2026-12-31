@@ -246,6 +246,9 @@ const CategoryModal = lazyWithRetry(() =>
 const CopyCategoryModal = lazyWithRetry(() =>
   import('./components/CopyCategoryModal').then((m) => ({ default: m.CopyCategoryModal }))
 );
+const SmartMoveModal = lazyWithRetry(() =>
+  import('./components/SmartMoveModal').then((m) => ({ default: m.SmartMoveModal }))
+);
 const BarcodeScannerModal = lazyWithRetry(() =>
   import('./components/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
 );
@@ -665,6 +668,7 @@ export default function App() {
 
   const [categoryModal, setCategoryModal] = useState<CategoryModalState>(null);
   const [copyCategoryTarget, setCopyCategoryTarget] = useState<Category | null>(null);
+  const [smartMoveTarget, setSmartMoveTarget] = useState<Category | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   // Keep transient smart-entry modal closed on cold startup so a modal never traps launch;
   // any in-progress smart draft remains safely stored and auto-restores when reopened.
@@ -2338,7 +2342,7 @@ export default function App() {
     []
   );
   const handleMoveCategory = useCallback(
-    (category: Category) => setCategoryModal({ mode: 'move', category }),
+    (category: Category) => setSmartMoveTarget(category),
     []
   );
   const handleCopyCategory = useCallback(
@@ -3547,6 +3551,24 @@ export default function App() {
                     `تم ربط التصنيفين (${memberIds.length}) بشكل مستقل دون نقل أو ربط أي أدوية تلقائياً.`
                   );
                 }
+              }}
+            />
+          </Suspense>
+        </LazyModalBoundary>
+      )}
+
+      {smartMoveTarget && (
+        <LazyModalBoundary onClose={() => setSmartMoveTarget(null)}>
+          <Suspense fallback={<ModalLoadingFallback onClose={() => setSmartMoveTarget(null)} />}>
+            <SmartMoveModal
+              open={Boolean(smartMoveTarget)}
+              sourceCategory={smartMoveTarget}
+              categories={snapshot.categories}
+              drugs={snapshot.drugs}
+              onClose={() => setSmartMoveTarget(null)}
+              onSuccess={async (info) => {
+                await refreshData();
+                setUndoToast(info.message);
               }}
             />
           </Suspense>
