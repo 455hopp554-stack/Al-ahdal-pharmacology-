@@ -3315,6 +3315,7 @@ export default function App() {
                   onToggleFavorite={handleToggleFavorite}
                   onToggleCompare={handleToggleCompare}
                   onToggleMarketAvailable={handleToggleMarketAvailability}
+                  onOpenCategory={handleOpenCategoriesView}
                   onBrowseDrugs={handleBrowseDrugsView}
                 />
               )}

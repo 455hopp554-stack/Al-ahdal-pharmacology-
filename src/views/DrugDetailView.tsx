@@ -81,6 +81,7 @@ import {
   type BarcodeConflictInfo,
 } from '../db/database';
 import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
+import { MultiCategoryStarBadge } from '../components/MultiCategoryStarBadge';
 import {
   appendPriceHistoryEntry,
   evaluateSafePriceApplication,
@@ -1172,6 +1173,16 @@ export const DrugDetailView: React.FC<DrugDetailViewProps> = ({
                       {displayBrand}
                     </span>
                   </h1>
+                  <MultiCategoryStarBadge
+                    mode="drug"
+                    drug={drug}
+                    allDrugs={allDrugs}
+                    categories={categories}
+                    currentCategoryId={effectiveCategoryId}
+                    onOpenCategory={onOpenCategory}
+                    onOpenDrug={onOpenDrug}
+                    size="md"
+                  />
                   {displayBrand && renderTranslator('brandName', 'الاسم التجاري', displayBrand, true)}
                 </div>
                 <button

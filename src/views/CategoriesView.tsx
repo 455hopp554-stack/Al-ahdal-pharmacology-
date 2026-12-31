@@ -32,6 +32,7 @@ import type { CategoryLevelMode } from '../components/CategoryModal';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { CategoryDirectDrugsList } from '../components/CategoryDirectDrugsList';
+import { MultiCategoryStarBadge } from '../components/MultiCategoryStarBadge';
 import { LegacyCategoryLinksReviewModal } from '../components/LegacyCategoryLinksReviewModal';
 import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { FormattedText } from '../components/FormattedText';
@@ -433,43 +434,46 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                 node.category
               );
               return (
-                <button
-                  type="button"
-                  onClick={() => onSelectCategory(node.category.id)}
-                  className="min-w-0 flex-1 text-right py-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                >
-                  {primary && (
-                    <div
-                      dir={primaryIsEnglish ? 'ltr' : 'rtl'}
-                      style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
-                      className={`text-[13px] sm:text-sm font-semibold leading-snug whitespace-normal break-words [overflow-wrap:anywhere] flex items-center gap-1 ${
-                        isSelected
-                          ? 'text-sky-800 dark:text-sky-300'
-                          : 'text-slate-900 dark:text-slate-100'
-                      }`}
-                    >
-                      <span>{primary}</span>
-                      {getLinkedSiblingCategories(node.category.id, categories, false).length > 0 && (
-                        <Link2
-                          className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0"
-                          aria-label="تصنيف مرتبط بشكل مستمر"
-                        />
-                      )}
-                    </div>
-                  )}
-                  {secondary && (
-                    <div
-                      dir="rtl"
-                      className={`text-[11px] font-normal mt-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere] ${
-                        isSelected
-                          ? 'text-sky-700/80 dark:text-sky-300/80'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      {secondary}
-                    </div>
-                  )}
-                </button>
+                <div className="min-w-0 flex-1 flex items-start gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onSelectCategory(node.category.id)}
+                    className="min-w-0 flex-1 text-right py-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                  >
+                    {primary && (
+                      <div
+                        dir={primaryIsEnglish ? 'ltr' : 'rtl'}
+                        style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
+                        className={`text-[13px] sm:text-sm font-semibold leading-snug whitespace-normal break-words [overflow-wrap:anywhere] ${
+                          isSelected
+                            ? 'text-sky-800 dark:text-sky-300'
+                            : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {primary}
+                      </div>
+                    )}
+                    {secondary && (
+                      <div
+                        dir="rtl"
+                        className={`text-[11px] font-normal mt-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere] ${
+                          isSelected
+                            ? 'text-sky-700/80 dark:text-sky-300/80'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {secondary}
+                      </div>
+                    )}
+                  </button>
+                  <MultiCategoryStarBadge
+                    mode="category"
+                    categoryId={node.category.id}
+                    categories={categories}
+                    onOpenCategory={onSelectCategory}
+                    className="mt-0.5"
+                  />
+                </div>
               );
             })()}
           </div>
@@ -739,13 +743,22 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                         return (
                           <div className="space-y-1 min-w-0 flex-1">
                             {primary && (
-                              <h2
-                                dir={primaryIsEnglish ? 'ltr' : 'rtl'}
-                                style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
-                                className="text-xl font-bold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                              >
-                                {primary}
-                              </h2>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <h2
+                                  dir={primaryIsEnglish ? 'ltr' : 'rtl'}
+                                  style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
+                                  className="text-xl font-bold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                                >
+                                  {primary}
+                                </h2>
+                                <MultiCategoryStarBadge
+                                  mode="category"
+                                  categoryId={selectedCategory.id}
+                                  categories={categories}
+                                  onOpenCategory={onSelectCategory}
+                                  size="md"
+                                />
+                              </div>
                             )}
                             {secondary && (
                               <div
@@ -894,6 +907,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                   drugs={drugs}
                   categories={categories}
                   onOpenDrug={(drugId) => onOpenDrug(drugId, selectedCategory.id)}
+                  onOpenCategory={onSelectCategory}
                   onUnlinkDrugFromCategory={(drug, cid) => void handleUnlinkDrugFromCategory(drug, cid)}
                   className="pt-3 border-t border-slate-100 dark:border-slate-800"
                 />
@@ -955,53 +969,62 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                       className="p-4 h-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500/60 transition-colors flex flex-col gap-3 min-w-0"
                     >
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setExpandedIds((prev) => {
-                              const next = new Set(prev);
-                              if (selectedCategoryId) next.add(selectedCategoryId);
-                              next.add(cat.id);
-                              return next;
-                            });
-                            onSelectCategory(cat.id);
-                          }}
-                          className="text-right flex-1 min-w-0 w-full flex items-start gap-3"
-                        >
-                          <span
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${childIconTone}`}
+                        <div className="flex-1 min-w-0 w-full flex items-start gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExpandedIds((prev) => {
+                                const next = new Set(prev);
+                                if (selectedCategoryId) next.add(selectedCategoryId);
+                                next.add(cat.id);
+                                return next;
+                              });
+                              onSelectCategory(cat.id);
+                            }}
+                            className="text-right flex-1 min-w-0 flex items-start gap-3"
                           >
-                            <CategoryIcon name={cat.icon} className="w-4 h-4" />
-                          </span>
-                          {(() => {
-                            const { primary, primaryIsEnglish, secondary } =
-                              resolveCategoryDisplayNames(cat);
-                            return (
-                              <span className="min-w-0 flex-1 text-right">
-                                {primary && (
-                                  <div
-                                    dir={primaryIsEnglish ? 'ltr' : 'rtl'}
-                                    style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
-                                    className="text-sm sm:text-[15px] font-semibold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                                  >
-                                    {primary}
+                            <span
+                              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${childIconTone}`}
+                            >
+                              <CategoryIcon name={cat.icon} className="w-4 h-4" />
+                            </span>
+                            {(() => {
+                              const { primary, primaryIsEnglish, secondary } =
+                                resolveCategoryDisplayNames(cat);
+                              return (
+                                <span className="min-w-0 flex-1 text-right">
+                                  {primary && (
+                                    <div
+                                      dir={primaryIsEnglish ? 'ltr' : 'rtl'}
+                                      style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
+                                      className="text-sm sm:text-[15px] font-semibold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                                    >
+                                      {primary}
+                                    </div>
+                                  )}
+                                  {secondary && (
+                                    <div
+                                      dir="rtl"
+                                      className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                                    >
+                                      {secondary}
+                                    </div>
+                                  )}
+                                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                                    {childSubLabel}
                                   </div>
-                                )}
-                                {secondary && (
-                                  <div
-                                    dir="rtl"
-                                    className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                                  >
-                                    {secondary}
-                                  </div>
-                                )}
-                                <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-                                  {childSubLabel}
-                                </div>
-                              </span>
-                            );
-                          })()}
-                        </button>
+                                </span>
+                              );
+                            })()}
+                          </button>
+                          <MultiCategoryStarBadge
+                            mode="category"
+                            categoryId={cat.id}
+                            categories={categories}
+                            onOpenCategory={onSelectCategory}
+                            className="mt-1"
+                          />
+                        </div>
 
                         <div className="flex items-center justify-end gap-0.5 shrink-0 self-end sm:self-start pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800/80 w-full sm:w-auto">
                           <button
@@ -1075,6 +1098,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                         drugs={drugs}
                         categories={categories}
                         onOpenDrug={(drugId) => onOpenDrug(drugId, cat.id)}
+                        onOpenCategory={onSelectCategory}
                         onUnlinkDrugFromCategory={(drug, cid) =>
                           void handleUnlinkDrugFromCategory(drug, cid)
                         }

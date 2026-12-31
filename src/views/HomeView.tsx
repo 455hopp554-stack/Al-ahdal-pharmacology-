@@ -26,6 +26,7 @@ import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
 import { DrugCard } from '../components/DrugCard';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { CategoryDirectDrugsList } from '../components/CategoryDirectDrugsList';
+import { MultiCategoryStarBadge } from '../components/MultiCategoryStarBadge';
 import { BarcodeCartIcon } from '../components/BarcodeCartIcon';
 
 interface HomeViewProps {
@@ -470,39 +471,49 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                     key={node.category.id}
                     className="text-right p-4 h-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500/60 dark:hover:border-sky-400/50 transition-colors flex flex-col justify-between gap-3 min-w-0"
                   >
-                    <button
-                      type="button"
-                      onClick={() => onOpenCategories(node.category.id)}
-                      className="text-right w-full flex items-start justify-between gap-3 min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-lg"
-                    >
-                      <div className="min-w-0 flex-1 text-right">
-                        <h3
-                          dir="auto"
-                          className="text-base font-semibold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                        >
-                          {node.category.nameAr}
-                        </h3>
-                        {node.category.nameEn && (
-                          <div
-                            className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed whitespace-normal break-words [overflow-wrap:anywhere]"
-                            dir="ltr"
-                            style={{ textAlign: 'right' }}
+                    <div className="w-full flex items-start justify-between gap-2 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCategories(node.category.id)}
+                        className="text-right flex-1 flex items-start justify-between gap-2.5 min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-lg"
+                      >
+                        <div className="min-w-0 flex-1 text-right">
+                          <h3
+                            dir="auto"
+                            className="text-base font-semibold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
                           >
-                            {node.category.nameEn}
-                          </div>
-                        )}
-                      </div>
-                      <CategoryIcon
-                        name={node.category.icon}
-                        className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5"
+                            {node.category.nameAr}
+                          </h3>
+                          {node.category.nameEn && (
+                            <div
+                              className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed whitespace-normal break-words [overflow-wrap:anywhere]"
+                              dir="ltr"
+                              style={{ textAlign: 'right' }}
+                            >
+                              {node.category.nameEn}
+                            </div>
+                          )}
+                        </div>
+                        <CategoryIcon
+                          name={node.category.icon}
+                          className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5"
+                        />
+                      </button>
+                      <MultiCategoryStarBadge
+                        mode="category"
+                        categoryId={node.category.id}
+                        categories={categories}
+                        onOpenCategory={onOpenCategories}
+                        className="mt-0.5"
                       />
-                    </button>
+                    </div>
 
                     <CategoryDirectDrugsList
                       categoryId={node.category.id}
                       drugs={drugs}
                       categories={categories}
                       onOpenDrug={onOpenDrugDetail}
+                      onOpenCategory={onOpenCategories}
                       className="pt-2 border-t border-slate-100 dark:border-slate-800"
                     />
 
@@ -562,6 +573,8 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                     onToggleFavorite={onToggleFavorite}
                     onToggleCompare={onToggleCompare}
                     onToggleMarketAvailable={onToggleMarketAvailable}
+                    allDrugs={drugs}
+                    onOpenCategory={onOpenCategories}
                   />
                 ))}
               </div>
@@ -599,6 +612,8 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                     onToggleFavorite={onToggleFavorite}
                     onToggleCompare={onToggleCompare}
                     onToggleMarketAvailable={onToggleMarketAvailable}
+                    allDrugs={drugs}
+                    onOpenCategory={onOpenCategories}
                   />
                 ))}
               </div>
@@ -620,32 +635,46 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                     key={drug.id}
                     className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500/60 transition-colors flex items-center justify-between gap-2.5"
                   >
-                    <button
-                      type="button"
-                      onClick={() => onOpenDrugDetail(drug.id)}
-                      className="text-right min-w-0 flex-1"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`text-sm font-semibold truncate rounded ${
-                            drug.isMarketAvailable
-                              ? 'bg-yellow-200 dark:bg-yellow-400/35 text-slate-950 dark:text-yellow-100 px-1.5 py-0.5'
-                              : 'text-slate-900 dark:text-white'
-                          }`}
+                    <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                      <div className="flex items-center gap-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onOpenDrugDetail(drug.id)}
+                          className="text-right min-w-0 flex-1 flex items-center gap-1.5 cursor-pointer"
                         >
-                          {drug.brandName || drug.genericName}
-                        </span>
-                        {drug.isMarketAvailable && (
                           <span
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-yellow-100 dark:bg-yellow-500/25 text-amber-900 dark:text-yellow-200 text-[10px] font-semibold shrink-0"
-                            title="متوفر في السوق"
+                            className={`text-sm font-semibold truncate rounded ${
+                              drug.isMarketAvailable
+                                ? 'bg-yellow-200 dark:bg-yellow-400/35 text-slate-950 dark:text-yellow-100 px-1.5 py-0.5'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
                           >
-                            <BadgeCheck className="w-3 h-3" />
-                            <span>متوفر</span>
+                            {drug.brandName || drug.genericName}
                           </span>
-                        )}
+                          {drug.isMarketAvailable && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-yellow-100 dark:bg-yellow-500/25 text-amber-900 dark:text-yellow-200 text-[10px] font-semibold shrink-0"
+                              title="متوفر في السوق"
+                            >
+                              <BadgeCheck className="w-3 h-3" />
+                              <span>متوفر</span>
+                            </span>
+                          )}
+                        </button>
+                        <MultiCategoryStarBadge
+                          mode="drug"
+                          drug={drug}
+                          allDrugs={drugs}
+                          categories={categories}
+                          onOpenCategory={onOpenCategories}
+                          onOpenDrug={onOpenDrugDetail}
+                        />
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenDrugDetail(drug.id)}
+                        className="text-right text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5 cursor-pointer"
+                      >
                         {drug.genericName && (
                           <span
                             className={
@@ -665,8 +694,8 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                               {part}
                             </React.Fragment>
                           ))}
-                      </div>
-                    </button>
+                      </button>
+                    </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {onOpenFullSheet && (
                         <button

@@ -13,6 +13,7 @@ interface FavoritesViewProps {
   onToggleFavorite: (drugId: string) => void;
   onToggleCompare: (drugId: string) => void;
   onToggleMarketAvailable?: (drugId: string) => void;
+  onOpenCategory?: (categoryId: string) => void;
   onBrowseDrugs: () => void;
 }
 
@@ -27,6 +28,7 @@ const FavoritesViewInner: React.FC<FavoritesViewProps> = ({
   onToggleFavorite,
   onToggleCompare,
   onToggleMarketAvailable,
+  onOpenCategory,
   onBrowseDrugs,
 }) => {
   const [visibleLimit, setVisibleLimit] = useState(FAVORITES_PAGE_SIZE);
@@ -87,6 +89,8 @@ const FavoritesViewInner: React.FC<FavoritesViewProps> = ({
                 onToggleFavorite={onToggleFavorite}
                 onToggleCompare={onToggleCompare}
                 onToggleMarketAvailable={onToggleMarketAvailable}
+                allDrugs={drugs}
+                onOpenCategory={onOpenCategory}
               />
             ))}
           </div>

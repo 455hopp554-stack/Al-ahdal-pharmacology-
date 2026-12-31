@@ -4,6 +4,7 @@ import type { Category, DrugFull } from '../types/pharmacology';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
 import { isDrugInCategory } from '../utils/multiCategoryDrug';
 import { BlobImage } from './BlobImage';
+import { MultiCategoryStarBadge } from './MultiCategoryStarBadge';
 import { openDrugImageLightbox } from '../utils/drugLightboxBridge';
 
 interface CategoryDirectDrugsListProps {
@@ -11,21 +12,33 @@ interface CategoryDirectDrugsListProps {
   drugs: DrugFull[];
   categories?: Category[];
   onOpenDrug: (drugId: string) => void;
+  onOpenCategory?: (categoryId: string) => void;
   onUnlinkDrugFromCategory?: (drug: DrugFull, categoryId: string) => void;
   className?: string;
 }
 
 interface CategoryDrugRowProps {
   drug: DrugFull;
+  allDrugs: DrugFull[];
+  categories?: Category[];
   categoryId: string;
   onOpenDrug: (drugId: string) => void;
+  onOpenCategory?: (categoryId: string) => void;
   onUnlinkDrugFromCategory?: (drug: DrugFull, categoryId: string) => void;
 }
 
 const DIRECT_DRUGS_PAGE_SIZE = 24;
 
 const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(
-  ({ drug, categoryId, onOpenDrug, onUnlinkDrugFromCategory }) => {
+  ({
+    drug,
+    allDrugs,
+    categories,
+    categoryId,
+    onOpenDrug,
+    onOpenCategory,
+    onUnlinkDrugFromCategory,
+  }) => {
   const images = Array.isArray(drug.images) ? drug.images : [];
   const validImages = images.filter((img) => Boolean(img?.blob));
   const primaryImageIndex = Math.max(
@@ -71,63 +84,75 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(
   return (
     <div className="w-full h-auto min-h-[44px] px-3 py-2.5 rounded-xl border border-[#DEC4AE] bg-[#F7EFE8] hover:bg-[#EFE2D5] text-[#4E3422] dark:border-[#6A4A35] dark:bg-[#3A281C]/75 dark:hover:bg-[#4A3324] dark:text-[#F5E6D8] flex items-start justify-between gap-2.5 transition-colors">
       {/* Main Clickable Area -> Opens Drug File */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onOpenDrug(drug.id);
-        }}
-        className="min-w-0 flex-1 flex items-start gap-2.5 rtl:text-right ltr:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8D613F] rounded-lg ltr:order-last rtl:order-first"
-        aria-label={`فتح ملف الدواء ${scientificTitle}`}
-      >
-        <FileText
-          className="w-4 h-4 shrink-0 mt-1 text-[#7D5333] dark:text-[#D9B392]"
-          aria-hidden="true"
-        />
-        <div className="min-w-0 flex-1 flex flex-col gap-1">
-          <span
-            dir="auto"
-            className="block w-full text-base sm:text-[17px] font-extrabold leading-snug text-[#452B19] dark:text-[#FAF0E6] whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
-          >
-            {scientificTitle}
-          </span>
-
-          {hasSubDetails && (
-            <div
-              className={
-                stackSubDetails
-                  ? 'flex flex-col items-start gap-0.5 w-full min-w-0'
-                  : 'flex flex-wrap items-baseline justify-start gap-x-2 gap-y-0.5 w-full min-w-0'
-              }
+      <div className="min-w-0 flex-1 flex items-start gap-2 ltr:order-last rtl:order-first">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenDrug(drug.id);
+          }}
+          className="min-w-0 flex-1 flex items-start gap-2.5 rtl:text-right ltr:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8D613F] rounded-lg"
+          aria-label={`فتح ملف الدواء ${scientificTitle}`}
+        >
+          <FileText
+            className="w-4 h-4 shrink-0 mt-1 text-[#7D5333] dark:text-[#D9B392]"
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1 flex flex-col gap-1">
+            <span
+              dir="auto"
+              className="block w-full text-base sm:text-[17px] font-extrabold leading-snug text-[#452B19] dark:text-[#FAF0E6] whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
             >
-              {tradeName && (
-                <span
-                  dir="auto"
-                  className="text-xs sm:text-[13px] font-medium leading-snug text-[#6B472D] dark:text-[#E5CBB3] whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
-                >
-                  {tradeName}
-                </span>
-              )}
-              {!stackSubDetails && tradeName && rawStrength && (
-                <span
-                  aria-hidden="true"
-                  className="text-xs text-[#B89374] dark:text-[#8E694D] select-none shrink-0"
-                >
-                  ·
-                </span>
-              )}
-              {rawStrength && (
-                <span
-                  dir="auto"
-                  className="text-[11px] sm:text-xs font-semibold tabular-nums leading-snug text-[#7D5333] dark:text-[#D9B392] whitespace-normal break-words [overflow-wrap:anywhere]"
-                >
-                  {rawStrength}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      </button>
+              {scientificTitle}
+            </span>
+
+            {hasSubDetails && (
+              <div
+                className={
+                  stackSubDetails
+                    ? 'flex flex-col items-start gap-0.5 w-full min-w-0'
+                    : 'flex flex-wrap items-baseline justify-start gap-x-2 gap-y-0.5 w-full min-w-0'
+                }
+              >
+                {tradeName && (
+                  <span
+                    dir="auto"
+                    className="text-xs sm:text-[13px] font-medium leading-snug text-[#6B472D] dark:text-[#E5CBB3] whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
+                  >
+                    {tradeName}
+                  </span>
+                )}
+                {!stackSubDetails && tradeName && rawStrength && (
+                  <span
+                    aria-hidden="true"
+                    className="text-xs text-[#B89374] dark:text-[#8E694D] select-none shrink-0"
+                  >
+                    ·
+                  </span>
+                )}
+                {rawStrength && (
+                  <span
+                    dir="auto"
+                    className="text-[11px] sm:text-xs font-semibold tabular-nums leading-snug text-[#7D5333] dark:text-[#D9B392] whitespace-normal break-words [overflow-wrap:anywhere]"
+                  >
+                    {rawStrength}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </button>
+        <MultiCategoryStarBadge
+          mode="drug"
+          drug={drug}
+          allDrugs={allDrugs}
+          categories={categories || []}
+          currentCategoryId={categoryId}
+          onOpenCategory={onOpenCategory}
+          onOpenDrug={onOpenDrug}
+          className="mt-1"
+        />
+      </div>
 
       <div className="flex items-center gap-1.5 shrink-0 ltr:order-first rtl:order-last">
         {onUnlinkDrugFromCategory && (
@@ -185,6 +210,7 @@ const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
   drugs,
   categories,
   onOpenDrug,
+  onOpenCategory,
   onUnlinkDrugFromCategory,
   className = '',
 }) => {
@@ -220,8 +246,11 @@ const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
           <CategoryDrugRow
             key={drug.id}
             drug={drug}
+            allDrugs={drugs}
+            categories={categories}
             categoryId={categoryId}
             onOpenDrug={onOpenDrug}
+            onOpenCategory={onOpenCategory}
             onUnlinkDrugFromCategory={onUnlinkDrugFromCategory}
           />
         ))}

@@ -14,6 +14,7 @@ import type { Category, DrugFull } from '../types/pharmacology';
 import { BlobImage } from './BlobImage';
 import { CategoryHierarchyBadges } from './CategoryHierarchyBadges';
 import { CrossCategoryNotice } from './CrossCategoryNotice';
+import { MultiCategoryStarBadge } from './MultiCategoryStarBadge';
 import { openDrugImageLightbox } from '../utils/drugLightboxBridge';
 
 interface DrugCardProps {
@@ -233,87 +234,109 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
         {/* Main Adaptive Content Row: Text block + Optional Left Carton Thumbnail */}
         <div className="flex items-start justify-between gap-3 min-w-0 flex-1">
           {/* Center/Right Text Column — Full wrapping, zero truncation */}
-          <button
-            type="button"
-            onClick={handleOpenOrSelect}
-            className="min-w-0 flex-1 flex flex-col gap-1.5 rtl:text-right ltr:text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-lg ltr:order-last rtl:order-first cursor-pointer"
-          >
-            {/* Scientific / Generic Name */}
-            <h3
-              dir="auto"
-              className="w-full text-base sm:text-[17px] font-bold leading-snug text-slate-900 dark:text-white whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
-            >
-              <span
-                className={
-                  drug.isMarketAvailable
-                    ? 'inline rounded bg-yellow-200 dark:bg-yellow-400/35 text-slate-950 dark:text-yellow-100 ring-1 ring-yellow-300 dark:ring-yellow-500/50 px-1.5 py-0.5 [box-decoration-break:clone]'
-                    : undefined
-                }
+          <div className="min-w-0 flex-1 flex flex-col gap-1.5 ltr:order-last rtl:order-first">
+            {/* Scientific / Generic Name Row with Multi-Category Blue Star */}
+            <div className="flex items-start gap-1 min-w-0 w-full">
+              <button
+                type="button"
+                onClick={handleOpenOrSelect}
+                className="min-w-0 flex-1 rtl:text-right ltr:text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-lg cursor-pointer"
               >
-                {scientificTitle}
-              </span>
-            </h3>
-
-            {/* Brand Name & Strength */}
-            {(tradeName || displayStrength) && (
-              <div
-                className={
-                  stackBrandAndStrength
-                    ? 'flex flex-col items-start gap-1 w-full min-w-0'
-                    : 'flex flex-wrap items-baseline justify-start gap-x-2 gap-y-1 w-full min-w-0'
-                }
-              >
-                {tradeName && (
+                <h3
+                  dir="auto"
+                  className="w-full text-base sm:text-[17px] font-bold leading-snug text-slate-900 dark:text-white whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
+                >
                   <span
+                    className={
+                      drug.isMarketAvailable
+                        ? 'inline rounded bg-yellow-200 dark:bg-yellow-400/35 text-slate-950 dark:text-yellow-100 ring-1 ring-yellow-300 dark:ring-yellow-500/50 px-1.5 py-0.5 [box-decoration-break:clone]'
+                        : undefined
+                    }
+                  >
+                    {scientificTitle}
+                  </span>
+                </h3>
+              </button>
+              <MultiCategoryStarBadge
+                mode="drug"
+                drug={drug}
+                allDrugs={allDrugs}
+                categories={categories}
+                currentCategoryId={currentCategoryId}
+                onOpenCategory={onOpenCategory}
+                onOpenDrug={onOpen}
+                className="mt-0.5"
+              />
+            </div>
+
+            {(tradeName || displayStrength || ingredientsLine || metadataItems.length > 0) && (
+              <button
+                type="button"
+                onClick={handleOpenOrSelect}
+                className="min-w-0 w-full flex flex-col gap-1.5 rtl:text-right ltr:text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-lg cursor-pointer"
+              >
+                {/* Brand Name & Strength */}
+                {(tradeName || displayStrength) && (
+                  <div
+                    className={
+                      stackBrandAndStrength
+                        ? 'flex flex-col items-start gap-1 w-full min-w-0'
+                        : 'flex flex-wrap items-baseline justify-start gap-x-2 gap-y-1 w-full min-w-0'
+                    }
+                  >
+                    {tradeName && (
+                      <span
+                        dir="auto"
+                        className="text-sm font-semibold leading-snug text-slate-700 dark:text-slate-200 whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
+                      >
+                        {tradeName}
+                      </span>
+                    )}
+                    {!stackBrandAndStrength && tradeName && displayStrength && (
+                      <span
+                        aria-hidden="true"
+                        className="text-xs text-slate-400 dark:text-slate-500 select-none shrink-0"
+                      >
+                        ·
+                      </span>
+                    )}
+                    {displayStrength && (
+                      <span
+                        dir="auto"
+                        className="text-xs sm:text-[13px] font-semibold tabular-nums leading-snug text-sky-700 dark:text-sky-300 whitespace-normal break-words [overflow-wrap:anywhere]"
+                      >
+                        {displayStrength}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Active Ingredients Summary */}
+                {ingredientsLine && (
+                  <p
                     dir="auto"
-                    className="text-sm font-semibold leading-snug text-slate-700 dark:text-slate-200 whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
+                    className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
                   >
-                    {tradeName}
-                  </span>
+                    {ingredientsLine}
+                  </p>
                 )}
-                {!stackBrandAndStrength && tradeName && displayStrength && (
-                  <span
-                    aria-hidden="true"
-                    className="text-xs text-slate-400 dark:text-slate-500 select-none shrink-0"
-                  >
-                    ·
-                  </span>
-                )}
-                {displayStrength && (
-                  <span
-                    dir="auto"
-                    className="text-xs sm:text-[13px] font-semibold tabular-nums leading-snug text-sky-700 dark:text-sky-300 whitespace-normal break-words [overflow-wrap:anywhere]"
-                  >
-                    {displayStrength}
-                  </span>
-                )}
-              </div>
-            )}
 
-            {/* Active Ingredients Summary */}
-            {ingredientsLine && (
-              <p
-                dir="auto"
-                className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 whitespace-normal break-words [overflow-wrap:anywhere] rtl:text-right ltr:text-left"
-              >
-                {ingredientsLine}
-              </p>
+                {/* Secondary Metadata (Form, Manufacturer, Price) */}
+                {metadataItems.length > 0 && (
+                  <div className="pt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    {metadataItems.map((item, idx) => (
+                      <React.Fragment key={idx}>
+                        {idx > 0 && <span aria-hidden="true">·</span>}
+                        <span className="whitespace-normal break-words [overflow-wrap:anywhere]">
+                          {item}
+                        </span>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                )}
+              </button>
             )}
-
-            {/* Secondary Metadata (Form, Manufacturer, Price) */}
-            {metadataItems.length > 0 && (
-              <div className="pt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {metadataItems.map((item, idx) => (
-                  <React.Fragment key={idx}>
-                    {idx > 0 && <span aria-hidden="true">·</span>}
-                    <span className="whitespace-normal break-words [overflow-wrap:anywhere]">
-                      {item}
-                    </span>
-                  </React.Fragment>
-                ))}
-              </div>
-            )}
-          </button>
+          </div>
 
           {/* Left Carton Thumbnail — rendered ONLY when a saved image genuinely exists */}
           {showThumbnail && (

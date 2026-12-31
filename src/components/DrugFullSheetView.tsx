@@ -47,6 +47,7 @@ import { getDaysUntilExpiry, getExpiryTier, getExpiryTierMeta } from '../utils/b
 import { BlobImage } from './BlobImage';
 import { CategoryHierarchyBadges } from './CategoryHierarchyBadges';
 import { CrossCategoryNotice } from './CrossCategoryNotice';
+import { MultiCategoryStarBadge } from './MultiCategoryStarBadge';
 import { IMAGE_CATEGORY_LABELS, ImageLightboxModal } from './ImageLightboxModal';
 import { FormattedText } from './FormattedText';
 import { RealBarcodeDisplay } from './RealBarcodeDisplay';
@@ -538,20 +539,37 @@ export const DrugFullSheetView: React.FC<DrugFullSheetViewProps> = ({
                   }}
                 />
 
-                <h1
-                  id="full-sheet-title"
-                  className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight text-balance"
-                >
-                  <span
-                    className={
-                      drug.isMarketAvailable
-                        ? 'inline-block rounded-lg bg-yellow-200 dark:bg-yellow-400/35 text-slate-950 dark:text-yellow-100 ring-1 ring-yellow-300 dark:ring-yellow-500/50 px-2.5 py-0.5'
-                        : undefined
-                    }
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <h1
+                    id="full-sheet-title"
+                    className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight text-balance"
                   >
-                    {displayBrand}
-                  </span>
-                </h1>
+                    <span
+                      className={
+                        drug.isMarketAvailable
+                          ? 'inline-block rounded-lg bg-yellow-200 dark:bg-yellow-400/35 text-slate-950 dark:text-yellow-100 ring-1 ring-yellow-300 dark:ring-yellow-500/50 px-2.5 py-0.5'
+                          : undefined
+                      }
+                    >
+                      {displayBrand}
+                    </span>
+                  </h1>
+                  <MultiCategoryStarBadge
+                    mode="drug"
+                    drug={drug}
+                    allDrugs={allDrugs}
+                    categories={categories}
+                    size="md"
+                    onOpenCategory={(catId) => {
+                      onClose();
+                      onOpenCategory(catId);
+                    }}
+                    onOpenDrug={(id) => {
+                      onClose();
+                      onOpenDetail(id);
+                    }}
+                  />
+                </div>
 
                 {drug.genericName ? (
                   <div className="flex flex-wrap items-center gap-2">
