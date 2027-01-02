@@ -171,6 +171,7 @@ import { HomeView } from './views/HomeView';
 import { CategoriesView } from './views/CategoriesView';
 import { DrugsSearchView } from './views/DrugsSearchView';
 import { ImageLightboxModal } from './components/ImageLightboxModal';
+import { ViewportScrollbar } from './components/ViewportScrollbar';
 import {
   subscribeDrugImageLightbox,
   type DrugLightboxRequest,
@@ -3772,6 +3773,7 @@ export default function App() {
         </LazyModalBoundary>
       )}
       </div>
+      <ViewportScrollbar />
       {cardLightbox && (
         <ImageLightboxModal
           open={Boolean(cardLightbox)}
