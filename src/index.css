@@ -26,59 +26,74 @@
   }
 }
 
-/* Custom scrollbar for all pages, tables, sidebars, and inner scrollable containers */
+/* Unified cross-browser scrollbar styling (main page, categories, lists, modals, horizontal & vertical) */
+:root {
+  --pharma-scrollbar-size: 10px;
+  --pharma-scrollbar-track: #eef2f6;
+  --pharma-scrollbar-thumb: #075A9C;
+  --pharma-scrollbar-thumb-hover: #05467A;
+  --pharma-scrollbar-thumb-active: #03345B;
+}
+
+html.dark {
+  --pharma-scrollbar-track: #1e293b;
+  --pharma-scrollbar-thumb: #075A9C;
+  --pharma-scrollbar-thumb-hover: #0c72c4;
+  --pharma-scrollbar-thumb-active: #0e82df;
+}
+
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: var(--pharma-scrollbar-size);
+  height: var(--pharma-scrollbar-size);
 }
 
-::-webkit-scrollbar-track {
-  background: #edf2f7;
-  border-radius: 3px;
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
-::-webkit-scrollbar-thumb {
-  background: #075A9C;
-  border-radius: 3px;
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-track:vertical,
+::-webkit-scrollbar-track:horizontal {
+  background-color: var(--pharma-scrollbar-track);
+  border-radius: 9999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: #05467A;
+::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-thumb:vertical,
+::-webkit-scrollbar-thumb:horizontal {
+  background-color: var(--pharma-scrollbar-thumb);
+  border-radius: 9999px;
+  border: 1.5px solid var(--pharma-scrollbar-track);
+  background-clip: padding-box;
+  min-height: 36px;
+  min-width: 36px;
 }
 
-::-webkit-scrollbar-thumb:active {
-  background: #043862;
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:vertical:hover,
+::-webkit-scrollbar-thumb:horizontal:hover {
+  background-color: var(--pharma-scrollbar-thumb-hover);
 }
 
-.dark::-webkit-scrollbar-track,
-.dark ::-webkit-scrollbar-track {
-  background: rgba(148, 163, 184, 0.14);
+::-webkit-scrollbar-thumb:active,
+::-webkit-scrollbar-thumb:vertical:active,
+::-webkit-scrollbar-thumb:horizontal:active {
+  background-color: var(--pharma-scrollbar-thumb-active);
 }
 
-.dark::-webkit-scrollbar-thumb,
-.dark ::-webkit-scrollbar-thumb {
-  background: #075A9C;
-}
-
-.dark::-webkit-scrollbar-thumb:hover,
-.dark ::-webkit-scrollbar-thumb:hover {
-  background: #0c72c4;
-}
-
-.dark::-webkit-scrollbar-thumb:active,
-.dark ::-webkit-scrollbar-thumb:active {
-  background: #0e82df;
+::-webkit-scrollbar-corner {
+  background-color: var(--pharma-scrollbar-track);
 }
 
 /* Fallback for browsers without ::-webkit-scrollbar support (e.g., Firefox) */
 @supports not selector(::-webkit-scrollbar) {
+  html,
+  body,
   * {
-    scrollbar-color: #075A9C #edf2f7;
-  }
-
-  .dark,
-  .dark * {
-    scrollbar-color: #075A9C rgba(148, 163, 184, 0.14);
+    scrollbar-color: var(--pharma-scrollbar-thumb) var(--pharma-scrollbar-track);
+    scrollbar-width: thin;
   }
 }
 
