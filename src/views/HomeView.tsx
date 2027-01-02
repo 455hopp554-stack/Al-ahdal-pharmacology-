@@ -126,20 +126,28 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
     <div className="space-y-8">
       {/* Header / Quick Launch Section */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-8">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
-          <div className="space-y-2 max-w-2xl min-w-0">
-            <p className="text-xs font-semibold text-sky-700 dark:text-sky-400">
-              Pharmacology – Drug Encyclopedia
-            </p>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight text-balance">
-              موسوعتك الدوائية الشخصية المرجعية
+        <div className="flex flex-col items-center gap-4 sm:gap-5">
+          <div className="w-full flex flex-col items-center gap-3.5 sm:gap-4 min-w-0">
+            <h1 className="w-full max-w-2xl rounded-2xl bg-gradient-to-l from-[#E4EAF3] to-[#D6DFEC] dark:from-slate-800/90 dark:to-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 px-5 sm:px-8 py-3 sm:py-4 flex items-center justify-center gap-3 sm:gap-4 text-center shadow-xs">
+              <span className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white leading-snug break-words">
+                الموسوعة الدوائية الشخصية
+              </span>
+              <span
+                aria-hidden="true"
+                className="h-7 sm:h-8 w-px bg-slate-500/50 dark:bg-slate-500 shrink-0"
+              />
+              <BookOpen
+                className="w-7 h-7 sm:w-8 sm:h-8 text-[#0277C2] dark:text-sky-400 shrink-0"
+                strokeWidth={2.2}
+                aria-hidden="true"
+              />
             </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            <p className="max-w-xl text-center text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed text-balance">
               نظم التصنيفات الدوائية بشكل هرمي غير محدود، وثّق الأدوية بصورها وتداخلاتها وملاحظاتك الصيدلانية، واستفد من نظام البدائل الذكي دون اتصال بالإنترنت.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0 lg:shrink-0">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 min-w-0 w-full">
             <button
               type="button"
               onClick={onAddCategory}
