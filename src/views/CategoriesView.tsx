@@ -10,6 +10,7 @@ import {
   FolderTree,
   Link2,
   MoveRight,
+  Pill,
   Plus,
   Trash2,
   Unlink,
@@ -626,13 +627,11 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-            نظام التصنيفات الدوائية الهرمي
+        <div className="w-full sm:w-auto shrink-0">
+          <h1 className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-6 py-2.5 sm:py-3 rounded-2xl bg-[#0077C2] dark:bg-sky-700 text-white text-2xl sm:text-[1.7rem] font-extrabold leading-tight shadow-sm whitespace-nowrap">
+            <span>التصنيفات الدوائية</span>
+            <Pill className="w-6 h-6 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.25} aria-hidden="true" />
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            نظّم الأدوية في 5 مستويات متدرجة (الشامل ← الفرعي ← العميق ← الأدق ← التفصيلي) مع أيقونات هوية مستقلة
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
