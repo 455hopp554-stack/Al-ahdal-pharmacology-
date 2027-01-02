@@ -9,6 +9,7 @@ import {
   FolderPlus,
   FolderTree,
   Link2,
+  MoveRight,
   Plus,
   Trash2,
   Unlink,
@@ -67,6 +68,12 @@ interface CategoriesViewProps {
   onCreateCategory: (parentId: string | null, levelMode?: CategoryLevelMode) => void;
   onEditCategory: (category: Category) => void;
   onMoveCategory: (category: Category) => void;
+  onMoveSelectedDrugs?: (
+    sourceCategory: Category,
+    drugIds: string[],
+    includeSubcategories: boolean
+  ) => void;
+  selectionResetToken?: number;
   onCopyCategory?: (category: Category) => void;
   onDeleteCategory: (category: Category) => void;
   onReorderCategory: (categoryId: string, direction: 'up' | 'down') => void | Promise<void>;
@@ -91,6 +98,8 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   onCreateCategory,
   onEditCategory,
   onMoveCategory,
+  onMoveSelectedDrugs,
+  selectionResetToken = 0,
   onCopyCategory,
   onDeleteCategory,
   onReorderCategory,
@@ -107,6 +116,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   const [legacyReviewOpen, setLegacyReviewOpen] = useState(false);
   const [linkStatusMsg, setLinkStatusMsg] = useState('');
   const [visibleDrugsLimit, setVisibleDrugsLimit] = useState(CATEGORY_DRUGS_PAGE_SIZE);
+  const [selectedDrugIds, setSelectedDrugIds] = useState<Set<string>>(() => new Set());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem(
@@ -326,6 +336,69 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   useEffect(() => {
     setVisibleDrugsLimit(CATEGORY_DRUGS_PAGE_SIZE);
   }, [selectedCategoryId, includeSubcategories]);
+
+  // Never auto-select drugs when entering a category; clear stale selections after category switch or confirmed move
+  useEffect(() => {
+    setSelectedDrugIds(new Set());
+  }, [selectedCategoryId, selectionResetToken]);
+
+  // Prune IDs that are no longer visible in the current filtered list (e.g. after unlinking or toggling subcategories)
+  useEffect(() => {
+    setSelectedDrugIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validIds = new Set(filteredDrugs.map((d) => d.id));
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [filteredDrugs]);
+
+  const currentScopeCategoryIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!selectedCategoryId) return ids;
+    ids.add(selectedCategoryId);
+    if (includeSubcategories) {
+      const desc = getDescendantCategoryIds(selectedCategoryId, categories);
+      desc.forEach((id) => ids.add(id));
+    }
+    return ids;
+  }, [selectedCategoryId, includeSubcategories, categories]);
+
+  const resolveDrugCategoryIdInScope = (drug: DrugFull): string | null => {
+    if (!selectedCategoryId) return null;
+    const drugCats = getAllDrugCategoryIds(drug);
+    if (drugCats.includes(selectedCategoryId)) return selectedCategoryId;
+    if (includeSubcategories) {
+      const matched = drugCats.find((cid) => currentScopeCategoryIds.has(cid));
+      if (matched) return matched;
+    }
+    return selectedCategoryId;
+  };
+
+  const toggleSelectDrug = (drugId: string) => {
+    setSelectedDrugIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(drugId)) next.delete(drugId);
+      else next.add(drugId);
+      return next;
+    });
+  };
+
+  const handleSelectAllFilteredDrugs = () => {
+    setSelectedDrugIds(new Set(filteredDrugs.map((d) => d.id)));
+  };
+
+  const handleClearSelectedDrugs = () => {
+    setSelectedDrugIds(new Set());
+  };
+
+  const selectedCountInView = selectedDrugIds.size;
+  const allFilteredDrugsSelected =
+    filteredDrugs.length > 0 && selectedCountInView === filteredDrugs.length;
 
   const visibleFilteredDrugs = useMemo(
     () =>
@@ -911,6 +984,9 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                   onOpenDrug={(drugId) => onOpenDrug(drugId, selectedCategory.id)}
                   onOpenCategory={onSelectCategory}
                   onUnlinkDrugFromCategory={(drug, cid) => void handleUnlinkDrugFromCategory(drug, cid)}
+                  selectable={Boolean(onMoveSelectedDrugs)}
+                  selectedDrugIds={selectedDrugIds}
+                  onToggleSelectDrug={toggleSelectDrug}
                   className="pt-3 border-t border-slate-100 dark:border-slate-800"
                 />
               </div>
@@ -1135,6 +1211,52 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
               )}
             </div>
 
+            {selectedCategory && filteredDrugs.length > 0 && onMoveSelectedDrugs && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={allFilteredDrugsSelected}
+                    onClick={handleSelectAllFilteredDrugs}
+                    className="px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-xs font-semibold disabled:opacity-45 cursor-pointer"
+                  >
+                    تحديد الكل ({filteredDrugs.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedCountInView === 0}
+                    onClick={handleClearSelectedDrugs}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold disabled:opacity-45 cursor-pointer"
+                  >
+                    إلغاء التحديد
+                  </button>
+                  {selectedCountInView > 0 && (
+                    <span className="text-xs font-bold text-sky-700 dark:text-sky-300 tabular-nums px-1">
+                      تم تحديد {selectedCountInView}
+                    </span>
+                  )}
+                </div>
+
+                {selectedCountInView > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onMoveSelectedDrugs(
+                        selectedCategory,
+                        Array.from(selectedDrugIds),
+                        includeSubcategories
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+                    aria-label={`نقل الأدوية المحددة (${selectedCountInView})`}
+                  >
+                    <MoveRight className="w-3.5 h-3.5" />
+                    <span>نقل المحدد ({selectedCountInView})</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {filteredDrugs.length === 0 ? (
               <div className="p-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-3">
                 <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -1152,23 +1274,34 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
             ) : (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {visibleFilteredDrugs.map((drug) => (
-                    <DrugCard
-                      key={drug.id}
-                      drug={drug}
-                      categories={categories}
-                      isCompared={compareIdSet.has(drug.id)}
-                      onOpen={(drugId) => onOpenDrug(drugId, selectedCategoryId)}
-                      onOpenFullSheet={onOpenFullSheet}
-                      onToggleFavorite={onToggleFavorite}
-                      onToggleCompare={onToggleCompare}
-                      onToggleMarketAvailable={onToggleMarketAvailable}
-                      otherCategoriesCount={otherCopyCountMap.get(drug.id) || 0}
-                      allDrugs={drugs}
-                      currentCategoryId={selectedCategoryId}
-                      onOpenCategory={onSelectCategory}
-                    />
-                  ))}
+                  {visibleFilteredDrugs.map((drug) => {
+                    const matchedCatId = resolveDrugCategoryIdInScope(drug);
+                    return (
+                      <DrugCard
+                        key={drug.id}
+                        drug={drug}
+                        categories={categories}
+                        isCompared={compareIdSet.has(drug.id)}
+                        onOpen={(drugId) => onOpenDrug(drugId, selectedCategoryId)}
+                        onOpenFullSheet={onOpenFullSheet}
+                        onToggleFavorite={onToggleFavorite}
+                        onToggleCompare={onToggleCompare}
+                        onToggleMarketAvailable={onToggleMarketAvailable}
+                        checkboxSelectOnly={Boolean(selectedCategory && onMoveSelectedDrugs)}
+                        isBulkSelected={selectedDrugIds.has(drug.id)}
+                        onToggleBulkSelect={toggleSelectDrug}
+                        onRemoveFromCategory={
+                          selectedCategory && matchedCatId
+                            ? (d, _cid) => void handleUnlinkDrugFromCategory(d, matchedCatId)
+                            : undefined
+                        }
+                        otherCategoriesCount={otherCopyCountMap.get(drug.id) || 0}
+                        allDrugs={drugs}
+                        currentCategoryId={matchedCatId || selectedCategoryId}
+                        onOpenCategory={onSelectCategory}
+                      />
+                    );
+                  })}
                 </div>
                 {remainingFilteredCount > 0 && (
                   <div ref={loadMoreCatRef} className="flex justify-center py-2">

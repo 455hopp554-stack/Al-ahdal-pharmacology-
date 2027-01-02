@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { FileText, Image as ImageIcon, Unlink } from 'lucide-react';
+import { CheckSquare, FileText, Image as ImageIcon, Square, Unlink } from 'lucide-react';
 import type { Category, DrugFull } from '../types/pharmacology';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
 import { isDrugInCategory } from '../utils/multiCategoryDrug';
@@ -14,6 +14,9 @@ interface CategoryDirectDrugsListProps {
   onOpenDrug: (drugId: string) => void;
   onOpenCategory?: (categoryId: string) => void;
   onUnlinkDrugFromCategory?: (drug: DrugFull, categoryId: string) => void;
+  selectable?: boolean;
+  selectedDrugIds?: Set<string>;
+  onToggleSelectDrug?: (drugId: string) => void;
   className?: string;
 }
 
@@ -25,6 +28,9 @@ interface CategoryDrugRowProps {
   onOpenDrug: (drugId: string) => void;
   onOpenCategory?: (categoryId: string) => void;
   onUnlinkDrugFromCategory?: (drug: DrugFull, categoryId: string) => void;
+  selectable?: boolean;
+  isSelected?: boolean;
+  onToggleSelectDrug?: (drugId: string) => void;
 }
 
 const DIRECT_DRUGS_PAGE_SIZE = 24;
@@ -38,6 +44,9 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(
     onOpenDrug,
     onOpenCategory,
     onUnlinkDrugFromCategory,
+    selectable = false,
+    isSelected = false,
+    onToggleSelectDrug,
   }) => {
   const images = Array.isArray(drug.images) ? drug.images : [];
   const validImages = images.filter((img) => Boolean(img?.blob));
@@ -82,9 +91,34 @@ const CategoryDrugRow: React.FC<CategoryDrugRowProps> = React.memo(
   const showThumbnail = Boolean(primaryImage?.blob && !imageBroken);
 
   return (
-    <div className="w-full h-auto min-h-[44px] px-3 py-2.5 rounded-xl border border-[#DEC4AE] bg-[#F7EFE8] hover:bg-[#EFE2D5] text-[#4E3422] dark:border-[#6A4A35] dark:bg-[#3A281C]/75 dark:hover:bg-[#4A3324] dark:text-[#F5E6D8] flex items-start justify-between gap-2.5 transition-colors">
+    <div
+      className={`w-full h-auto min-h-[44px] px-3 py-2.5 rounded-xl border flex items-start justify-between gap-2.5 transition-colors ${
+        selectable && isSelected
+          ? 'border-sky-500 ring-1 ring-sky-500/35 bg-sky-50/90 text-slate-900 dark:border-sky-400 dark:bg-sky-950/55 dark:text-slate-100'
+          : 'border-[#DEC4AE] bg-[#F7EFE8] hover:bg-[#EFE2D5] text-[#4E3422] dark:border-[#6A4A35] dark:bg-[#3A281C]/75 dark:hover:bg-[#4A3324] dark:text-[#F5E6D8]'
+      }`}
+    >
       {/* Main Clickable Area -> Opens Drug File */}
       <div className="min-w-0 flex-1 flex items-start gap-2 ltr:order-last rtl:order-first">
+        {selectable && onToggleSelectDrug && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelectDrug(drug.id);
+            }}
+            aria-pressed={isSelected}
+            aria-label={isSelected ? `إلغاء تحديد ${scientificTitle}` : `تحديد ${scientificTitle}`}
+            title={isSelected ? 'إلغاء التحديد' : 'تحديد الدواء'}
+            className={`mt-0.5 w-6 h-6 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+              isSelected
+                ? 'bg-sky-600 text-white border-sky-600'
+                : 'bg-white/90 dark:bg-slate-900/70 text-slate-400 border-[#C9A88C] dark:border-[#7B563D] hover:border-sky-500 hover:text-sky-600'
+            }`}
+          >
+            {isSelected ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+          </button>
+        )}
         <button
           type="button"
           onClick={(e) => {
@@ -212,6 +246,9 @@ const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
   onOpenDrug,
   onOpenCategory,
   onUnlinkDrugFromCategory,
+  selectable = false,
+  selectedDrugIds,
+  onToggleSelectDrug,
   className = '',
 }) => {
   const [visibleLimit, setVisibleLimit] = useState(DIRECT_DRUGS_PAGE_SIZE);
@@ -252,6 +289,9 @@ const CategoryDirectDrugsListInner: React.FC<CategoryDirectDrugsListProps> = ({
             onOpenDrug={onOpenDrug}
             onOpenCategory={onOpenCategory}
             onUnlinkDrugFromCategory={onUnlinkDrugFromCategory}
+            selectable={selectable}
+            isSelected={Boolean(selectedDrugIds?.has(drug.id))}
+            onToggleSelectDrug={onToggleSelectDrug}
           />
         ))}
         {remainingCount > 0 && (

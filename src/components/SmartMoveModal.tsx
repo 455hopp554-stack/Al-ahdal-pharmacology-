@@ -104,6 +104,9 @@ interface SmartMoveModalProps {
   sourceCategory: Category | null;
   categories: Category[];
   drugs: DrugFull[];
+  initialMode?: SmartMoveMode;
+  preselectedDrugIds?: string[];
+  includeSubcategories?: boolean;
   onClose: () => void;
   onSuccess: (info: SmartMoveSuccessInfo) => Promise<void> | void;
 }
@@ -113,6 +116,9 @@ export const SmartMoveModal: React.FC<SmartMoveModalProps> = ({
   sourceCategory,
   categories,
   drugs,
+  initialMode,
+  preselectedDrugIds,
+  includeSubcategories = false,
   onClose,
   onSuccess,
 }) => {
@@ -131,13 +137,23 @@ export const SmartMoveModal: React.FC<SmartMoveModalProps> = ({
   const drugSearchRef = useRef<HTMLInputElement | null>(null);
   const targetSearchRef = useRef<HTMLInputElement | null>(null);
 
+  const isDirectPreselectedDrugsMove = Boolean(
+    initialMode === 'drugs-only' && preselectedDrugIds && preselectedDrugIds.length > 0
+  );
+
   // Reset modal completely on every open
   useEffect(() => {
     if (!open || !sourceCategory) return;
-    setStep('choose-mode');
-    setMode(null);
+    if (initialMode === 'drugs-only' && preselectedDrugIds && preselectedDrugIds.length > 0) {
+      setStep('select-target');
+      setMode('drugs-only');
+      setSelectedDrugIds(new Set(preselectedDrugIds));
+    } else {
+      setStep('choose-mode');
+      setMode(null);
+      setSelectedDrugIds(new Set());
+    }
     setDrugQuery('');
-    setSelectedDrugIds(new Set());
     setTargetQuery('');
     setSelectedTargetKey('');
     setShowAllConfirmDrugs(false);
@@ -156,7 +172,7 @@ export const SmartMoveModal: React.FC<SmartMoveModalProps> = ({
       cur = cur.parentId ? byId.get(cur.parentId) : undefined;
     }
     setExpandedIds(initialExpanded);
-  }, [open, sourceCategory, categories]);
+  }, [open, sourceCategory, categories, initialMode, preselectedDrugIds]);
 
   // Escape key closes safely when not submitting
   useEffect(() => {
@@ -318,9 +334,18 @@ export const SmartMoveModal: React.FC<SmartMoveModalProps> = ({
       resolvedTargetId,
       Array.from(selectedDrugIds),
       categories,
-      drugs
+      drugs,
+      { includeSubcategories }
     );
-  }, [sourceCategory, mode, resolvedTargetId, selectedDrugIds, categories, drugs]);
+  }, [
+    sourceCategory,
+    mode,
+    resolvedTargetId,
+    selectedDrugIds,
+    categories,
+    drugs,
+    includeSubcategories,
+  ]);
 
   const alreadyInTargetSet = useMemo(
     () => new Set(drugsOnlyPlan?.alreadyInTargetDrugIds || []),
@@ -458,7 +483,8 @@ export const SmartMoveModal: React.FC<SmartMoveModalProps> = ({
         const res = await moveDrugsBetweenCategories(
           sourceCategory.id,
           resolvedTargetId,
-          Array.from(selectedDrugIds)
+          Array.from(selectedDrugIds),
+          { includeSubcategories }
         );
         if (res.movedCount === 0 && res.skippedAlreadyInTargetCount > 0) {
           message = `جميع الأدوية المحددة (${res.skippedAlreadyInTargetCount}) موجودة بالفعل في التصنيف المستهدف، ولم يتم إنشاء أي تكرار.`;
@@ -1216,7 +1242,8 @@ export const SmartMoveModal: React.FC<SmartMoveModalProps> = ({
         {/* Footer */}
         <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0 bg-slate-50/60 dark:bg-slate-900/80">
           <div className="flex items-center gap-2">
-            {step !== 'choose-mode' && (
+            {step !== 'choose-mode' &&
+              !(isDirectPreselectedDrugsMove && step === 'select-target') && (
               <button
                 type="button"
                 disabled={submitting}

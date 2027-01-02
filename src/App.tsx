@@ -165,6 +165,7 @@ import { BarcodePrintPortal } from './components/RealBarcodeDisplay';
 import { EmergencyPrintPortal } from './components/EmergencyPrintPortal';
 import type { CategoryLevelMode, CategoryModalState } from './components/CategoryModal';
 import type { SmartEntryApplyPayload } from './components/SmartDrugEntryModal';
+import type { SmartMoveMode } from './utils/smartMove';
 import { VoiceSearchButton } from './components/VoiceSearchButton';
 import { HomeView } from './views/HomeView';
 import { CategoriesView } from './views/CategoriesView';
@@ -668,7 +669,13 @@ export default function App() {
 
   const [categoryModal, setCategoryModal] = useState<CategoryModalState>(null);
   const [copyCategoryTarget, setCopyCategoryTarget] = useState<Category | null>(null);
-  const [smartMoveTarget, setSmartMoveTarget] = useState<Category | null>(null);
+  const [smartMoveTarget, setSmartMoveTarget] = useState<{
+    category: Category;
+    initialMode?: SmartMoveMode;
+    preselectedDrugIds?: string[];
+    includeSubcategories?: boolean;
+  } | null>(null);
+  const [moveSelectionResetToken, setMoveSelectionResetToken] = useState(0);
   const [scannerOpen, setScannerOpen] = useState(false);
   // Keep transient smart-entry modal closed on cold startup so a modal never traps launch;
   // any in-progress smart draft remains safely stored and auto-restores when reopened.
@@ -2342,7 +2349,19 @@ export default function App() {
     []
   );
   const handleMoveCategory = useCallback(
-    (category: Category) => setSmartMoveTarget(category),
+    (category: Category) => setSmartMoveTarget({ category }),
+    []
+  );
+  const handleMoveSelectedDrugs = useCallback(
+    (category: Category, drugIds: string[], includeSubcategories: boolean) => {
+      if (drugIds.length === 0) return;
+      setSmartMoveTarget({
+        category,
+        initialMode: 'drugs-only',
+        preselectedDrugIds: drugIds,
+        includeSubcategories,
+      });
+    },
     []
   );
   const handleCopyCategory = useCallback(
@@ -3110,6 +3129,8 @@ export default function App() {
                   onCreateCategory={handleCreateCategoryInTree}
                   onEditCategory={handleEditCategory}
                   onMoveCategory={handleMoveCategory}
+                  onMoveSelectedDrugs={handleMoveSelectedDrugs}
+                  selectionResetToken={moveSelectionResetToken}
                   onCopyCategory={handleCopyCategory}
                   onDeleteCategory={handleDeleteCategory}
                   onReorderCategory={handleReorderCategory}
@@ -3562,12 +3583,18 @@ export default function App() {
           <Suspense fallback={<ModalLoadingFallback onClose={() => setSmartMoveTarget(null)} />}>
             <SmartMoveModal
               open={Boolean(smartMoveTarget)}
-              sourceCategory={smartMoveTarget}
+              sourceCategory={smartMoveTarget.category}
+              initialMode={smartMoveTarget.initialMode}
+              preselectedDrugIds={smartMoveTarget.preselectedDrugIds}
+              includeSubcategories={smartMoveTarget.includeSubcategories}
               categories={snapshot.categories}
               drugs={snapshot.drugs}
               onClose={() => setSmartMoveTarget(null)}
               onSuccess={async (info) => {
                 await refreshData();
+                if (info.mode === 'drugs-only') {
+                  setMoveSelectionResetToken((t) => t + 1);
+                }
                 setUndoToast(info.message);
               }}
             />

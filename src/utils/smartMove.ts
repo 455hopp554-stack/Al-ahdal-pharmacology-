@@ -262,10 +262,12 @@ export function planMoveDrugsOnly(
   targetCategoryId: string,
   selectedDrugIds: string[],
   categories: Category[],
-  drugs: Array<Pick<Drug, 'id' | 'categoryId' | 'linkedCategoryIds' | 'genericName' | 'brandName'>>
+  drugs: Array<Pick<Drug, 'id' | 'categoryId' | 'linkedCategoryIds' | 'genericName' | 'brandName'>>,
+  options?: { includeSubcategories?: boolean }
 ): DrugsOnlyMovePlan {
   const sourceId = (sourceCategoryId || '').trim();
   const targetId = (targetCategoryId || '').trim();
+  const includeSubcategories = Boolean(options?.includeSubcategories);
 
   if (!sourceId || !targetId) {
     return {
@@ -335,6 +337,10 @@ export function planMoveDrugsOnly(
     };
   }
 
+  const descendants = includeSubcategories
+    ? collectDescendantCategoryIds(sourceId, categories)
+    : new Set<string>();
+
   const drugById = new Map(drugs.map((d) => [d.id, d]));
   const drugUpdates: DrugCategoryUpdatePlan[] = [];
   const alreadyInTargetDrugIds: string[] = [];
@@ -348,7 +354,15 @@ export function planMoveDrugsOnly(
     }
 
     const directCats = getAllDrugCategoryIds(drug);
-    if (!directCats.includes(sourceId)) {
+    // Prefer removing ONLY `sourceId` when the drug is directly linked there.
+    // Otherwise (when viewing subcategories), remove only matched descendant category IDs in scope.
+    const removeIds = directCats.includes(sourceId)
+      ? [sourceId]
+      : includeSubcategories
+        ? directCats.filter((cid) => descendants.has(cid) && cid !== targetId)
+        : [];
+
+    if (removeIds.length === 0) {
       notInSourceDrugIds.push(drugId);
       continue;
     }
@@ -358,14 +372,15 @@ export function planMoveDrugsOnly(
       continue;
     }
 
+    const removeSet = new Set(removeIds);
     const prevPrimary = (drug.categoryId || '').trim() || null;
     const prevLinked = normalizeLinkedCategoryIds(prevPrimary, drug.linkedCategoryIds);
-    const otherCats = directCats.filter((cid) => cid !== sourceId);
+    const otherCats = directCats.filter((cid) => !removeSet.has(cid));
 
     let nextPrimary: string | null;
     let nextPool: string[];
 
-    if (prevPrimary === sourceId) {
+    if (prevPrimary && removeSet.has(prevPrimary)) {
       // Source was the primary category: replace cleanly with target, keep all secondary links
       nextPrimary = targetId;
       nextPool = [...otherCats];

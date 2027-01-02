@@ -9,6 +9,7 @@ import {
   Info,
   Square,
   Store,
+  Unlink,
 } from 'lucide-react';
 import type { Category, DrugFull } from '../types/pharmacology';
 import { BlobImage } from './BlobImage';
@@ -27,8 +28,12 @@ interface DrugCardProps {
   onToggleCompare: (drugId: string) => void;
   onToggleMarketAvailable?: (drugId: string) => void;
   bulkSelectMode?: boolean;
+  /** Shows an independent checkbox on the right side (RTL) while keeping card/title click opening the drug file. */
+  checkboxSelectOnly?: boolean;
   isBulkSelected?: boolean;
   onToggleBulkSelect?: (drugId: string) => void;
+  /** Removes the drug from ONLY the current category (never deletes the drug file or other links). */
+  onRemoveFromCategory?: (drug: DrugFull, categoryId: string) => void;
   otherCategoriesCount?: number;
   allDrugs?: DrugFull[];
   currentCategoryId?: string | null;
@@ -45,8 +50,10 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
   onToggleCompare,
   onToggleMarketAvailable,
   bulkSelectMode = false,
+  checkboxSelectOnly = false,
   isBulkSelected = false,
   onToggleBulkSelect,
+  onRemoveFromCategory,
   otherCategoriesCount = 0,
   allDrugs,
   currentCategoryId,
@@ -130,7 +137,7 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
     (tradeName.length > 22 || displayStrength.length > 18);
 
   const handleOpenOrSelect = () => {
-    if (bulkSelectMode && onToggleBulkSelect) {
+    if (bulkSelectMode && !checkboxSelectOnly && onToggleBulkSelect) {
       onToggleBulkSelect(drug.id);
     } else {
       onOpen(drug.id);
@@ -145,18 +152,42 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
   };
 
   const showThumbnail = Boolean(primaryImage?.blob && !imageBroken);
+  const showCardSelectedRing = (bulkSelectMode || checkboxSelectOnly) && isBulkSelected;
 
   return (
     <article
       className={`group bg-white dark:bg-slate-900 border rounded-2xl overflow-hidden transition-colors duration-150 flex flex-col h-auto ${
-        bulkSelectMode && isBulkSelected
+        showCardSelectedRing
           ? 'border-sky-500 ring-2 ring-sky-500/30 dark:border-sky-400'
           : 'border-slate-200 dark:border-slate-800 hover:border-sky-500/60 dark:hover:border-sky-400/50'
       }`}
     >
       <div className="p-4 flex-1 flex flex-col gap-3">
-        {/* Top Row: Category hierarchy + open file / bulk controls */}
+        {/* Top Row: Independent right checkbox (RTL) + Category hierarchy + open file / bulk controls */}
         <div className="flex items-start justify-between gap-2 min-w-0">
+          {checkboxSelectOnly && onToggleBulkSelect && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleBulkSelect(drug.id);
+              }}
+              aria-pressed={isBulkSelected}
+              aria-label={isBulkSelected ? `إلغاء تحديد ${scientificTitle}` : `تحديد ${scientificTitle}`}
+              title={isBulkSelected ? 'إلغاء التحديد' : 'تحديد الدواء'}
+              className={`mt-0.5 w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                isBulkSelected
+                  ? 'bg-sky-600 text-white border-sky-600'
+                  : 'bg-white dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 border-slate-300 dark:border-slate-600 hover:border-sky-500 hover:text-sky-600'
+              }`}
+            >
+              {isBulkSelected ? (
+                <CheckSquare className="w-4 h-4" />
+              ) : (
+                <Square className="w-4 h-4" />
+              )}
+            </button>
+          )}
           <div className="min-w-0 flex-1 space-y-1.5">
             <CategoryHierarchyBadges
               categoryId={currentCategoryId !== undefined && currentCategoryId ? currentCategoryId : drug.categoryId}
@@ -190,7 +221,7 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {bulkSelectMode && onToggleBulkSelect && (
+            {bulkSelectMode && !checkboxSelectOnly && onToggleBulkSelect && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -427,22 +458,39 @@ const DrugCardInner: React.FC<DrugCardProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleCompare(drug.id);
-          }}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-            isCompared
-              ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-          aria-label={isCompared ? 'إزالة من المقارنة' : 'إضافة للمقارنة'}
-        >
-          <GitCompareArrows className="w-3.5 h-3.5" />
-          <span>{isCompared ? 'في المقارنة' : 'مقارنة'}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {onRemoveFromCategory && currentCategoryId && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveFromCategory(drug, currentCategoryId);
+              }}
+              className="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/35 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="إزالة الدواء من هذا التصنيف فقط دون حذف ملفه أو بقية التصنيفات المرتبطة"
+              aria-label={`إزالة ${scientificTitle} من هذا التصنيف فقط`}
+            >
+              <Unlink className="w-3.5 h-3.5" />
+              <span>إزالة</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCompare(drug.id);
+            }}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              isCompared
+                ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            aria-label={isCompared ? 'إزالة من المقارنة' : 'إضافة للمقارنة'}
+          >
+            <GitCompareArrows className="w-3.5 h-3.5" />
+            <span>{isCompared ? 'في المقارنة' : 'مقارنة'}</span>
+          </button>
+        </div>
       </div>
     </article>
   );

@@ -1492,7 +1492,8 @@ export async function moveCategoryOnly(
 export async function moveDrugsBetweenCategories(
   sourceCategoryId: string,
   targetCategoryId: string,
-  selectedDrugIds: string[]
+  selectedDrugIds: string[],
+  options?: { includeSubcategories?: boolean }
 ): Promise<{
   movedCount: number;
   skippedAlreadyInTargetCount: number;
@@ -1511,7 +1512,8 @@ export async function moveDrugsBetweenCategories(
       targetCategoryId,
       selectedDrugIds,
       allCategories,
-      allDrugs
+      allDrugs,
+      options
     );
     if (!plan.valid) {
       throw new Error(plan.error || 'تعذر نقل الأدوية المحددة.');
