@@ -463,7 +463,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
         <div
           className={`flex items-start justify-between gap-2 px-2 py-2 rounded-lg text-sm transition-colors ${
             isSelected
-              ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 font-semibold'
+              ? 'bg-[#D6EAF8] dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 font-semibold'
               : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
           }`}
         >
@@ -519,7 +519,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                         style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
                         className={`text-[13px] sm:text-sm font-semibold leading-snug whitespace-normal break-words [overflow-wrap:anywhere] ${
                           isSelected
-                            ? 'text-sky-800 dark:text-sky-300'
+                            ? 'text-sky-900 dark:text-sky-200'
                             : 'text-slate-900 dark:text-slate-100'
                         }`}
                       >
@@ -531,7 +531,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                         dir="rtl"
                         className={`text-[11px] font-normal mt-0.5 leading-snug whitespace-normal break-words [overflow-wrap:anywhere] ${
                           isSelected
-                            ? 'text-sky-700/80 dark:text-sky-300/80'
+                            ? 'text-sky-800/90 dark:text-sky-300/90'
                             : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
@@ -741,7 +741,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
             onClick={() => onSelectCategory(null)}
             className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors ${
               selectedCategoryId === null
-                ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 font-semibold'
+                ? 'bg-[#D6EAF8] dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 font-semibold'
                 : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
             }`}
           >
