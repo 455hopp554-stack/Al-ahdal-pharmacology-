@@ -26,23 +26,60 @@
   }
 }
 
-/* Custom scrollbar for clean clinical tables and sidebars */
+/* Custom scrollbar for all pages, tables, sidebars, and inner scrollable containers */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: #edf2f7;
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
+  background: #075A9C;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.55);
+  background: #05467A;
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: #043862;
+}
+
+.dark::-webkit-scrollbar-track,
+.dark ::-webkit-scrollbar-track {
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.dark::-webkit-scrollbar-thumb,
+.dark ::-webkit-scrollbar-thumb {
+  background: #075A9C;
+}
+
+.dark::-webkit-scrollbar-thumb:hover,
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #0c72c4;
+}
+
+.dark::-webkit-scrollbar-thumb:active,
+.dark ::-webkit-scrollbar-thumb:active {
+  background: #0e82df;
+}
+
+/* Fallback for browsers without ::-webkit-scrollbar support (e.g., Firefox) */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-color: #075A9C #edf2f7;
+  }
+
+  .dark,
+  .dark * {
+    scrollbar-color: #075A9C rgba(148, 163, 184, 0.14);
+  }
 }
 
 /* Print / PDF Drug Card Styles */
