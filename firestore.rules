@@ -103,7 +103,7 @@ service cloud.firestore {
 
     function isValidCategory(data, categoryId, userId) {
       return data.keys().hasAll(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'order', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'linkGroupId', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'medicalInfo', 'medicalInfoChunkCount', 'icon', 'parentId', 'order', 'linkGroupId', 'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'])
         && data.id == categoryId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
@@ -111,6 +111,8 @@ service cloud.firestore {
         && data.nameEn is string && data.nameEn.size() <= 300
         && data.description is string && data.description.size() <= 2000
         && (data.get('fullDescChunkCount', null) == null || (data.fullDescChunkCount is number && data.fullDescChunkCount >= 0 && data.fullDescChunkCount <= 40))
+        && isOptString(data.get('medicalInfo', null), 2000)
+        && (data.get('medicalInfoChunkCount', null) == null || (data.medicalInfoChunkCount is number && data.medicalInfoChunkCount >= 0 && data.medicalInfoChunkCount <= 40))
         && isOptString(data.get('icon', null), 64)
         && isOptionalIdOrNull(data.get('parentId', null))
         && (!('linkGroupId' in data) || isOptionalIdOrNull(data.linkGroupId))
@@ -305,7 +307,7 @@ service cloud.firestore {
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && isValidId(data.assetId)
-        && data.kind in ['drug_image', 'note_attachment', 'gp_attachment', 'rich_image', 'category_desc']
+        && data.kind in ['drug_image', 'note_attachment', 'gp_attachment', 'rich_image', 'category_desc', 'category_med_info']
         && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex < 40
         && data.data is string && data.data.size() <= 650000
         && data.deleted is bool
@@ -850,7 +852,7 @@ service cloud.firestore {
           && hasValidServerTimestampsOnUpdate(incoming(), existing())
           && hasWorkspaceMasterGate(userId)
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'order', 'linkGroupId', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'medicalInfo', 'medicalInfoChunkCount', 'icon', 'parentId', 'order', 'linkGroupId', 'deleted', 'updatedAt', 'serverUpdatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['linkGroupId', 'updatedAt', 'serverUpdatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAt', 'serverUpdatedAt'])
           );

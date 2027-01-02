@@ -33,11 +33,16 @@ import type { CategoryLevelMode } from '../components/CategoryModal';
 import { CategoryHierarchyBadges } from '../components/CategoryHierarchyBadges';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { CategoryDirectDrugsList } from '../components/CategoryDirectDrugsList';
+import {
+  CategoryMedicalInfoPanel,
+  CategoryMedicalInfoToggle,
+} from '../components/CategoryMedicalInfoPanel';
 import { MultiCategoryStarBadge } from '../components/MultiCategoryStarBadge';
 import { LegacyCategoryLinksReviewModal } from '../components/LegacyCategoryLinksReviewModal';
 import { useConfirmDelete } from '../components/DoubleConfirmDeleteProvider';
 import { FormattedText } from '../components/FormattedText';
 import { sortDrugsMarketAvailableFirst } from '../utils/drugSorting';
+import { countPopulatedMedicalInfoSections } from '../utils/categoryMedicalInfo';
 import {
   buildCategoryPathLabel,
   buildOtherCategoryCopyCountMap,
@@ -117,6 +122,7 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   const [linkStatusMsg, setLinkStatusMsg] = useState('');
   const [visibleDrugsLimit, setVisibleDrugsLimit] = useState(CATEGORY_DRUGS_PAGE_SIZE);
   const [selectedDrugIds, setSelectedDrugIds] = useState<Set<string>>(() => new Set());
+  const [medicalInfoOpen, setMedicalInfoOpen] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem(
@@ -341,6 +347,11 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
   useEffect(() => {
     setSelectedDrugIds(new Set());
   }, [selectedCategoryId, selectionResetToken]);
+
+  // Comprehensive medical info panel stays hidden by default whenever opening or switching categories
+  useEffect(() => {
+    setMedicalInfoOpen(false);
+  }, [selectedCategoryId]);
 
   // Prune IDs that are no longer visible in the current filtered list (e.g. after unlinking or toggling subcategories)
   useEffect(() => {
@@ -815,15 +826,17 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                           resolveCategoryDisplayNames(selectedCategory);
                         return (
                           <div className="space-y-1 min-w-0 flex-1">
-                            {primary && (
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <h2
-                                  dir={primaryIsEnglish ? 'ltr' : 'rtl'}
-                                  style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
-                                  className="text-xl font-bold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
-                                >
-                                  {primary}
-                                </h2>
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
+                                {primary && (
+                                  <h2
+                                    dir={primaryIsEnglish ? 'ltr' : 'rtl'}
+                                    style={primaryIsEnglish ? { textAlign: 'right' } : undefined}
+                                    className="text-xl font-bold text-slate-900 dark:text-white leading-snug whitespace-normal break-words [overflow-wrap:anywhere]"
+                                  >
+                                    {primary}
+                                  </h2>
+                                )}
                                 <MultiCategoryStarBadge
                                   mode="category"
                                   categoryId={selectedCategory.id}
@@ -832,7 +845,14 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                                   size="md"
                                 />
                               </div>
-                            )}
+                              <CategoryMedicalInfoToggle
+                                open={medicalInfoOpen}
+                                populatedCount={countPopulatedMedicalInfoSections(
+                                  selectedCategory.medicalInfo
+                                )}
+                                onToggle={() => setMedicalInfoOpen((prev) => !prev)}
+                              />
+                            </div>
                             {secondary && (
                               <div
                                 dir="rtl"
@@ -931,6 +951,15 @@ const CategoriesViewInner: React.FC<CategoriesViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {medicalInfoOpen && (
+                  <CategoryMedicalInfoPanel
+                    key={selectedCategory.id}
+                    category={selectedCategory}
+                    onClosePanel={() => setMedicalInfoOpen(false)}
+                    onCategoryUpdated={() => onLinksChanged?.()}
+                  />
+                )}
 
                 {selectedLinkedSiblings.length > 0 && (
                   <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/90 dark:bg-sky-950/40 px-3.5 py-2.5 text-xs text-sky-950 dark:text-sky-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">

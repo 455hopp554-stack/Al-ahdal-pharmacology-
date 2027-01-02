@@ -5,6 +5,7 @@ import type {
   AlternativeMatchType,
   BarcodeSymbology,
   Category,
+  CategoryMedicalInfoSectionKey,
   ChangeFieldDiff,
   ChangeHistoryEntry,
   Drug,
@@ -1102,6 +1103,7 @@ export async function saveCategory(input: {
     parentId: input.parentId,
     order: existing ? existing.order : nextSiblingOrder,
     ...(existing?.linkGroupId ? { linkGroupId: existing.linkGroupId } : {}),
+    ...(existing?.medicalInfo ? { medicalInfo: existing.medicalInfo } : {}),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -1176,6 +1178,121 @@ export async function saveCategory(input: {
   }
 
   return category;
+}
+
+/**
+ * Updates ONE independent medical information section (symptoms, causes, diagnosis,
+ * treatment, or investigations) on a single category record without affecting any other
+ * section, category, or drug. Persists offline in IndexedDB, records history, queues cloud
+ * sync, and supports undo/redo.
+ */
+export async function saveCategoryMedicalInfoSection(
+  categoryId: string,
+  sectionKey: CategoryMedicalInfoSectionKey,
+  payload: { content: string; references?: string }
+): Promise<Category> {
+  const {
+    applyMedicalInfoSectionUpdate,
+    getMedicalInfoSectionMeta,
+  } = await import('../utils/categoryMedicalInfo');
+
+  const db = await getDB();
+  const existing = await db.get('categories', categoryId);
+  if (!existing) {
+    throw new Error('التصنيف غير موجود.');
+  }
+
+  const now = new Date().toISOString();
+  const nextMedicalInfo = applyMedicalInfoSectionUpdate(
+    existing.medicalInfo,
+    sectionKey,
+    payload.content,
+    payload.references || '',
+    now
+  );
+
+  const updated: Category = {
+    ...existing,
+    updatedAt: now,
+  };
+  if (nextMedicalInfo) {
+    updated.medicalInfo = nextMedicalInfo;
+  } else {
+    delete updated.medicalInfo;
+  }
+
+  await db.put('categories', updated);
+
+  const sectionMeta = getMedicalInfoSectionMeta(sectionKey);
+  const catLabel = existing.nameAr || existing.nameEn || 'التصنيف';
+  const hadSection = Boolean(nextMedicalInfo?.[sectionKey]);
+  const historyEntry: ChangeHistoryEntry = {
+    id: generateId(),
+    entityType: 'category',
+    entityId: updated.id,
+    entityName: catLabel,
+    action: 'update',
+    summary: hadSection
+      ? `تم تحديث قسم «${sectionMeta.labelAr}» في المعلومات الطبية للتصنيف «${catLabel}».`
+      : `تم مسح قسم «${sectionMeta.labelAr}» من المعلومات الطبية للتصنيف «${catLabel}».`,
+    timestamp: now,
+  };
+  await db.put('changeHistory', historyEntry);
+
+  await queueSyncEntries([
+    {
+      entityType: 'categories',
+      entityId: updated.id,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt: existing.updatedAt || null,
+    },
+    {
+      entityType: 'changeHistory',
+      entityId: historyEntry.id,
+      action: 'upsert',
+      updatedAt: now,
+      baseUpdatedAt: null,
+    },
+  ]);
+
+  if (!isUndoSuspended()) {
+    const prevSnapshot: Category = { ...existing };
+    const nextSnapshot: Category = { ...updated };
+    pushDbUndoEntry({
+      label: `تحديث «${sectionMeta.labelAr}» للتصنيف "${catLabel}"`,
+      undo: async () => {
+        const d = await getDB();
+        const ts = new Date().toISOString();
+        await d.put('categories', prevSnapshot);
+        await queueRestoredSyncEntries([
+          {
+            entityType: 'categories',
+            entityId: prevSnapshot.id,
+            action: 'upsert',
+            updatedAt: ts,
+            baseUpdatedAt: nextSnapshot.updatedAt,
+          },
+        ]);
+      },
+      redo: async () => {
+        const d = await getDB();
+        const ts = new Date().toISOString();
+        await d.put('categories', nextSnapshot);
+        await queueRestoredSyncEntries([
+          {
+            entityType: 'categories',
+            entityId: nextSnapshot.id,
+            action: 'upsert',
+            updatedAt: ts,
+            baseUpdatedAt: prevSnapshot.updatedAt,
+          },
+        ]);
+      },
+    });
+  }
+
+  return updated;
 }
 
 export function getDescendantCategoryIds(categoryId: string, allCategories: Category[]): Set<string> {

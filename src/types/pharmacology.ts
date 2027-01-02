@@ -21,6 +21,23 @@ export type AlternativeMatchType =
   | 'route_diff'
   | 'manual';
 
+export type CategoryMedicalInfoSectionKey =
+  | 'symptoms'
+  | 'causes'
+  | 'diagnosis'
+  | 'treatment'
+  | 'investigations';
+
+export interface CategoryMedicalInfoSection {
+  content: string;
+  references?: string;
+  updatedAt?: string;
+}
+
+export type CategoryMedicalInfo = Partial<
+  Record<CategoryMedicalInfoSectionKey, CategoryMedicalInfoSection>
+>;
+
 export interface Category {
   id: string;
   nameAr: string;
@@ -31,6 +48,8 @@ export interface Category {
   order: number;
   // Optional shared group ID linking multiple independent categories so their drug contents stay continuously synced with zero duplication.
   linkGroupId?: string;
+  // Optional comprehensive medical information organized into 5 independent pharmacist-authored sections.
+  medicalInfo?: CategoryMedicalInfo;
   createdAt: string;
   updatedAt: string;
 }

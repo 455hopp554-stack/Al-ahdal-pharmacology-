@@ -115,6 +115,10 @@ import {
   splitTextIntoSyncChunks,
 } from './syncChunkUtils';
 import {
+  parseCategoryMedicalInfo,
+  serializeCategoryMedicalInfo,
+} from '../utils/categoryMedicalInfo';
+import {
   auth,
   browserPopupRedirectResolver,
   clearGoogleRedirectPending,
@@ -887,12 +891,15 @@ function buildCreateDocPayload(
     case 'categories': {
       const r = record as unknown as Category;
       const fullDesc = String(r.description || '');
+      const fullMedInfo = serializeCategoryMedicalInfo(r.medicalInfo);
       return {
         id: r.id,
         ownerId: uid,
         nameAr: clampStr(r.nameAr, 300),
         nameEn: clampStr(r.nameEn, 300),
         description: getCategoryDescPreview(fullDesc),
+        medicalInfo:
+          fullMedInfo.length <= CATEGORY_DESC_PREVIEW_LIMIT ? fullMedInfo : '',
         icon: optStr(r.icon, 64),
         parentId: optId(r.parentId),
         linkGroupId: optId(r.linkGroupId),
@@ -1539,7 +1546,8 @@ function buildUpdateDocPayload(
 
 const ALLOWED_REMOTE_KEYS_BY_ENTITY: Partial<Record<SyncEntityType, Set<string>>> = {
   categories: new Set([
-    'id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount', 'icon', 'parentId', 'linkGroupId', 'order',
+    'id', 'ownerId', 'nameAr', 'nameEn', 'description', 'fullDescChunkCount',
+    'medicalInfo', 'medicalInfoChunkCount', 'icon', 'parentId', 'linkGroupId', 'order',
     'deleted', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt',
   ]),
   drugs: new Set([
@@ -1803,6 +1811,74 @@ async function downloadCategoryDescriptionChunks(
   const parts: string[] = [];
   for (let i = 0; i < chunkCount; i++) {
     const chunkId = `${categoryId}_desc__chunk_${i}`;
+    const chunkSnap = await getDoc(doc(db, 'users', uid, 'mediaChunks', chunkId));
+    if (!chunkSnap.exists()) return null;
+    const chunkData = chunkSnap.data() as Record<string, unknown>;
+    if (chunkData.deleted === true || chunkData.ownerId !== uid) return null;
+    parts.push(String(chunkData.data || ''));
+  }
+  return joinTextFromSyncChunks(parts);
+}
+
+async function uploadCategoryMedicalInfoChunks(
+  uid: string,
+  categoryId: string,
+  fullMedicalInfoJson: string,
+  now: string
+): Promise<number> {
+  if (!isPharmacySyncActiveForUid(uid)) return 0;
+  const chunks = splitTextIntoSyncChunks(fullMedicalInfoJson);
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkId = `${categoryId}_med__chunk_${i}`;
+    const chunkRef = doc(db, 'users', uid, 'mediaChunks', chunkId);
+    const snap = await getDoc(chunkRef);
+    const existingChunk = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    const compatible =
+      existingChunk &&
+      existingChunk.ownerId === uid &&
+      existingChunk.serverCreatedAt != null &&
+      existingChunk.assetId === categoryId &&
+      existingChunk.kind === 'category_med_info' &&
+      existingChunk.chunkIndex === i;
+
+    if (!snap.exists() || !compatible) {
+      if (snap.exists()) {
+        await deleteDoc(chunkRef);
+      }
+      await setDoc(chunkRef, {
+        id: chunkId,
+        ownerId: uid,
+        assetId: categoryId,
+        kind: 'category_med_info',
+        chunkIndex: i,
+        data: chunks[i],
+        deleted: false,
+        updatedAt: now,
+        serverCreatedAt: serverTimestamp(),
+        serverUpdatedAt: serverTimestamp(),
+      });
+    } else if (existingChunk.data !== chunks[i] || existingChunk.deleted === true) {
+      await updateDoc(chunkRef, {
+        data: chunks[i],
+        deleted: false,
+        updatedAt: now,
+        serverUpdatedAt: serverTimestamp(),
+      });
+    }
+  }
+  return chunks.length;
+}
+
+async function downloadCategoryMedicalInfoChunks(
+  uid: string,
+  categoryId: string,
+  chunkCount: number
+): Promise<string | null> {
+  if (!isPharmacySyncActiveForUid(uid)) return null;
+  if (!Number.isFinite(chunkCount) || chunkCount <= 0) return null;
+  const parts: string[] = [];
+  for (let i = 0; i < chunkCount; i++) {
+    const chunkId = `${categoryId}_med__chunk_${i}`;
     const chunkSnap = await getDoc(doc(db, 'users', uid, 'mediaChunks', chunkId));
     if (!chunkSnap.exists()) return null;
     const chunkData = chunkSnap.data() as Record<string, unknown>;
@@ -2171,12 +2247,27 @@ async function processSingleQueueItem(
 
     const createPayload = buildCreateDocPayload(item.entityType, localRecord, uid, now, mediaMeta);
     if (item.entityType === 'categories') {
-      const fullDesc = String((localRecord as unknown as Category).description || '');
+      const catRec = localRecord as unknown as Category;
+      const fullDesc = String(catRec.description || '');
       if (fullDesc.length > CATEGORY_DESC_PREVIEW_LIMIT) {
         const chunkCount = await uploadCategoryDescriptionChunks(uid, item.entityId, fullDesc, now);
         createPayload.fullDescChunkCount = chunkCount;
       } else {
         createPayload.fullDescChunkCount = 0;
+      }
+      const fullMedInfo = serializeCategoryMedicalInfo(catRec.medicalInfo);
+      if (fullMedInfo.length > CATEGORY_DESC_PREVIEW_LIMIT) {
+        const medChunkCount = await uploadCategoryMedicalInfoChunks(
+          uid,
+          item.entityId,
+          fullMedInfo,
+          now
+        );
+        createPayload.medicalInfoChunkCount = medChunkCount;
+        createPayload.medicalInfo = '';
+      } else {
+        createPayload.medicalInfoChunkCount = 0;
+        createPayload.medicalInfo = fullMedInfo;
       }
     }
     if (
@@ -2529,6 +2620,27 @@ async function applyIncomingRemoteDoc(
         // Keep preview description if chunk fetch transiently fails offline
       }
     }
+    const medChunkCount = Number(remoteData.medicalInfoChunkCount || 0);
+    if (medChunkCount > 0) {
+      try {
+        const fullMedInfo = await downloadCategoryMedicalInfoChunks(
+          user.uid,
+          entityId,
+          medChunkCount
+        );
+        if (fullMedInfo !== null) {
+          const parsedMed = parseCategoryMedicalInfo(fullMedInfo);
+          if (parsedMed) cleanRecord.medicalInfo = parsedMed;
+          else delete cleanRecord.medicalInfo;
+        } else if (existingLocal && (existingLocal as unknown as Category).medicalInfo) {
+          cleanRecord.medicalInfo = (existingLocal as unknown as Category).medicalInfo;
+        }
+      } catch {
+        if (existingLocal && (existingLocal as unknown as Category).medicalInfo) {
+          cleanRecord.medicalInfo = (existingLocal as unknown as Category).medicalInfo;
+        }
+      }
+    }
   }
   await applyRemoteEntityDirect(entityType, cleanRecord);
 
@@ -2551,11 +2663,13 @@ function mapFirestoreDocToLocal(
   d: Record<string, unknown>
 ): Record<string, unknown> {
   if (entityType === 'categories') {
+    const parsedMedInfo = parseCategoryMedicalInfo(d.medicalInfo);
     return {
       id: entityId,
       nameAr: String(d.nameAr || ''),
       nameEn: String(d.nameEn || ''),
       description: String(d.description || ''),
+      ...(parsedMedInfo ? { medicalInfo: parsedMedInfo } : {}),
       ...(d.icon ? { icon: String(d.icon) } : {}),
       parentId: d.parentId ? String(d.parentId) : null,
       ...(d.linkGroupId ? { linkGroupId: String(d.linkGroupId) } : {}),
